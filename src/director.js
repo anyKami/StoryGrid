@@ -92,7 +92,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         [
           '生成完整的分层 DAG 副本骨架 {id,title,premise,anchors,flags,nodes,edges,currentNodeId,endingNodeIds}。nodes 是以 id 为键的字典。',
           '共 ' +
-            (layers || '4–7') +
+            (layers || '5–8') +
             ' 层（包含起点和终点），从 layer=0 开始逐层连接。终点 ' +
             (ends || '1–3') +
             ' 个，同在末层，最多一个隐藏终点。尽量为当前格提供 2–3 条有取舍的出路，并始终保留可用出口。',
@@ -103,7 +103,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       );
       const board = prepareBoard(raw),
         count = Math.max(...Object.values(board.nodes).map((n) => n.layer)) + 1;
-      check(layers ? count === layers : count >= 4 && count <= 7, '生成层数不符合要求');
+      check(layers ? count === layers : count >= 5 && count <= 8, '生成层数不符合要求');
       check(!ends || board.endingNodeIds.length === ends, '终点数量不符合要求');
       return board;
     },

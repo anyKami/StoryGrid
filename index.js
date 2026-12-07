@@ -6,10 +6,10 @@ import { routes } from './src/board.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
 import { renderSettings } from './src/ui-settings.js';
-import { testConnection } from './src/llm.js';
+import { testConnection, listModels } from './src/llm.js';
 import { button, notice, judgeError } from './src/dom.js';
 
-export function mount({ context, director: substitute, connectionTest }) {
+export function mount({ context, director: substitute, connectionTest, loadModels = listModels }) {
   const ctx = context();
   const hostSettings = ctx.extensionSettings;
   hostSettings.storyGrid = {
@@ -59,13 +59,14 @@ export function mount({ context, director: substitute, connectionTest }) {
       }
     });
   }
-  function choose(edge, edit) {
+  function choose(edge, mode = 'default') {
     try {
       check(!manualRequest && !generating && settings().enabled, '请等待当前操作完成');
       check(
         routes(state().board).some((e) => e.id === edge.id),
         '这条路线已变化，请重新选择',
       );
+      const edit = mode === 'edit' || (mode === 'default' && settings().actionMode === 'draft');
       fillRoute(edge, edit, {
         textarea: document.querySelector('#send_textarea'),
         send: document.querySelector('#send_but'),
@@ -135,6 +136,7 @@ export function mount({ context, director: substitute, connectionTest }) {
           render();
         },
         profiles: () => hostSettings.connectionManager?.profiles ?? [],
+        loadModels,
         test: async () => {
           probe?.abort();
           const controller = new AbortController();
@@ -158,6 +160,7 @@ export function mount({ context, director: substitute, connectionTest }) {
       settings().enabled ? board : null,
       {
         choose,
+        actionMode: settings().actionMode,
         refresh: () => manual('refresh').catch(report),
         start: map.start,
         selection: engine.selectedEdge(board, revision),
@@ -170,11 +173,13 @@ export function mount({ context, director: substitute, connectionTest }) {
     );
   }
   function entry() {
-    const panel = document.querySelector('#extensions_settings2, #extensions_settings');
-    if (panel && !document.querySelector('#sg-settings-entry')) {
-      const shortcut = button('🗺️ 剧情棋盘设置', () => map.open('settings'));
+    const menu = document.querySelector('#extensionsMenu');
+    if (menu && !document.querySelector('#sg-settings-entry')) {
+      const shortcut = button('🗺️ 剧情棋盘设置', () => map.open('settings'), 'wand-entry');
       shortcut.id = 'sg-settings-entry';
-      panel.append(shortcut);
+      shortcut.classList.add('list-group-item');
+      shortcut.setAttribute('aria-haspopup', 'dialog');
+      menu.append(shortcut);
     }
   }
   globalThis.storyGridInterceptor = async (_chat, _size, _abort, type, dryRun = false) => {

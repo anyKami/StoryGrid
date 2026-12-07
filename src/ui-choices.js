@@ -50,11 +50,12 @@ export function renderChoices(anchor, b, actions) {
       bar.append(lock);
     }
     const grid = el('div', 'route-grid');
+    const draft = actions.actionMode === 'draft';
     for (const edge of routes(b)) {
       const n = b.nodes[edge.to],
         card = el('div', 'route-card');
       card.dataset.flavor = edge.flavor;
-      const go = button('', () => actions.choose(edge, false), 'route-go');
+      const go = button('', () => actions.choose(edge), 'route-go');
       const flavor = el('small', 'route-flavor', FLAVORS[edge.flavor] + '路线');
       go.append(
         flavor,
@@ -63,9 +64,13 @@ export function renderChoices(anchor, b, actions) {
       );
       if (edge.opportunityCost) go.append(el('small', 'cost', '⚠ ' + edge.opportunityCost));
       if (edge.flavor === 'hidden') go.append(el('small', 'hidden-badge', '✨ 隐藏路线'));
-      const edit = button('✏ 编辑', () => actions.choose(edge, true), 'edit');
-      edit.setAttribute('aria-label', '编辑路线：' + edge.actionTitle);
-      card.append(go, edit);
+      const shortcut = button(
+        draft ? '↗ 直接发送' : '✏ 编辑',
+        () => actions.choose(edge, draft ? 'send' : 'edit'),
+        'edit',
+      );
+      shortcut.setAttribute('aria-label', (draft ? '直接发送路线：' : '编辑路线：') + edge.actionTitle);
+      card.append(go, shortcut);
       grid.append(card);
     }
     const foot = el('div', 'route-foot');

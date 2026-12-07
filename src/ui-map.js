@@ -1,4 +1,4 @@
-import { TYPES } from './types.js';
+import { TYPES, LAYER_OPTIONS } from './types.js';
 import { outgoing, routes, visibleEnding } from './board.js';
 import { el, button, notice } from './dom.js';
 import { field } from './ui-settings.js';
@@ -10,6 +10,10 @@ const states = {
   completed: '已走过',
   missed: '已错失',
 };
+function nodeStatus(b, n) {
+  return n.hiddenEnding && !visibleEnding(b, n) ? '未解锁' : states[n.status];
+}
+
 export function presentation(b, n) {
   const unknown = n.type === 'mystery' && !n.revealed;
   const hidden = n.hiddenEnding && !visibleEnding(b, n);
@@ -42,19 +46,74 @@ export function createMap({ state, actions, settings, settingsView }) {
   modal.setAttribute('aria-label', '剧情棋盘');
   const content = el('div');
   modal.append(content);
-  document.body.append(pill, modal);
+  const floating = el('aside', 'float-map');
+  floating.setAttribute('aria-label', '悬浮路线图');
+  floating.hidden = true;
+  let collapsed = false;
+  let floatDrag = null;
+  let floatPosition = null;
+  let floatMoved = false;
+  const floatingHeader = button('', (event) => {
+    const wasDrag = floatMoved;
+    floatMoved = false;
+    if (wasDrag && event.detail > 0) return;
+    collapsed = !collapsed;
+    render();
+  }, 'float-heading');
+  const overviewBody = el('div');
+  overviewBody.id = 'sg-float-overview';
+  floatingHeader.setAttribute('aria-controls', overviewBody.id);
+  floating.append(floatingHeader, overviewBody);
+  document.body.append(pill, modal, floating);
+
+  function positionFloating() {
+    if (!floatPosition || floating.hidden) return;
+    const left = Math.max(8, Math.min(floatPosition.left, innerWidth - floating.offsetWidth - 8));
+    const top = Math.max(8, Math.min(floatPosition.top, innerHeight - floating.offsetHeight - 8));
+    floating.style.left = left + 'px';
+    floating.style.top = top + 'px';
+    floating.style.right = 'auto';
+    return { left, top };
+  }
+  floatingHeader.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const { left, top } = floating.getBoundingClientRect();
+    floatDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, left, top };
+    floatMoved = false;
+    floatingHeader.setPointerCapture(event.pointerId);
+  });
+  floatingHeader.addEventListener('pointermove', (event) => {
+    if (floatDrag?.id !== event.pointerId) return;
+    const dx = event.clientX - floatDrag.x;
+    const dy = event.clientY - floatDrag.y;
+    if (!floatMoved && Math.hypot(dx, dy) < 8) return;
+    floatMoved = true;
+    floatPosition = { left: floatDrag.left + dx, top: floatDrag.top + dy };
+    floatPosition = positionFloating() ?? floatPosition;
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    floatingHeader.addEventListener(event, (e) => {
+      if (floatDrag?.id === e.pointerId) floatDrag = null;
+    });
+  }
+  document.defaultView?.addEventListener('resize', positionFloating);
+
   let tab = 'map',
     selected = null,
     drawer = null,
-    scroll = 0,
-    oldId = null;
+    scroll = null,
+    oldId = null,
+    oldNodeId = null;
   const close = () => modal.close();
   function moveRecovery(parent) {
     const recovery = document.querySelector('.sg-recovery');
     if (recovery) parent.append(recovery);
   }
   modal.addEventListener('close', () => {
-    if (!modal.open) moveRecovery(document.body);
+    if (!modal.open) {
+      moveRecovery(document.body);
+      render();
+    }
   });
   function open(name = 'map', view = null) {
     tab = name;
@@ -109,7 +168,7 @@ export function createMap({ state, actions, settings, settingsView }) {
         placeholder: '例如：围城前夜，寻找最后一条出港航线',
       });
     const layers = field('副本层数', 'select', s.layers, {
-      items: { 0: 'AI 决定', 4: '4 层', 5: '5 层', 6: '6 层', 7: '7 层' },
+      items: LAYER_OPTIONS,
     });
     const ends = field('终点数量', 'select', s.endings, {
       items: { 0: 'AI 决定', 1: '1 个', 2: '2 个', 3: '3 个' },
@@ -145,39 +204,51 @@ export function createMap({ state, actions, settings, settingsView }) {
     if (state().board) controls.append(button('取消并返回路线图', () => open('map')));
     body.append(theme.wrap, row, controls);
   }
-  function chart(body, b) {
+  function chart(body, b, overview = false) {
     const scroller = el('div', 'map-scroll'),
       plane = el('div', 'plane'),
       positions = new Map();
     scroller.tabIndex = 0;
-    scroller.setAttribute('aria-label', '分层路线图，可横向滚动');
+    scroller.setAttribute('aria-label', '分层路线图，从下往上推进');
     const nodes = Object.values(b.nodes),
       layers = Math.max(...nodes.map((n) => n.layer)) + 1;
-    const columns = Array.from({ length: layers }, (_, i) => nodes.filter((n) => n.layer === i));
-    const gapX = 214,
-      gapY = 118,
-      cardW = 166,
-      cardH = 82,
-      margin = 24;
-    const height = Math.max(245, Math.max(...columns.map((c) => c.length)) * gapY + 55),
-      width = margin * 2 + (layers - 1) * gapX + cardW;
-    plane.style.width = width + 'px';
-    plane.style.height = height + 'px';
+    const rows = Array.from({ length: layers }, (_, i) => nodes.filter((n) => n.layer === i));
+    const exits = new Map(outgoing(b).map((e) => [e.to, e]));
+    const near = new Set([b.currentNodeId, ...exits.keys()]);
+    for (const edge of b.edges) {
+      if (edge.to === b.currentNodeId) near.add(edge.from);
+    }
+    const viewWidth = 1000;
+    let top = 0;
+    let minWidth = 0;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', width);
-    svg.setAttribute('height', height);
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('aria-hidden', 'true');
     plane.append(svg);
-    for (const [layer, column] of columns.entries()) {
-      const x = margin + layer * gapX;
-      const label = el('span', 'layer-label', '第 ' + (layer + 1) + ' 层');
-      label.style.left = x + 'px';
-      plane.append(label);
-      column.forEach((n, i) => {
-        const y = 36 + (height - 36 - column.length * gapY) / 2 + i * gapY + (gapY - cardH) / 2;
-        positions.set(n.id, { x, y });
+
+    for (let layer = layers - 1; layer >= 0; layer--) {
+      const row = rows[layer];
+      if (!row.length) continue;
+      const detailed = !overview && row.some((n) => near.has(n.id));
+      const rowHeight = overview ? 25 : detailed ? 108 : 76;
+      // Typical three-choice rows fit a phone. Dense layers may scroll sideways.
+      const minSlot = overview ? 22 : detailed ? 92 : 50;
+      minWidth = Math.max(minWidth, row.length * minSlot);
+      if (!overview) {
+        const label = el('span', 'layer-label', '第 ' + (layer + 1) + ' 层');
+        label.style.top = top + 5 + 'px';
+        plane.append(label);
+      }
+      row.forEach((n, i) => {
+        const full = detailed && near.has(n.id);
+        const height = overview ? 18 : full ? 70 : 42;
+        const x = ((i + 0.5) / row.length) * viewWidth;
+        const y = top + rowHeight / 2 + (overview ? 0 : 10);
+        positions.set(n.id, { x, y, height });
         const p = presentation(b, n);
-        const card = button(
+        const status = nodeStatus(b, n);
+        const card = overview ? el('span', 'node') : button(
           '',
           () => {
             selected = n.id;
@@ -186,57 +257,44 @@ export function createMap({ state, actions, settings, settingsView }) {
           'node',
         );
         card.dataset.status = n.status;
-        card.dataset.selected = String(selected === n.id);
+        card.dataset.selected = String(!overview && selected === n.id);
+        card.dataset.compact = String(!full);
         card.style.setProperty('--sg-type', TYPES[n.type][2]);
         Object.assign(card.style, {
-          left: x + 'px',
-          top: y + 'px',
-          width: cardW + 'px',
-          height: cardH + 'px',
+          left: (x / viewWidth) * 100 + '%',
+          top: y - height / 2 + 'px',
+          width: full ? 'min(calc(' + 100 / row.length + '% - 10px), 192px)' : height + 'px',
+          height: height + 'px',
         });
-        card.append(
-          el('small', 'node-status', (n.status === 'completed' ? '✓ ' : '') + states[n.status]),
-          el('strong', null, p.icon + ' ' + p.title),
-        );
-        const edge = outgoing(b).find((e) => e.to === n.id);
-        const sub =
-          edge && p.clear
-            ? edge.opportunityCost
-              ? '⚠ ' + edge.opportunityCost
-              : p.text
-            : p.clear
-              ? n.situation
-              : p.text;
-        card.append(el('span', 'node-sub', sub));
+        if (full) {
+          const cost = exits.get(n.id)?.opportunityCost;
+          card.append(
+            el('small', 'node-status', (n.status === 'completed' ? '✓ ' : '') + status),
+            el('strong', null, p.icon + ' ' + p.title),
+            el('span', 'node-sub', p.clear && cost ? '⚠ ' + cost : p.text),
+          );
+        } else {
+          const type = p.icon === '◇' ? '隐藏格' : TYPES[n.type][1];
+          card.setAttribute('aria-label', type + ' · ' + status);
+          card.append(el('span', 'node-icon', p.icon));
+        }
         plane.append(card);
       });
+      top += rowHeight;
     }
+
+    plane.style.minWidth = minWidth + 'px';
+    plane.style.height = top + 'px';
+    svg.setAttribute('height', top);
+    svg.setAttribute('viewBox', '0 0 ' + viewWidth + ' ' + top);
     for (const e of b.edges) {
       const a = positions.get(e.from),
-        z = positions.get(e.to),
-        x = a.x + cardW,
-        y = a.y + cardH / 2,
-        y2 = z.y + cardH / 2;
+        z = positions.get(e.to);
+      const startY = a.y - a.height / 2;
+      const endY = a.y === z.y ? z.y - z.height / 2 : z.y + z.height / 2;
+      const bend = a.y === z.y ? Math.min(startY, endY) - 18 : (startY + endY) / 2;
       const line = document.createElementNS(svg.namespaceURI, 'path');
-      line.setAttribute(
-        'd',
-        'M ' +
-          x +
-          ' ' +
-          y +
-          ' C ' +
-          (x + 26) +
-          ' ' +
-          y +
-          ', ' +
-          (z.x - 26) +
-          ' ' +
-          y2 +
-          ', ' +
-          z.x +
-          ' ' +
-          y2,
-      );
+      line.setAttribute('d', `M ${a.x} ${startY} C ${a.x} ${bend}, ${z.x} ${bend}, ${z.x} ${endY}`);
       line.dataset.flavor = e.flavor;
       line.dataset.past = String(b.walkedEdges?.includes(e.id) ?? false);
       line.dataset.missed = String(
@@ -246,15 +304,25 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
     scroller.append(plane);
     body.append(scroller);
-    scroller.scrollLeft = scroll;
-    scroller.addEventListener('scroll', () => (scroll = scroller.scrollLeft));
+    const here = positions.get(b.currentNodeId);
+    if (overview) {
+      scroller.scrollTop = here.y - scroller.clientHeight / 2;
+      scroller.scrollLeft = (here.x / viewWidth) * plane.clientWidth - scroller.clientWidth / 2;
+      return;
+    }
+    scroller.scrollTop = scroll?.top ?? here.y + here.height / 2 + 12 - scroller.clientHeight;
+    scroller.scrollLeft =
+      scroll?.left ?? (here.x / viewWidth) * plane.clientWidth - scroller.clientWidth / 2;
+    scroller.addEventListener('scroll', () => {
+      if (scroller.isConnected) scroll = { top: scroller.scrollTop, left: scroller.scrollLeft };
+    });
   }
   function intel(body, b, lastReview) {
     const n = b.nodes[selected] ?? b.nodes[b.currentNodeId],
       p = presentation(b, n);
     const box = el('div', 'intel');
     box.append(
-      el('small', 'section-label', states[n.status]),
+      el('small', 'section-label', nodeStatus(b, n)),
       el('h3', null, p.icon + ' ' + p.title),
       el('p', null, n.recap ?? p.text),
     );
@@ -268,9 +336,10 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
     const access = routes(b).filter((e) => e.to === n.id);
+    const actionLabel = settings().actionMode === 'draft' ? '填入此路线草稿' : '从此路线出发';
     for (const e of access) {
       if (e.opportunityCost) box.append(el('small', 'cost', '⚠ ' + e.opportunityCost));
-      box.append(button('从此路线出发', () => actions.choose(e, false)));
+      box.append(button(actionLabel, () => actions.choose(e)));
     }
     const log = el('details', 'log'),
       sum = el('summary', null, '世界标记 ' + b.flags.length + ' · 世界锚点 ' + b.anchors.length);
@@ -328,12 +397,26 @@ export function createMap({ state, actions, settings, settingsView }) {
       : n
         ? '🗺️ ' + progress + ' · ' + TYPES[n.type][0] + ' ' + n.title
         : '🗺️ 剧情棋盘';
+    floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
+    overviewBody.replaceChildren();
+    if (!floating.hidden) {
+      floating.dataset.collapsed = String(collapsed);
+      floatingHeader.textContent = collapsed ? '路线图 ▸' : '路线图 · ' + progress + ' ▾';
+      floatingHeader.setAttribute('aria-expanded', String(!collapsed));
+      overviewBody.hidden = collapsed;
+      if (!collapsed) chart(overviewBody, b, true);
+      positionFloating();
+    }
     if (!modal.open) return;
     if (!userAction && (tab === 'settings' || drawer === 'new')) return;
     if (oldId !== b?.id) {
       selected = null;
-      scroll = 0;
+      scroll = null;
       oldId = b?.id;
+    }
+    if (oldNodeId !== n?.id) {
+      scroll = null;
+      oldNodeId = n?.id;
     }
     const header = el('header', 'header'),
       heading = el('div');

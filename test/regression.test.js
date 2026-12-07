@@ -13,7 +13,7 @@ import {
   replay,
   writeMetadata,
 } from '../src/state.js';
-import { requestJSON, testConnection } from '../src/llm.js';
+import { requestJSON, testConnection, listModels } from '../src/llm.js';
 import { createDirector } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
 import { fixture, detail, advance, wild, verdict, replan, node, edge } from './fixture.js';
@@ -126,6 +126,94 @@ test('Schema 拒绝跨视野填活、错误 stay 字段、主键碰撞和无出�
   r.replacement.nodes.push(node('lost', 2, 'rest', '断线'));
   assert.throws(() => transition(b, r));
 });
+test('自定义模型列表使用同一 API 路径和 Key，拒绝错误响应', async () => {
+  const settings = {
+    ...DEFAULTS,
+    url: ' \thttps://api.example.test/openai/v1/chat/completions \n',
+    key: ' \tdemo \n',
+  };
+  const result = await listModels(settings, undefined, async (url, options) => {
+    assert.equal(url, 'https://api.example.test/openai/v1/models');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.Authorization, 'Bearer demo');
+    assert.equal(options.redirect, 'error');
+    return { ok: true, json: async () => ({ data: [{ id: 'z' }, { id: 'a' }, { id: 'z' }] }) };
+  });
+  assert.deepEqual(result, ['a', 'z']);
+  await assert.rejects(listModels(settings, undefined, async () => ({ ok: false, status: 401 })), /401/);
+  await assert.rejects(listModels(settings, undefined, async () => ({ ok: true, json: async () => ({ data: [] }) })), /模型/);
+});
+
+test('独立裁判请求清理旧设置中的空白，拒绝空白模型名', async () => {
+  const settings = {
+    ...DEFAULTS,
+    mode: 'custom',
+    url: ' \thttps://api.example.test/v1 \n',
+    key: ' \tdemo \n',
+    model: ' fixture ',
+  };
+  const result = await requestJSON({}, settings, 'test', async (url, options) => {
+    assert.equal(url, 'https://api.example.test/v1/chat/completions');
+    assert.equal(options.headers.Authorization, 'Bearer demo');
+    assert.equal(JSON.parse(options.body).model, 'fixture');
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '{"ok":true}' } }] }) };
+  });
+  assert.deepEqual(result, { ok: true });
+  await assert.rejects(requestJSON({}, { ...settings, model: ' ' }, 'test', assert.fail), /模型名/);
+});
+
+test('输出上限为 0 时沿用接口默认，显式整数在三种连接中生效', async () => {
+  const settings = { ...DEFAULTS, model: 'fixture', url: 'https://api.example.test/v1' };
+  assert.equal(settings.tokens, 0);
+  for (const tokens of [0, 32, 131072]) {
+    const s = { ...settings, tokens };
+    const expected = tokens || undefined;
+    await requestJSON({
+      generateRaw: async (options) => {
+        assert.equal(options.responseLength, expected);
+        return '{}';
+      },
+    }, s, 'test');
+    await requestJSON({
+      ConnectionManagerRequestService: {
+        sendRequest: async (_id, _prompt, maxTokens) => {
+          assert.equal(maxTokens, expected);
+          return { content: '{}' };
+        },
+      },
+    }, { ...s, mode: 'profile', profile: 'p' }, 'test');
+    await requestJSON({}, { ...s, mode: 'custom' }, 'test', async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(Object.hasOwn(body, 'max_tokens'), tokens > 0);
+      assert.equal(body.max_tokens, expected);
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{}' } }] }) };
+    });
+  }
+  for (const tokens of [1, 31, 32.5, 131073])
+    await assert.rejects(requestJSON({}, { ...settings, tokens }, 'test'), /输出 Token/);
+});
+
+test('独立接口报错附带 JSON 消息、截断纯文本，或在读取失败时保留状态码', async () => {
+  const settings = { ...DEFAULTS, mode: 'custom', model: 'fixture', url: 'https://api.example.test/v1' };
+  for (const call of [
+    (fetcher) => requestJSON({}, settings, 'test', fetcher),
+    (fetcher) => listModels(settings, undefined, fetcher),
+  ]) {
+    await assert.rejects(
+      call(async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"模型输出上限为 8192"}}' })),
+      /HTTP 400.*模型输出上限为 8192/,
+    );
+    await assert.rejects(
+      call(async () => ({ ok: false, status: 502, text: async () => '故障'.repeat(90) + '超长末尾' })),
+      (error) => error.message.endsWith('故障'.repeat(80)),
+    );
+    await assert.rejects(
+      call(async () => ({ ok: false, status: 503, text: async () => { throw new Error('stream'); } })),
+      /HTTP 503/,
+    );
+  }
+});
+
 test('真实本机 HTTP 兼容接口的 Content-Type、地址、模型、JSON 校验与连接测试', async () => {
   let requests = 0;
   const api = createServer(async (req, res) => {

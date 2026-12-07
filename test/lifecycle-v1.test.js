@@ -69,12 +69,41 @@ test('数字和字符串 0 允许 AI 自选，空字符串和缺省使用设置'
   const d = createDirector(
     () => ({ chat: [] }),
     () => ({ ...DEFAULTS, layers: 7, endings: 3 }),
-    async () => fixture(),
+    async () => {
+      const board = fixture();
+      board.nodes.port = { ...board.nodes.dock, id: 'port' };
+      for (const n of Object.values(board.nodes)) if (n.id !== 'port') n.layer++;
+      board.currentNodeId = 'port';
+      board.edges.push(edge('port', 'dock'));
+      return board;
+    },
   );
   for (const value of [0, '0'])
     assert.equal((await d.start({ layers: value, endings: value })).id, 'harbor');
   for (const value of ['', undefined])
     await assert.rejects(d.start({ layers: value, endings: value }), /层数/);
+});
+
+test('自动层数接受 5 至 8 层，手动仍可选 4 或 8 层', async () => {
+  let count, prompt;
+  const director = createDirector(() => ({ chat: [] }), () => DEFAULTS, async (_ctx, _prefs, text) => {
+    prompt = text;
+    const b = fixture();
+    b.nodes = {};
+    b.edges = [];
+    for (let layer = 0; layer < count; layer++) {
+      const id = 'n' + layer;
+      b.nodes[id] = { ...fixture().nodes.dock, id, layer, type: layer === count - 1 ? 'ending' : 'story' };
+      if (layer) b.edges.push(edge('n' + (layer - 1), id));
+    }
+    return { ...b, currentNodeId: 'n0', endingNodeIds: ['n' + (count - 1)] };
+  });
+  for (count of [5, 8]) {
+    await director.start();
+    assert.match(prompt, /5–8/);
+  }
+  for (count of [4, 9]) await assert.rejects(director.start(), /层数/);
+  for (count of [4, 8]) await director.start({ layers: count });
 });
 
 function runGame({ postTurn = true } = {}) {

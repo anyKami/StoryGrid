@@ -1,4 +1,4 @@
-import { TYPES, LENGTHS } from './types.js';
+import { TYPES, LENGTHS, LAYER_OPTIONS } from './types.js';
 import { el, button, notice } from './dom.js';
 
 export function field(label, kind, value, options = {}) {
@@ -16,13 +16,14 @@ export function field(label, kind, value, options = {}) {
     control.checked = !!value;
     wrap.classList.add('sg-check');
   } else control.value = value ?? '';
-  for (const key of ['min', 'max', 'step', 'placeholder', 'autocomplete'])
+  for (const key of ['min', 'max', 'step', 'placeholder', 'autocomplete', 'required'])
     if (key in options) control[key] = options[key];
   wrap.append(title, control);
   return { wrap, control };
 }
-export function renderSettings(container, s, { save, profiles, test }) {
+export function renderSettings(container, s, { save, profiles, test, loadModels }) {
   container.replaceChildren();
+  let request = null;
   function group(title) {
     const g = el('fieldset', 'settings-group');
     g.append(el('legend', null, title));
@@ -33,9 +34,15 @@ export function renderSettings(container, s, { save, profiles, test }) {
     const { wrap, control } = field(label, kind, s[key], options);
     g.append(wrap);
     control.addEventListener('change', () => {
-      if (!control.checkValidity()) {
+      if (key === 'url' || key === 'key') control.value = control.value.trim();
+      const emptyRequired = options.required && control.value === '';
+      const output = key === 'tokens' ? Number(control.value) : 0;
+      const belowMinimum = output > 0 && output < 32;
+      if (belowMinimum) control.setCustomValidity('请输入 0 或至少 32 的整数');
+      if (emptyRequired || belowMinimum || !control.checkValidity()) {
         control.reportValidity();
         control.value = s[key];
+        if (belowMinimum) control.setCustomValidity('');
         return;
       }
       s[key] =
@@ -44,8 +51,9 @@ export function renderSettings(container, s, { save, profiles, test }) {
           : kind === 'number'
             ? Number(control.value)
             : control.value;
+      if (key === 'mode') request?.abort();
       save();
-      if (key === 'mode') renderSettings(container, s, { save, profiles, test });
+      if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels });
     });
     return control;
   }
@@ -64,13 +72,81 @@ export function renderSettings(container, s, { save, profiles, test }) {
       items: { '': '选择 Profile', ...Object.fromEntries(profiles().map((p) => [p.id, p.name])) },
     });
   if (s.mode === 'custom') {
-    add(link, 'url', 'API 地址', 'url', { placeholder: 'https://…/v1' });
-    add(link, 'key', 'API Key（保存在酒馆扩展设置中）', 'password', { autocomplete: 'off' });
-    add(link, 'model', '模型名', 'text');
-    add(link, 'temperature', '温度', 'number', { min: 0, max: 2, step: 0.1 });
+    const url = add(link, 'url', 'API 地址', 'url', { placeholder: 'https://…/v1' });
+    const key = add(link, 'key', 'API Key（保存在酒馆扩展设置中）', 'password', { autocomplete: 'off' });
+    const picker = field('可用模型', 'select', '', { items: {} });
+    const model = field('模型名', 'text', s.model, { placeholder: '也可手动填写' });
+    const status = el('small', 'model-status');
+    status.setAttribute('role', 'status');
+    let ids = [];
+    function updatePicker() {
+      const prompt = el('option', null, ids.length ? '选择模型' : '请先读取模型');
+      prompt.value = '';
+      picker.control.replaceChildren(prompt);
+      for (const id of ids) {
+        const option = el('option', null, id);
+        option.value = id;
+        picker.control.append(option);
+      }
+      picker.control.disabled = !ids.length;
+      picker.control.value = ids.includes(model.control.value) ? model.control.value : '';
+    }
+    updatePicker();
+    model.control.addEventListener('change', () => {
+      s.model = model.control.value.trim();
+      model.control.value = s.model;
+      picker.control.value = ids.includes(s.model) ? s.model : '';
+      save();
+    });
+    picker.control.addEventListener('change', () => {
+      if (!picker.control.value) return;
+      model.control.value = picker.control.value;
+      model.control.dispatchEvent(new Event('change'));
+    });
+    const load = button('读取模型', async () => {
+      const controller = new AbortController();
+      request = controller;
+      load.disabled = true;
+      status.textContent = '正在读取模型…';
+      try {
+        const loaded = await loadModels(
+          { ...s, url: url.value.trim(), key: key.value.trim() },
+          controller.signal,
+        );
+        if (controller.signal.aborted || !load.isConnected) return;
+        ids = loaded;
+        updatePicker();
+        status.textContent = `已读取 ${ids.length} 个模型`;
+      } catch (error) {
+        if (!controller.signal.aborted && load.isConnected) status.textContent = error.message;
+      } finally {
+        if (request === controller) {
+          request = null;
+          load.disabled = false;
+        }
+      }
+    });
+    for (const control of [url, key]) {
+      control.addEventListener('input', () => {
+        request?.abort();
+        request = null;
+        load.disabled = false;
+        status.textContent = '';
+        ids = [];
+        updatePicker();
+      });
+    }
+    const modelActions = el('div', 'model-actions');
+    modelActions.append(load, status);
+    link.append(modelActions, picker.wrap, model.wrap);
+    add(link, 'temperature', '温度', 'number', { min: 0, max: 2, step: 0.1, required: true });
   }
-  add(link, 'timeout', '超时（秒）', 'number', { min: 1, max: 600 });
-  add(link, 'tokens', '最大输出 Token', 'number', { min: 32, max: 131072 });
+  add(link, 'timeout', '超时（秒）', 'number', { min: 1, max: 600, required: true });
+  add(link, 'tokens', '最大输出 Token', 'number', {
+    min: 0,
+    max: 131072,
+    placeholder: '0 或留空表示使用接口默认',
+  });
   const probe = button('测试连接', async () => {
     probe.disabled = true;
     try {
@@ -115,14 +191,18 @@ export function renderSettings(container, s, { save, profiles, test }) {
     }),
   );
   const chapter = group('副本与上下文');
+  add(chapter, 'floatingMap', '显示悬浮路线图', 'checkbox');
+  add(chapter, 'actionMode', '点击行动选项后', 'select', {
+    items: { send: '直接发送', draft: '填入输入框，手动发送' },
+  });
   add(chapter, 'layers', '默认总层数（含起点）', 'select', {
-    items: { 0: 'AI 决定（4–7）', 4: '4 层', 5: '5 层', 6: '6 层', 7: '7 层' },
+    items: LAYER_OPTIONS,
   });
   add(chapter, 'endings', '默认终点数', 'select', {
     items: { 0: 'AI 决定（1–3）', 1: '1 个', 2: '2 个', 3: '3 个' },
   });
   add(chapter, 'character', '读取角色卡', 'checkbox');
   add(chapter, 'lore', '读取激活的世界书', 'checkbox');
-  add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100 });
-  add(chapter, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000 });
+  add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
+  add(chapter, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
 }

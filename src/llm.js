@@ -66,7 +66,7 @@ export function parseJSON(raw) {
   check(object(value), '裁判必须返回 JSON 对象');
   return value;
 }
-export function endpoint(value) {
+export function endpoint(value, resource = 'chat/completions') {
   const url = new URL(value);
   check(
     ['http:', 'https:'].includes(url.protocol) &&
@@ -76,9 +76,8 @@ export function endpoint(value) {
       !url.hash,
     '请填写有效的 OpenAI 兼容 API 地址',
   );
-  url.pathname = url.pathname.replace(/\/+$/, '');
-  if (!url.pathname.endsWith('/chat/completions'))
-    url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions';
+  const base = url.pathname.replace(/\/+$/, '').replace(/\/(?:chat\/completions|models)$/, '');
+  url.pathname = base + '/' + resource;
   return url.href;
 }
 export async function withDeadline(work, ms, message, signal) {
@@ -99,6 +98,25 @@ export async function withDeadline(work, ms, message, signal) {
     signal?.removeEventListener('abort', abort);
   }
 }
+async function checkResponse(response, label) {
+  if (response.ok) return;
+  let detail = '';
+  try {
+    detail = (await response.text()).trim();
+  } catch {
+    // The status is still useful when the response body is unavailable.
+  }
+  if (detail) {
+    try {
+      const message = JSON.parse(detail)?.error?.message;
+      if (typeof message === 'string' && message.trim()) detail = message.trim();
+    } catch {
+      // Non-JSON responses can still provide useful text.
+    }
+  }
+  throw new Error(label + ' HTTP ' + response.status + (detail ? '：' + detail.slice(0, 160) : ''));
+}
+
 export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, signal) {
   const timeout = Number(s.timeout),
     tokens = Number(s.tokens),
@@ -107,9 +125,7 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
     Number.isFinite(timeout) &&
       timeout >= 1 &&
       timeout <= 600 &&
-      Number.isInteger(tokens) &&
-      tokens >= 32 &&
-      tokens <= 131072 &&
+      (tokens === 0 || (Number.isInteger(tokens) && tokens >= 32 && tokens <= 131072)) &&
       Number.isFinite(temperature) &&
       temperature >= 0 &&
       temperature <= 2,
@@ -117,7 +133,11 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
   );
   async function run(requestSignal) {
     if (s.mode === 'main')
-      return ctx.generateRaw({ prompt, responseLength: tokens, trimNames: false });
+      return ctx.generateRaw({
+        prompt,
+        ...(tokens > 0 ? { responseLength: tokens } : {}),
+        trimNames: false,
+      });
     if (s.mode === 'profile') {
       check(
         s.profile && ctx.ConnectionManagerRequestService,
@@ -126,34 +146,60 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
       const response = await ctx.ConnectionManagerRequestService.sendRequest(
         s.profile,
         prompt,
-        tokens,
+        tokens || undefined,
         { signal: requestSignal, stream: false, extractData: true },
         { temperature },
       );
       return typeof response === 'string' ? response : response?.content;
     }
-    check(s.mode === 'custom' && s.url && s.model, '请填写 API 地址和模型名');
-    const response = await fetcher(endpoint(s.url), {
+    const url = s.url?.trim();
+    const key = s.key?.trim();
+    const model = s.model?.trim();
+    check(s.mode === 'custom' && url && model, '请填写 API 地址和模型名');
+    const response = await fetcher(endpoint(url), {
       method: 'POST',
       signal: requestSignal,
       credentials: 'omit',
       redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
-        ...(s.key ? { Authorization: 'Bearer ' + s.key } : {}),
+        ...(key ? { Authorization: 'Bearer ' + key } : {}),
       },
       body: JSON.stringify({
-        model: s.model,
+        model,
         temperature,
-        max_tokens: tokens,
+        ...(tokens > 0 ? { max_tokens: tokens } : {}),
         stream: false,
         messages: [{ role: 'user', content: prompt }],
       }),
     });
-    check(response.ok, '逻辑接口 HTTP ' + response.status);
+    await checkResponse(response, '逻辑接口');
     return (await response.json()).choices?.[0]?.message?.content;
   }
   return parseJSON(await withDeadline(run, timeout * 1000, '逻辑模型请求超时', signal));
+}
+export async function listModels(s, signal, fetcher = globalThis.fetch) {
+  const url = s.url?.trim();
+  const key = s.key?.trim();
+  check(url, '请先填写 API 地址');
+  const timeout = Number(s.timeout);
+  check(Number.isFinite(timeout) && timeout >= 1 && timeout <= 600, '请检查超时设置');
+  const modelsUrl = endpoint(url, 'models');
+  return withDeadline(async (requestSignal) => {
+    const response = await fetcher(modelsUrl, {
+      method: 'GET',
+      signal: requestSignal,
+      credentials: 'omit',
+      redirect: 'error',
+      headers: key ? { Authorization: 'Bearer ' + key } : {},
+    });
+    await checkResponse(response, '读取模型列表失败');
+    const { data } = (await response.json()) ?? {};
+    check(Array.isArray(data), '模型列表格式无效');
+    const ids = data.map((model) => model?.id).filter((id) => typeof id === 'string' && id.trim());
+    check(ids.length > 0, '接口没有返回可选模型');
+    return [...new Set(ids)].sort();
+  }, timeout * 1000, '读取模型列表超时', signal);
 }
 export async function testConnection(ctx, s, signal) {
   const value = await requestJSON(ctx, s, '只返回 JSON 对象 {"ok":true}。', undefined, signal);

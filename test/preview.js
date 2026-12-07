@@ -188,6 +188,10 @@ const app = mount({
   context: () => ctx,
   director: { start: async () => demoBoard(), decide, settleReply },
   connectionTest: async () => {},
+  loadModels: async () => ['demo-chat', 'demo-reasoning'],
+});
+$('#extensionsMenu').addEventListener('click', (event) => {
+  event.currentTarget.parentElement.open = false;
 });
 function status() {
   const b = foldBoardState(chat);

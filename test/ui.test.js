@@ -18,7 +18,23 @@ test('入口清单、版本、零依赖与移动端断点', async () => {
   const css = await readFile(new URL('../' + m.css, import.meta.url), 'utf8');
   assert.match(css, /max-width:\s*600px/);
   assert.match(css, /prefers-reduced-motion/);
+  assert.match(css, /\.sg-float-map :focus-visible,[^{}]*\{[^}]*outline:/);
 });
+test('魔棒菜单按钮重置原生背景和边框，并提供悬停反馈', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  const entry = css.match(/\.sg-wand-entry\s*\{([^}]+)\}/)?.[1] ?? '';
+  for (const rule of [
+    'background: transparent',
+    'border: 0',
+    'padding: 6px 10px',
+    'border-radius: 6px',
+    'cursor: pointer',
+  ]) {
+    assert.ok(entry.includes(rule), rule);
+  }
+  assert.match(css, /\.sg-wand-entry:hover\s*\{[^}]*background:/);
+});
+
 test('地图明牌、远层、未知格和隐藏终点的呈现', () => {
   const b = prepareBoard(fixture());
   assert.equal(presentation(b, b.nodes.ferry).title, '???');

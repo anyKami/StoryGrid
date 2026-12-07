@@ -26,8 +26,11 @@ export const LENGTHS = {
   epic: '史诗 2500+',
   custom: '按自定义篇幅说明',
 };
+export const LAYER_OPTIONS = { 0: 'AI 决定（5–8 层）', 4: '4 层', 5: '5 层', 6: '6 层', 7: '7 层', 8: '8 层' };
 export const DEFAULTS = {
   enabled: true,
+  floatingMap: true,
+  actionMode: 'send',
   postTurn: true,
   mode: 'main',
   profile: '',
@@ -36,7 +39,7 @@ export const DEFAULTS = {
   model: '',
   temperature: 0.5,
   timeout: 60,
-  tokens: 8192,
+  tokens: 0,
   length: 'full',
   notes: '',
   templates: {},
@@ -45,7 +48,7 @@ export const DEFAULTS = {
   character: true,
   lore: true,
   recent: 12,
-  chars: 12000,
+  chars: 30000,
 };
 export function check(ok, message) {
   if (!ok) throw new Error(message);
