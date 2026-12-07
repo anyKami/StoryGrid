@@ -261,6 +261,7 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
   );
   const chapter = group('副本与上下文');
   add(chapter, 'floatingMap', '显示悬浮路线图', 'checkbox');
+  add(chapter, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(chapter, 'actionMode', '点击行动选项后', 'select', {
     items: { send: '直接发送', draft: '填入输入框，手动发送' },
   });

@@ -397,6 +397,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     const total = b ? Math.max(...Object.values(b.nodes).map((n) => n.layer)) + 1 : 0;
     const progress = b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
     const paused = settings().enabled === false;
+    pill.hidden = settings().hideFloatingPill === true;
     pill.dataset.paused = String(paused);
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'

@@ -142,6 +142,7 @@ export function normalizeLayers(value) {
 export const DEFAULTS = {
   enabled: true,
   floatingMap: true,
+  hideFloatingPill: false,
   actionMode: 'send',
   postTurn: true,
   mode: 'main',

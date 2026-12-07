@@ -128,6 +128,9 @@
   box-shadow: 0 4px 16px #0003;
   touch-action: none;
 }
+.sg-pill[hidden] {
+  display: none;
+}
 .sg-pill[data-paused='true'] {
   border-color: var(--sg-line);
   color: var(--sg-muted);

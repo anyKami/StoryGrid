@@ -516,6 +516,47 @@ test('切换聊天时大图、小图、药丸和行动栏使用各自棋盘的�
   }
 });
 
+test('可从魔棒设置隐藏和恢复悬浮按钮，保存后重新挂载仍生效', (t) => {
+  const { body, find } = installDOM(t);
+  const menu = new Element('div');
+  menu.id = 'extensionsMenu';
+  body.append(menu);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = (callback) => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  const savedSettings = {};
+  const ctx = {
+    chatId: 'port', chat: [{}], extensionSettings: {},
+    saveSettingsDebounced() { Object.assign(savedSettings, this.extensionSettings.storyGrid); },
+  };
+  append(ctx.chat[0], { id: 'a', kind: 'start', board: fixture() });
+  t.after(() => { delete globalThis.storyGridInterceptor; });
+  mount({ context: () => ctx });
+  const pill = find(e => e.id === 'sg-floating-pill');
+  const map = find(e => e.id === 'sg-float-map');
+  const shortcut = find(e => e.id === 'sg-settings-entry');
+  assert.equal(pill.hidden, false);
+  shortcut.click();
+  const toggle = find(e => e.textContent === '隐藏悬浮按钮').parentNode.children[1];
+  assert.equal(toggle.checked, false);
+  for (const hidden of [true, false, true]) {
+    toggle.checked = hidden;
+    toggle.dispatchEvent(new Event('change'));
+    assert.equal(pill.hidden, hidden);
+    assert.equal(savedSettings.hideFloatingPill, hidden);
+  }
+  document.querySelector('#sg-board-modal[open]').close();
+  assert.equal(map.hidden, false);
+  body.replaceChildren(menu);
+  ctx.extensionSettings.storyGrid = savedSettings;
+  mount({ context: () => ctx });
+  assert.equal(find(e => e.id === 'sg-floating-pill').hidden, true);
+});
+
 test('悬浮路线图同步棋盘、可在设置中关闭并可重新开启', (t) => {
   const { map, find, state, byText, settings } = setup(t);
   const panel = () => find((e) => e.className === 'sg-float-map');
