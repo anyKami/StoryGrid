@@ -1,5 +1,5 @@
 /* All tokens and selectors are local to StoryGrid. */
-:is(.sg-modal, .sg-float-map, .sg-pill, .sg-route-bar, .sg-notice, .sg-recovery, #sg-settings-entry) {
+:is(.sg-modal, .sg-float-map, .sg-pill, .sg-route-bar, .sg-notice, .sg-recovery) {
   --sg-ink: var(--SmartThemeBodyColor, #e8e9df);
   --sg-bg: var(--SmartThemeBlurTintColor, #202923);
   --sg-paper: color-mix(in srgb, var(--sg-bg) 94%, var(--sg-ink));

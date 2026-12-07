@@ -1,4 +1,4 @@
-import { prepareBoard, outgoing } from './board.js';
+import { prepareBoard, outgoing, visibleEnding } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
@@ -26,6 +26,8 @@ function chapterInstructions({ genre, genreRule }) {
 }
 const narrative = ['title', 'situation', 'script', 'goal', 'foreshadowHook'];
 const action = ['flavor', 'actionTitle', 'actionPrompt'];
+const endingText = ['title', 'situation'];
+const endingExtras = ['script', 'goal', 'foreshadowHook'];
 const nodeText = [...narrative, 'unlockHint', 'recap', 'entryModifier'];
 const randomInteger = (low, high) => low + Math.floor(Math.random() * (high - low + 1));
 
@@ -36,10 +38,14 @@ function compactSkeleton(map) {
   });
 }
 
+function endingConditions(board, id) {
+  return [...new Set(board.edges.filter(e => e.to === id && e.conditionFlag).map(e => e.conditionFlag))];
+}
+
 const writingInstructions = [
   'nodes 和 choices 均是以骨架已有编号为键的字典，每项只含编剧内容。格子与边的位置、类型、连接、条件和编号由本地固定。',
-  '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；隐藏终点加 unlockHint。',
-  '中远层只可选写简短 title，建议整个省略；直连孩子的下一层留到临近时再写。',
+  '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；仅骨架标为 hiddenEnding 的终点加 unlockHint，对应自身的路线条件。',
+  '除 endingNodeIds 列出的终点外，其余中远层格子只可选写简短 title，建议整个省略。',
   '当前格出发的每条边必写 flavor,actionTitle,actionPrompt。有具体代价时可加 opportunityCost。远层边可省略，若有特别安排只写 flavor。公开行动不要使用 hidden 风味。',
 ].join('\n');
 
@@ -60,10 +66,18 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
     if (n.id === root || neighbors.has(n.id)) {
       fields(content, narrative);
     } else if (n.type === 'ending') {
-      fields(content, n.hiddenEnding ? ['title', 'situation', 'unlockHint'] : ['title', 'situation']);
+      const required = n.hiddenEnding ? [...endingText, 'unlockHint'] : endingText;
+      try {
+        fields(content, required, n.hiddenEnding ? endingExtras : [...endingExtras, 'unlockHint']);
+        check(required.every(key => string(content[key])), '终点缺少有效文本');
+      } catch (error) {
+        throw new Error('终点 ' + n.id + '：' + error.message, { cause: error });
+      }
+      nodes[n.id] = { ...n, ...Object.fromEntries(required.map(key => [key, content[key]])) };
+      continue;
     } else {
       if (content != null) {
-        fields(content, [], ['title']);
+        fields(content, [], nodeText);
         check(content.title == null || typeof content.title === 'string', '迷雾标题应为文本');
       }
       const label = getNodeMeta(n.type, genre)[1];
@@ -83,9 +97,12 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
     const content = choices[e.id];
     if (e.from === root || content !== undefined) {
       if (e.from === root) fields(content, action, ['opportunityCost']);
-      else fields(content, ['flavor']);
-      check(Object.values(content).every(string) && Object.hasOwn(FLAVORS, content.flavor) &&
-        (content.flavor === 'hidden') === !!e.conditionFlag, '行动的文本或风味无效');
+      else fields(content, [], [...action, 'opportunityCost']);
+      if (Object.hasOwn(content, 'flavor')) {
+        check(string(content.flavor) && Object.hasOwn(FLAVORS, content.flavor) &&
+          (content.flavor === 'hidden') === Boolean(e.conditionFlag), '行动风味无效');
+      }
+      if (e.from === root) check(Object.values(content).every(string), '行动文本无效');
       if (e.from === root) return { ...e, ...content };
     }
     const target = map.nodes[e.to];
@@ -239,22 +256,64 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '主题偏好：' + (options.theme || '自由推演'), '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal));
       fields(raw, ['title', 'premise', 'anchors', 'nodes', 'choices']);
+      check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');
+      const nodes = { ...raw.nodes };
+      const missingEndings = map.endingNodeIds.flatMap(id => {
+        const scene = nodes[id];
+        if (scene != null && !object(scene)) return [];
+        const hiddenEnding = Boolean(map.nodes[id].hiddenEnding);
+        const required = hiddenEnding ? [...endingText, 'unlockHint'] : endingText;
+        const missing = required.filter(key => !string(scene?.[key]));
+        if (!missing.length) return [];
+        const existing = Object.fromEntries(required.filter(key => string(scene?.[key])).map(key => [key, scene[key]]));
+        return [{ id, hiddenEnding, ...(hiddenEnding && { conditionFlag: endingConditions(map, id)[0] }), missing, existing }];
+      });
+      if (missingEndings.length) {
+        const ids = missingEndings.map(ending => ending.id);
+        try {
+          const patch = copyModelObject(await ask([
+            chapterInstructions({ genre, genreRule }),
+            '补写本章缺失的终点文案。只返回 {nodes:{编号:{缺失字段:文本}}}。逐项原样使用 id，只填写 missing 列出的字段。',
+            '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors }),
+            '待补终点：' + JSON.stringify(missingEndings),
+          ].join('\n'), signal));
+          fields(patch, ['nodes']);
+          fields(patch.nodes, ids);
+          for (const { id, missing } of missingEndings) {
+            const text = structuredClone(patch.nodes[id]);
+            dropBlank(text, nodeText);
+            fields(text, missing, [...endingText, ...endingExtras, 'unlockHint']);
+            check(missing.every(key => string(text[key])), '终点缺少有效文本');
+            const additions = Object.fromEntries(missing.map(key => [key, text[key]]));
+            nodes[id] = { ...nodes[id], ...additions };
+          }
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw new Error('开局终点补写失败（' + ids.join('、') + '）：' + error.message, { cause: error });
+        }
+      }
       return prepareBoard({
         id: 'chapter_' + seed, genre, ...(genre === 'custom' ? { genreRule } : {}),
         title: raw.title, premise: raw.premise, anchors: raw.anchors, flags: [],
-        maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, raw, genre, true),
+        maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, { nodes, choices: raw.choices }, genre, true),
       });
     },
     async settleReply(board, replyText, signal) {
       const current = board.nodes[board.currentNodeId];
       const exits = outgoing(board).map((edge) => ({ edge, node: board.nodes[edge.to] }));
+      const hiddenTargets = board.endingNodeIds.flatMap(id => {
+        const node = board.nodes[id];
+        if (!node.hiddenEnding || visibleEnding(board, node)) return [];
+        return endingConditions(board, id).map(conditionFlag => ({ id, unlockHint: node.unlockHint, conditionFlag }));
+      });
       const prompt = [
         chapterInstructions(board),
         '只结算这段已写完的正文。只返回单个 JSON 对象 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
+        '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}] 或 choices:[{id,actionTitle,actionPrompt,opportunityCost?}]。不能移动、创建新边或改写历史。',
-        '当前局势：' + JSON.stringify({ current, exits, flags: board.flags }),
+        '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
         '以下是待提取事实的正文：' + replyText,
       ].join('\n');
       return cleanSettlement(await request(getContext(), settings(), prompt, undefined, signal));

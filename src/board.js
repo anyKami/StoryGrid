@@ -118,10 +118,10 @@ function structure(b) {
       starts[0].type === 'story' &&
       starts[0].col === Math.floor((b.maxPerLayer - 1) / 2) &&
       ends.length >= 2 &&
-      ends.length <= 3 &&
-      ends.filter((n) => n.hiddenEnding).length <= ends.length - 2,
+      ends.length <= 3,
     '起点或终点数量无效',
   );
+  check(ends.some(n => !n.hiddenEnding), '棋盘需要至少一个公开终点');
   check(
     Array.isArray(b.endingNodeIds) &&
       ends.length === b.endingNodeIds.length &&
@@ -148,7 +148,7 @@ function structure(b) {
 function pathsToPublicEnding(b) {
   const incoming = new Map();
   for (const e of b.edges) {
-    if (e.flavor === 'hidden' || !unlocked(b, e)) continue;
+    if (e.flavor === 'hidden' || e.conditionFlag || e.locked) continue;
     if (!incoming.has(e.to)) incoming.set(e.to, []);
     incoming.get(e.to).push(e.from);
   }

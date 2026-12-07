@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareBoard, routes, outgoing, hasEdgeCrossing, validateBoardGraph } from '../src/board.js';
+import { prepareBoard, routes, outgoing, hasEdgeCrossing, validateBoardGraph, visibleEnding } from '../src/board.js';
 import { createDirector } from '../src/director.js';
 import { buildPrompt } from '../src/prompt.js';
 import { append, replay } from '../src/state.js';
-import { transition } from '../src/transitions.js';
+import { settleBoard, transition } from '../src/transitions.js';
 import { DEFAULTS, genreGuidance, getFlavorMeta, getGenre, getNodeMeta } from '../src/types.js';
 import { detail, edge, fixture, node, verdict, wild } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
@@ -94,11 +94,80 @@ test('开局只需填写近景、出发行动与终点，5–7 列均保留完�
   for (const endings of [1, 4]) await assert.rejects(director.start({ endings }), /终点数量/);
 });
 
-test('开局拒绝遗漏近景、隐藏提示、行动正文和模型擅改拓扑', async () => {
+test('七列长篇接受公开终点按普通格多写的剧本字段', async () => {
+  const { director, model } = directorMock();
+  model.answer = prompt => {
+    const map = promptSkeleton(prompt);
+    const writing = writeSkeleton(map);
+    for (const id of map.endingNodeIds) {
+      Object.assign(writing.nodes[id], { script: '回收伏笔。', goal: '结束本章。', foreshadowHook: '留下余韵。', unlockHint: '继续冒险。' });
+    }
+    return writing;
+  };
+  const board = await director.start({ layers: 'long', maxPerLayer: 7, endings: 2, includeHidden: false, seed: 108 });
+  assert.equal(model.prompts.length, 1);
+  assert.equal(board.maxPerLayer, 7);
+  for (const id of board.endingNodeIds) {
+    assert.match(board.nodes[id].title, /^终点/);
+    assert.equal(board.nodes[id].script, undefined);
+    assert.equal(board.nodes[id].unlockHint, undefined);
+  }
+  assert.equal(validateBoardGraph(board), true);
+});
+
+test('同一张棋盘可有两个隐藏终点，且公开保底路线不依赖解锁标记', async () => {
+  const options = { layers: 10, maxPerLayer: 7, endings: 3, seed: 0 };
+  const { director } = directorMock();
+  const board = await director.start(options);
+  const hidden = board.endingNodeIds.filter(id => board.nodes[id].hiddenEnding);
+  assert.equal(hidden.length, 2);
+  assert.equal(validateBoardGraph(board), true);
+  const gatedEdge = board.edges.find(e => e.to === hidden[0]);
+  assert.ok(hidden.every(id => !visibleEnding(board, board.nodes[id])));
+  board.flags = [{ id: gatedEdge.conditionFlag, text: '对应信物', kind: 'hidden_key' }];
+  assert.equal(visibleEnding(board, board.nodes[hidden[0]]), true);
+  assert.equal(visibleEnding(board, board.nodes[hidden[1]]), false);
+  const gate = gatedEdge.from;
+  const backup = outgoing(board, gate).find(e => !board.nodes[e.to].hiddenEnding);
+  assert.ok(backup && !backup.conditionFlag);
+  backup.conditionFlag = 'bonus';
+  board.flags = [{ id: 'bonus', text: '额外道具', kind: 'state' }];
+  assert.throws(() => validateBoardGraph(board), /公开终点/);
+  board.nodes[backup.to].hiddenEnding = true;
+  assert.throws(() => validateBoardGraph(board), /至少一个公开终点/);
+});
+
+test('七列长篇仅补写遗漏的终点字段，保留已有标题和路线', async () => {
+  const { director, model } = directorMock();
+  let omitted, partial, intact, title;
+  model.answer = prompt => {
+    if (model.prompts.length === 2) {
+      assert.ok(prompt.includes(omitted) && prompt.includes(partial));
+      assert.ok(!prompt.includes(intact));
+      return { nodes: { [omitted]: { title: '归潮', situation: '渡船返航。' }, [partial]: { situation: '钟声停了。' } } };
+    }
+    const map = promptSkeleton(prompt);
+    const writing = writeSkeleton(map);
+    [omitted, partial, intact] = map.endingNodeIds;
+    delete writing.nodes[omitted];
+    title = writing.nodes[partial].title;
+    writing.nodes[partial].situation = ' ';
+    return writing;
+  };
+  const board = await director.start({ layers: 'long', maxPerLayer: 7, endings: 3, includeHidden: false, seed: 108 });
+  assert.equal(model.prompts.length, 2);
+  assert.equal(board.nodes[omitted].title, '归潮');
+  assert.equal(board.nodes[partial].title, title);
+  assert.equal(board.nodes[partial].situation, '钟声停了。');
+  assert.match(board.nodes[intact].title, /^终点/);
+  assert.equal(validateBoardGraph(board), true);
+});
+
+test('开局拒绝遗漏近景、行动正文和模型擅改拓扑', async () => {
   for (const corrupt of [
     (w, m) => { delete w.nodes[m.currentNodeId]; },
     (w) => { Object.values(w.choices)[0].actionPrompt = '   '; },
-    (w, m) => { delete w.nodes[m.nodes.find(n => n.hiddenEnding).id].unlockHint; },
+    (w, m) => { w.nodes[m.nodes.find(n => n.layer === 2).id] = { title: '钟楼', col: 4 }; },
     (w, m) => { w.nodes[m.currentNodeId].col = 4; },
     (w) => { w.nodes.fake = { title: '新点' }; },
     (w) => { w.choices.fake = {}; },
@@ -127,7 +196,7 @@ test('开局与重绘清洗模型附言和空字段，保留原响应与无代�
     snapshot = structuredClone(original);
     return original;
   };
-  const opened = await director.start({ genre: 'daily', endings: 2 });
+  const opened = await director.start({ genre: 'daily', endings: 2, includeHidden: false });
   assert.deepEqual(original, snapshot);
   model.answer = prompt => {
     const map = promptSkeleton(prompt, '重绘候选：');
@@ -233,4 +302,124 @@ test('奇招按父格距离分列，同距离靠左、满宽后占溢出列，�
     }
   }
   assert.throws(() => transition(b, move), /单层上限 10/);
+});
+
+
+const twinEndingOptions = { layers: 10, maxPerLayer: 7, endings: 3, seed: 0 };
+
+function promptData(prompt, prefix) {
+  return JSON.parse(prompt.split('\n').find(line => line.startsWith(prefix)).slice(prefix.length));
+}
+
+test('楼后结算在起点按远处两个隐藏终点的信物独立解锁', async () => {
+  const { director, model } = directorMock();
+  let board = await director.start(twinEndingOptions);
+  const hidden = board.endingNodeIds.map(id => board.nodes[id]).filter(n => n.hiddenEnding);
+  const targets = hidden.map(n => ({
+    id: n.id, unlockHint: '取得第' + n.col + '号信物', conditionFlag: 'hidden_key_' + n.col,
+  }));
+  hidden.forEach((n, i) => { n.unlockHint = targets[i].unlockHint; });
+  const gate = board.edges.find(e => e.to === hidden[0].id);
+  assert.equal(hidden.length, 2);
+  for (let i = 0; i <= targets.length; i++) {
+    model.answer = prompt => {
+      const { hiddenTargets, exits } = promptData(prompt, '当前局势：');
+      assert.ok(exits.every(e => e.node.layer === 1));
+      assert.deepEqual(hiddenTargets, i < 2 ? targets.slice(i) : undefined);
+      if (i === 2) return { flags: [], recap: '信物已集齐。' };
+      assert.match(prompt, /conditionFlag.*flag\.id.*hidden_key/);
+      const { conditionFlag, unlockHint } = hiddenTargets[0];
+      return { flags: [{ id: conditionFlag, text: unlockHint, kind: 'hidden_key' }], recap: '收到信物。' };
+    };
+    // Exercise duplicate incoming conditions in the prompt while settling the original playable board.
+    const promptBoard = { ...board, edges: [...board.edges, { ...gate, id: 'second_gate' }] };
+    const settlement = await director.settleReply(promptBoard, targets[i]?.unlockHint ?? '休息');
+    board = settleBoard(board, settlement);
+    assert.ok(visibleEnding(board, board.nodes[hidden[0].id]));
+    assert.equal(visibleEnding(board, board.nodes[hidden[1].id]), i >= 1);
+  }
+});
+
+test('双隐藏终点只补缺失字段，传递各自条件并保留已有文本和模型原响应', async () => {
+  const { director, model } = directorMock();
+  let original, saved, patch, savedPatch, first, second;
+  model.answer = prompt => {
+    if (model.prompts.length === 1) {
+      const map = promptSkeleton(prompt);
+      [first, second] = map.nodes.filter(n => n.hiddenEnding);
+      original = writeSkeleton(map);
+      delete original.nodes[first.id].unlockHint;
+      delete original.nodes[second.id].situation;
+      saved = structuredClone(original);
+      return original;
+    }
+    const needed = promptData(prompt, '待补终点：');
+    assert.deepEqual(needed.map(n => n.conditionFlag), [first, second].map(n => 'hidden_key_' + n.col));
+    assert.deepEqual(needed.map(n => n.missing), [['unlockHint'], ['situation']]);
+    assert.deepEqual(needed.map(n => n.existing), [original.nodes[first.id], original.nodes[second.id]]);
+    patch = { nodes: {
+      [first.id]: { title: '重复标题', unlockHint: '找到半封信', script: '多写的剧本' },
+      [second.id]: { situation: '等待来信', unlockHint: null, goal: '   ' },
+    } };
+    savedPatch = structuredClone(patch);
+    return patch;
+  };
+  const board = await director.start(twinEndingOptions);
+  assert.equal(model.prompts.length, 2);
+  assert.equal(board.nodes[first.id].unlockHint, '找到半封信');
+  assert.equal(board.nodes[first.id].title, saved.nodes[first.id].title);
+  assert.equal(board.nodes[first.id].script, undefined);
+  assert.equal(board.nodes[second.id].unlockHint, saved.nodes[second.id].unlockHint);
+  assert.equal(board.nodes[second.id].situation, '等待来信');
+  assert.deepEqual(original, saved);
+  assert.deepEqual(patch, savedPatch);
+});
+
+test('终点补写仍缺有效提示或擅改坐标时明确拒绝且只补一次', async () => {
+  for (const invalid of [{ unlockHint: null }, { unlockHint: '拿到信物', col: 1 }]) {
+    const { director, model } = directorMock();
+    let id;
+    model.answer = prompt => {
+      if (id) return { nodes: { [id]: invalid } };
+      const map = promptSkeleton(prompt), writing = writeSkeleton(map);
+      id = map.nodes.find(n => n.hiddenEnding).id;
+      delete writing.nodes[id].unlockHint;
+      return writing;
+    };
+    await assert.rejects(director.start(twinEndingOptions), /开局终点补写失败/);
+    assert.equal(model.prompts.length, 2);
+  }
+});
+
+test('远景多写剧本与行动时只取标题和匹配的风味，冲突风味仍拒绝', async () => {
+  const { director, model } = directorMock();
+  let node, edge, hidden;
+  for (const invalid of [undefined, 'hidden', 'unknown', 'publicOnHidden']) {
+    model.answer = prompt => {
+      const map = promptSkeleton(prompt), writing = writeSkeleton(map);
+      node = map.nodes.find(n => n.layer === 2);
+      edge = map.edges.find(e => e.to === node.id);
+      hidden = map.edges.find(e => e.conditionFlag);
+      writing.nodes[node.id] = { title: '钟楼', situation: '提前写出的局势', script: '提前写出的剧本' };
+      writing.choices[edge.id] = { actionTitle: '提前行动', actionPrompt: '我提前行动。',
+        ...(invalid && invalid !== 'publicOnHidden' && { flavor: invalid }) };
+      writing.choices[hidden.id] = { flavor: invalid === 'publicOnHidden' ? 'safe' : 'hidden', opportunityCost: '提前代价' };
+      return writing;
+    };
+    if (invalid) {
+      await assert.rejects(director.start(twinEndingOptions), /风味/);
+      continue;
+    }
+    const board = await director.start(twinEndingOptions);
+    const fog = board.nodes[node.id], route = board.edges.find(e => e.id === edge.id);
+    assert.equal(fog.title, '钟楼');
+    assert.match(fog.situation, /迷雾/);
+    assert.equal(fog.script, undefined);
+    assert.equal(fog.hydrated, false);
+    assert.equal(route.pendingAction, true);
+    assert.notEqual(route.actionTitle, '提前行动');
+    assert.notEqual(route.actionPrompt, '我提前行动。');
+    assert.equal(route.flavor, ({ crisis: 'aggressive', explore: 'stealth', rest: 'safe', boon: 'safe' })[node.type] ?? 'story');
+    assert.equal(board.edges.find(e => e.id === hidden.id).opportunityCost, undefined);
+  }
 });

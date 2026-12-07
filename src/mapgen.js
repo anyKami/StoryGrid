@@ -82,11 +82,20 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
   const cols = columns(width);
   const endCols = columns(endings).map(i => Math.round(i * (width - 1) / (endings - 1)));
   const owner = cols.map(col => nearestEnding(col, endCols));
-  const hidden = includeHidden && endings === 3 ? pick([0, 2], random) : -1;
-  const hiddenCols = cols.filter(col => owner[col] === hidden);
-  // The hidden flank funnels through its innermost column. Its public backup
-  // can then share an endpoint with the central lane without cutting across it.
-  const hiddenGate = hidden === 0 ? hiddenCols.at(-1) : hiddenCols[0];
+  const hiddenPlans = endings === 2 ? [[0], [1]] : [[0, 2], [0], [2]];
+  const hidden = new Set(includeHidden ? pick(hiddenPlans, random) : []);
+  const backup = new Map([...hidden].map(zone => [zone, zone === 0 ? 1 : zone - 1]));
+  const gates = new Map([...backup].map(([zone, publicZone]) => {
+    const territory = cols.filter(col => owner[col] === zone);
+    return [zone, zone < publicZone ? territory.at(-1) : territory[0]];
+  }));
+
+  // A hidden territory funnels into one gate so its two final edges cannot
+  // cross each other. Start the funnel early enough even on a four-layer map.
+  function canReachGate(col, steps) {
+    return !gates.has(owner[col]) || Math.abs(col - gates.get(owner[col])) <= steps;
+  }
+  const entryCols = cols.filter(col => canReachGate(col, layers - 3));
   const prefix = replan ? 'r' + startLayer + '_' : 'n';
   const nodes = {}, edges = [];
   function addNode(layer, col, type) {
@@ -96,25 +105,25 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
   function connect(from, to) {
     edges.push({
       id: from.id + '-' + to.id, from: from.id, to: to.id,
-      ...(to.hiddenEnding ? { conditionFlag: 'hidden_key' } : {}),
+      ...(to.hiddenEnding ? { conditionFlag: 'hidden_key_' + to.col } : {}),
     });
   }
   const root = addNode(0, startCol, startType);
   const endpoints = endCols.map((col, index) => {
     const end = addNode(layers - 1, col, 'ending');
-    if (index === hidden) end.hiddenEnding = true;
+    if (hidden.has(index)) end.hiddenEnding = true;
     return end;
   });
 
   // One walker stays inside each territory from the start, so every ending
   // survives even if all roaming walkers converge or switch lanes.
   const walkers = endCols.map((_, zone) => ({
-    col: pick(cols.filter(col => owner[col] === zone), random), zone,
+    col: pick(entryCols.filter(col => owner[col] === zone), random), zone,
   }));
   const entries = walkers.map(walker => walker.col);
-  const entryCount = replan ? endings : pick([3, 4, 5], random);
+  const entryCount = replan ? endings : Math.min(entryCols.length, pick([3, 4, 5], random));
   while (entries.length < entryCount) {
-    const col = pick(cols.filter(col => !entries.includes(col)), random);
+    const col = pick(entryCols.filter(col => !entries.includes(col)), random);
     entries.push(col);
     walkers.push({ col });
   }
@@ -133,7 +142,7 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
       const candidates = [col - 1, col, col + 1].filter(next =>
         next >= 0 && next < width &&
         (zone === undefined || owner[next] === zone) &&
-        !(penultimate && owner[next] === hidden && next !== hiddenGate) &&
+        canReachGate(next, layers - 3 - layer) &&
         links.every(({ from, to }) => !crosses(col, next, from.col, to.col)));
       const next = pick(candidates, random);
       const from = nodes[prefix + (startLayer + layer) + '_' + col];
@@ -150,7 +159,7 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
   for (const node of row) {
     const zone = owner[node.col];
     connect(node, endpoints[zone]);
-    if (zone === hidden) connect(node, endpoints[1]);
+    if (backup.has(zone)) connect(node, endpoints[backup.get(zone)]);
   }
   return { nodes, edges, currentNodeId: root.id, endingNodeIds: endpoints.map(n => n.id), maxPerLayer: width };
 }

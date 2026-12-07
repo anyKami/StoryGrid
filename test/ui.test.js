@@ -17,6 +17,7 @@ test('入口清单、版本、零依赖与移动端断点', async () => {
   assert.equal(p.dependencies, undefined);
   const css = await readFile(new URL('../' + m.css, import.meta.url), 'utf8');
   assert.match(css, /max-width:\s*600px/);
+  assert.doesNotMatch(css, /#sg-settings-entry\b/);
   assert.match(css, /prefers-reduced-motion/);
   assert.match(css, /\.sg-float-map :focus-visible,[^{}]*\{[^}]*outline:/);
 });

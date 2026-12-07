@@ -19,7 +19,10 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
   assert.equal(root.layer, startLayer);
   assert.equal(board.maxPerLayer, width);
   assert.equal(ends.length, endings);
-  assert.equal(ends.filter(n => n.hiddenEnding).length, Number(hidden));
+  const hiddenCount = ends.filter(n => n.hiddenEnding).length;
+  if (hidden) assert.ok(hiddenCount >= 1 && hiddenCount < endings);
+  else assert.equal(hiddenCount, 0);
+  assert.equal(new Set(board.edges.filter(e => e.conditionFlag).map(e => e.conditionFlag)).size, hiddenCount);
   assert.deepEqual(ends.map(n => n.col), ends.map((_, i) => Math.round(i * (width - 1) / (endings - 1))));
   for (const node of ns) {
     const layer = node.layer - startLayer;
@@ -86,23 +89,26 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
 
 test('chapter walks obey geometry, reachability and pacing over 408 independent seeds', () => {
   let seed = 0, laneChanges = 0;
+  const hiddenCounts = new Set();
   for (const width of [5, 6, 7]) for (let layers = 4; layers <= 20; layers++) {
     for (const endings of [2, 3]) for (const includeHidden of [false, true]) for (let i = 0; i < 2; i++) {
       const options = { width, layers, endings, includeHidden, seed: seed++ };
       const board = generateChapterSkeleton(options);
       try {
-        checkSkeleton(board, { ...options, startCol: Math.floor((width - 1) / 2), hidden: endings === 3 && includeHidden });
+        checkSkeleton(board, { ...options, startCol: Math.floor((width - 1) / 2), hidden: includeHidden });
       } catch (error) {
         error.message += ' ' + JSON.stringify(options);
         throw error;
       }
       const ends = board.endingNodeIds.map(id => board.nodes[id]);
+      hiddenCounts.add(ends.filter(n => n.hiddenEnding).length);
       laneChanges += board.edges.filter(edge => {
         const from = board.nodes[edge.from], to = board.nodes[edge.to];
         return from.layer > 0 && to.type !== 'ending' && territory(from.col, ends) !== territory(to.col, ends);
       }).length;
     }
   }
+  assert.deepEqual([...hiddenCounts].sort(), [0, 1, 2]);
   assert.ok(laneChanges > 0, 'roaming walkers can switch territories before the split');
 });
 
