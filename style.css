@@ -133,19 +133,6 @@
   color: var(--sg-muted);
   border-style: dashed;
 }
-.sg-wand-entry {
-  appearance: none;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: 0;
-  padding: 6px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.sg-wand-entry:hover {
-  background: color-mix(in srgb, currentColor 9%, transparent);
-}
 .sg-float-map {
   position: fixed;
   top: calc(54px + env(safe-area-inset-top));

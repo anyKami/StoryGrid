@@ -7,7 +7,7 @@ import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
 import { renderSettings } from './src/ui-settings.js';
 import { testConnection, listModels } from './src/llm.js';
-import { button, notice, judgeError } from './src/dom.js';
+import { el, notice, judgeError } from './src/dom.js';
 
 export function mount({ context, director: substitute, connectionTest, loadModels = listModels }) {
   const ctx = context();
@@ -177,10 +177,23 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   function entry() {
     const menu = document.querySelector('#extensionsMenu');
     if (menu && !document.querySelector('#sg-settings-entry')) {
-      const shortcut = button('🗺️ 剧情棋盘设置', () => map.open('settings'), 'wand-entry');
+      const shortcut = el('div');
       shortcut.id = 'sg-settings-entry';
-      shortcut.classList.add('list-group-item');
+      shortcut.className = 'list-group-item flex-container flexGap5 interactable';
+      shortcut.tabIndex = 0;
+      shortcut.setAttribute('role', 'button');
       shortcut.setAttribute('aria-haspopup', 'dialog');
+      const icon = el('i');
+      icon.className = 'fa-solid fa-map';
+      icon.setAttribute('aria-hidden', 'true');
+      shortcut.append(icon, el('span', null, '剧情棋盘设置'));
+      shortcut.addEventListener('click', () => map.open('settings'));
+      shortcut.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        shortcut.click();
+      });
       menu.append(shortcut);
     }
   }

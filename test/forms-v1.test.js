@@ -142,8 +142,25 @@ test('挂载后一并验证魔棒设置入口和生成锁恢复', async (t) => {
   await handlers.ready();
   const shortcut = find((e) => e.id === 'sg-settings-entry');
   assert.deepEqual(wand.children, [shortcut]);
+  assert.equal(shortcut.tagName, 'DIV');
+  assert.equal(shortcut.className, 'list-group-item flex-container flexGap5 interactable');
+  assert.equal(shortcut.role, 'button');
+  assert.equal(shortcut.tabIndex, 0);
+  assert.equal(shortcut.children[0].className, 'fa-solid fa-map');
+  assert.equal(shortcut.children[0]['aria-hidden'], 'true');
+  assert.equal(shortcut.children[1].textContent, '剧情棋盘设置');
   shortcut.click();
   assert.ok(byText('扩展设置'));
+  const dialog = document.querySelector('#sg-board-modal[open]');
+  dialog.close();
+  for (const key of ['Enter', ' ']) {
+    const event = new Event('keydown', { cancelable: true });
+    event.key = key;
+    shortcut.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(dialog.open, true);
+    dialog.close();
+  }
   await globalThis.storyGridInterceptor([], 0, () => {}, 'normal');
   await assert.rejects(app.manual('start'), /等待/);
   await handlers.received(0, 'normal');

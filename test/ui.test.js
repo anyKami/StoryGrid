@@ -27,21 +27,6 @@ test('窄屏表单按字段宽度换行，草稿按钮与标题留有间距', as
   const mobile = css.match(/@media\s*\(max-width:\s*600px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert.match(mobile, /\.sg-route-go strong\s*\{[^}]*padding-right:\s*84px;/);
 });
-test('魔棒菜单按钮重置原生背景和边框，并提供悬停反馈', async () => {
-  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
-  const entry = css.match(/\.sg-wand-entry\s*\{([^}]+)\}/)?.[1] ?? '';
-  for (const rule of [
-    'background: transparent',
-    'border: 0',
-    'padding: 6px 10px',
-    'border-radius: 6px',
-    'cursor: pointer',
-  ]) {
-    assert.ok(entry.includes(rule), rule);
-  }
-  assert.match(css, /\.sg-wand-entry:hover\s*\{[^}]*background:/);
-});
-
 test('地图明牌、远层、未知格和隐藏终点的呈现', () => {
   const b = prepareBoard(fixture());
   assert.equal(presentation(b, b.nodes.ferry).title, '???');
