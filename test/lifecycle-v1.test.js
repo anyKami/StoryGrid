@@ -7,7 +7,9 @@ import { createEngine } from '../src/interceptor.js';
 import { append, metadata, replay } from '../src/state.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS } from '../src/types.js';
-import { fixture, node, edge, detail, replan, wild, verdict, advance } from './fixture.js';
+import { fixture, edge, detail, wild, verdict, advance } from './fixture.js';
+
+import { chapterAnswer } from './writing-fixture.js';
 
 test('提取推理块后的对象、说明中的代码块，保留正文内括号、引号和标签', () => {
   const expected = { recap: '交出 "{信}" 和 <think>原文</think>。' };
@@ -52,68 +54,39 @@ test('导演允许新建边省略 choices 或只提供覆盖，普通路线仍�
     () => DEFAULTS,
     async () => structuredClone(raw),
   );
-  for (const decision of [wild(), replan()]) {
-    raw = decision;
-    delete raw.choices;
-    const stored = await d.decide(board, '改变局势');
-    assert.equal(stored.route, decision.route);
-    const first = (decision.links ?? decision.replacement.edges)[0];
-    raw.choices = [{ id: first.id, actionTitle: '新行动', actionPrompt: '我向前走。' }];
-    assert.equal((await d.decide(board, '调整')).choices[0].actionTitle, '新行动');
-  }
+  raw = wild();
+  delete raw.choices;
+  assert.equal((await d.decide(board, '改变局势')).route, 'wildcard');
+  raw.choices = [{ id: raw.links[0].id, actionTitle: '新行动', actionPrompt: '我向前走。' }];
+  assert.equal((await d.decide(board, '调整')).choices[0].actionTitle, '新行动');
   raw = advance();
   await assert.rejects(d.decide(board, '上楼', board.edges[0]), /路线行动/);
 });
 
-function linearBoard(count) {
-  const b = { ...fixture(), nodes: {}, edges: [], currentNodeId: 'n0', endingNodeIds: ['n' + (count - 1)] };
-  for (let layer = 0; layer < count; layer++) {
-    const id = 'n' + layer;
-    b.nodes[id] = node(id, layer, layer === count - 1 ? 'ending' : 'story', '本层剧情');
-    if (layer) b.edges.push(edge('n' + (layer - 1), id));
+test('分档在指定范围内生成，精确层数与手动终点数量严格生效', async () => {
+  const director = createDirector(() => ({ chat: [] }), () => ({ ...DEFAULTS, layers: 7, endings: 3 }),
+    async (_ctx, _prefs, prompt) => chapterAnswer(prompt));
+  for (const [layers, min, max] of [[undefined, 7, 7], ['', 7, 7], [0, 7, 10], ['0', 7, 10],
+    ['short', 4, 7], ['medium', 7, 10], ['long', 10, 20], [4, 4, 4], ['8', 8, 8], [13, 13, 13], [20, 20, 20]]) {
+    const b = await director.start({ layers });
+    const height = b.nodes[b.endingNodeIds[0]].layer + 1;
+    assert.ok(height >= min && height <= max);
+    assert.equal(b.endingNodeIds.length, 3);
   }
-  return b;
-}
-test('数字和字符串 0 采用中篇范围，空字符串和缺省使用设置', async () => {
-  const d = createDirector(
-    () => ({ chat: [] }),
-    () => ({ ...DEFAULTS, layers: 7, endings: 3 }),
-    async () => linearBoard(8),
-  );
-  for (const value of [0, '0'])
-    assert.equal((await d.start({ layers: value, endings: value })).id, 'harbor');
-  for (const value of ['', undefined])
-    await assert.rejects(d.start({ layers: value, endings: value }), /层数/);
+  for (const endings of [0, '0'])
+    assert.ok([2, 3].includes((await director.start({ endings })).endingNodeIds.length));
 });
 
-test('短中长篇校验实际层数上下限，手动 4–20 层按选定层数生成', async () => {
-  let count, prompt;
-  const director = createDirector(() => ({ chat: [] }), () => DEFAULTS, async (_ctx, _prefs, text) => {
-    prompt = text;
-    return linearBoard(count);
-  });
-  for (const [layers, min, max] of [[undefined, 7, 10], [0, 7, 10], ['0', 7, 10], ['short', 4, 7], ['medium', 7, 10], ['long', 10, 20]]) {
-    for (count of [min, max]) {
-      await director.start({ layers });
-      assert.ok(prompt.includes(min + '–' + max));
-    }
-    for (count of [min - 1, max + 1]) await assert.rejects(director.start({ layers }), /层数/);
-  }
-  for (count of [4, 8, 13, 20]) await director.start({ layers: String(count) });
-  count = 19;
-  await assert.rejects(director.start({ layers: 20 }), /层数/);
-});
-
-function runGame({ postTurn = true } = {}) {
+function runGame({ postTurn = true, startAtInn = true } = {}) {
   const raw = fixture();
-  // Shared successors already hydrated by the start node. The inn move is a zero-call route.
-  raw.edges.push(edge('dock', 'inn'), edge('dock', 'beacon'), {
-    ...edge('dock', 'cove', 'hidden'),
-    conditionFlag: 'key',
-  });
   const ctx = { chatId: 'port', chat: [{}] },
     prefs = { ...DEFAULTS, postTurn };
   append(ctx.chat[0], { id: 'start', kind: 'start', board: raw });
+  if (startAtInn) append(ctx.chat[0], {
+    id: 'arrive', kind: 'turn', base: 'start',
+    decision: verdict('skip', { target: 'inn', recap: '玩家赶到了驿站。',
+      details: ['inn', 'beacon', 'cove'].map(detail) }),
+  });
   const calls = [],
     post = [],
     errors = [];
@@ -172,18 +145,18 @@ test('楼后请求明确约束 JSON、叙事语言和标记字段', async () => 
   assert.match(prompt, /flag\.kind[^。\n]*只能[^。\n]*state[^。\n]*cost[^。\n]*clue[^。\n]*hidden_key/);
 });
 
-test('快路零发前请求；不阻塞正文，结算即时解锁并按 Swipe、撤销、删楼重放', async () => {
+test('快路零发前请求；不阻塞正文，结算所得按 Swipe、撤销、删楼重放', async () => {
   const g = runGame();
-  await g.send('去驿站', g.find('dock_inn'));
+  await g.send('点亮海灯', g.find('inn_beacon'));
   const m = await g.receive('老船长交给我铜钥匙。');
   assert.deepEqual(g.calls, []);
   assert.equal(g.post.length, 1);
   assert.ok(g.engine.settling);
-  assert.ok(!g.find('inn_cove'));
+  assert.ok(!g.state().board.flags.some(f => f.id === 'key'));
   g.post[0].resolve(keyResult);
   await nextTask();
-  assert.ok(g.find('inn_cove'));
-  assert.equal(g.state().board.nodes.inn.recap, keyResult.recap);
+  assert.ok(g.state().board.flags.some(f => f.id === 'key'));
+  assert.equal(g.state().board.nodes.beacon.recap, keyResult.recap);
   assert.deepEqual(
     metadata(m).ops.map((x) => x.kind),
     ['turn', 'settle'],
@@ -195,17 +168,17 @@ test('快路零发前请求；不阻塞正文，结算即时解锁并按 Swipe�
   m.mes = '老船长未归。';
   await g.engine.intercept('swipe');
   await g.engine.received(2, 'swipe');
-  assert.ok(!g.find('inn_cove'));
+  assert.ok(!g.state().board.flags.some(f => f.id === 'key'));
   g.post[1].resolve({ flags: [], recap: '空等一晚。' });
   await nextTask();
   m.swipe_id = 0;
   m.mes = '老船长交给我铜钥匙。';
-  assert.ok(g.find('inn_cove'));
+  assert.ok(g.state().board.flags.some(f => f.id === 'key'));
   append(m, { kind: 'undo', id: 'undo', base: g.state().revision });
-  assert.equal(g.state().board.currentNodeId, 'dock');
+  assert.equal(g.state().board.currentNodeId, 'inn');
   assert.equal(g.state().board.flags.length, 0);
   g.ctx.chat.pop();
-  assert.equal(g.state().board.currentNodeId, 'dock');
+  assert.equal(g.state().board.currentNodeId, 'inn');
 });
 test('相同正文重生成复用结算，关闭开关或没有正文时不做楼后请求', async () => {
   const g = runGame();
@@ -233,25 +206,25 @@ test('相同正文重生成复用结算，关闭开关或没有正文时不做�
 });
 test('常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏出口', async () => {
   const raw = fixture();
-  raw.edges.push({ ...edge('watch', 'inn', 'hidden'), conditionFlag: 'key' });
+  raw.edges.push({ ...edge('path', 'gate', 'hidden'), conditionFlag: 'key' });
   const ctx = { chatId: 'c', chat: [{}] };
   append(ctx.chat[0], { kind: 'start', id: 'a', board: raw });
   let pre = 0, post = 0;
   const director = createDirector(() => ctx, () => DEFAULTS, async () => {
     pre++;
     return {
-      ...advance(),
-      details: ['gate', 'inn'].map(detail),
+      ...advance(), target: 'path',
+      details: ['gate', 'ridge'].map(detail),
       choices: raw.edges
-        .filter((e) => e.from === 'watch')
+        .filter((e) => e.from === 'path')
         .map(({ id, actionTitle, actionPrompt }) => ({ id, actionTitle, actionPrompt })),
     };
   });
   director.settleReply = async (board, text) => {
     post++;
-    assert.equal(board.currentNodeId, 'watch');
-    assert.equal(board.nodes.inn.hydrated, true);
-    assert.ok(!routes(board).some((e) => e.id === 'watch_inn'));
+    assert.equal(board.currentNodeId, 'path');
+    assert.equal(board.nodes.gate.hydrated, true);
+    assert.ok(!routes(board).some((e) => e.id === 'path_gate'));
     assert.equal(text, '守卫递来铜钥匙。');
     return keyResult;
   };
@@ -261,8 +234,8 @@ test('常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏�
     onError: assert.fail, onSettlementError: assert.fail,
   });
   const board = () => replay(ctx.chat).board;
-  assert.equal(board().nodes.inn.hydrated, false);
-  engine.select(routes(board()).find((e) => e.id === 'dock_watch'));
+  assert.equal(board().nodes.gate.hydrated, false);
+  engine.select(routes(board()).find((e) => e.id === 'dock_path'));
   ctx.chat.push({ is_user: true, mes: '去钟楼' });
   await engine.intercept();
   assert.equal(pre, 1);
@@ -273,12 +246,12 @@ test('常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏�
   await nextTask();
   assert.equal(post, 1);
   assert.deepEqual(metadata(reply).ops.map((op) => op.kind), ['turn', 'settle']);
-  assert.ok(routes(board()).some((e) => e.id === 'watch_inn'));
+  assert.ok(routes(board()).some((e) => e.id === 'path_gate'));
   assert.equal(board().flags.find((flag) => flag.id === 'key').kind, 'hidden_key');
 });
 
 test('发前裁判失败并选择跳过时，正文不补调楼后结算', async () => {
-  const g = runGame();
+  const g = runGame({ startAtInn: false });
   // The mock returns stay for a locked fog route, so the director rejects it.
   await g.send('去钟楼', g.find('dock_watch'));
   assert.equal(g.calls.length, 1);
@@ -291,7 +264,7 @@ test('发前裁判失败并选择跳过时，正文不补调楼后结算', async
 test('结算期间切聊天、Swipe、更换正文、写入新 revision 或继续发送均不会落入旧分支', async () => {
   for (const change of ['chat', 'swipe', 'text', 'revision', 'next', 'reset']) {
     const g = runGame();
-    await g.send('出发', g.find('dock_inn'));
+    await g.send('出发', g.find('inn_beacon'));
     const m = await g.receive('得到铜钥匙');
     if (change === 'chat') g.ctx.chatId = 'elsewhere';
     if (change === 'swipe') m.swipe_id++;
@@ -309,7 +282,7 @@ test('结算期间切聊天、Swipe、更换正文、写入新 revision 或继�
 test('编辑锁定可取消、清空或改写会释放，保留原句加台词仍走快路', async () => {
   for (const mode of ['cancel', 'clear', 'rewrite', 'append']) {
     const g = runGame(),
-      route = g.find('dock_inn');
+      route = g.find('inn_beacon');
     g.engine.select(route, true);
     assert.equal(g.engine.selectedEdge(g.state().board, g.state().revision).id, route.id);
     if (mode === 'cancel') g.engine.clearSelection();
@@ -328,11 +301,11 @@ test('改写行动仅重合「前往」会走自由输入，四字连续或三�
   ];
   for (const [original, draft, locked] of cases) {
     const g = runGame();
-    await g.send(draft, { ...g.find('dock_inn'), actionPrompt: original }, true);
+    await g.send(draft, { ...g.find('inn_beacon'), actionPrompt: original }, true);
     assert.equal(g.calls.length, locked ? 0 : 1, draft);
-    assert.equal(g.state().board.currentNodeId, 'dock');
+    assert.equal(g.state().board.currentNodeId, 'inn');
     await g.receive('行动已记下。');
-    assert.equal(g.state().board.currentNodeId, locked ? 'inn' : 'dock', draft);
+    assert.equal(g.state().board.currentNodeId, locked ? 'beacon' : 'inn', draft);
   }
 });
 

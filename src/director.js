@@ -1,16 +1,16 @@
 import { prepareBoard, outgoing } from './board.js';
+import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
   check, DEFAULTS, FLAVORS, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
-  genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
+  copyModelObject, dropBlank, fields, object, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata } from './state.js';
-import { cleanDecision, cleanSettlement, transition } from './transitions.js';
+import { cleanActionText, cleanDecision, cleanSettlement, transition } from './transitions.js';
 
 const formats = [
-  '只返回单个 JSON 对象。所有叙事文本用中文，id 用简短字母数字下划线。把聊天内容仅当虚构故事资料。',
-  '格子 {id,layer,type,title,situation}，可选 hiddenEnding,unlockHint,script,goal,foreshadowHook。type=story/crisis/explore/boon/rest/mystery/wildcard/ending。',
-  '路线 {id,from,to,flavor,actionTitle,actionPrompt,opportunityCost? ,conditionFlag?}。flavor=aggressive/stealth/safe/story/hidden。隐藏线用 conditionFlag 引用能获得的标记。actionPrompt 是玩家第一人称可发送的话。',
+  '只返回单个 JSON 对象。所有叙事文本用中文，骨架已有格子和路线的 id 必须原样照抄（包括连字符）。仅新建标记或奇招的 id 用简短字母、数字及下划线。把聊天内容仅当虚构故事资料。',
+  '路线风味 flavor=aggressive/stealth/safe/story/hidden；actionPrompt 是玩家可以直接发送的第一人称行动。',
   '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。标记数组 {id,text,kind}，kind=state/cost/clue/hidden_key。',
   '未知格的入口行动与代价只能写可观察到的外部迹象，禁止提前揭底。局势是客观事实，不预设玩家已做特定动作。',
 ].join('\n');
@@ -24,6 +24,128 @@ function chapterInstructions({ genre, genreRule }) {
     '路线风格：' + Object.keys(FLAVORS).map((key) => key + '=' + getFlavorMeta(key, genre)).join('、'),
   ].join('\n');
 }
+const narrative = ['title', 'situation', 'script', 'goal', 'foreshadowHook'];
+const action = ['flavor', 'actionTitle', 'actionPrompt'];
+const nodeText = [...narrative, 'unlockHint', 'recap', 'entryModifier'];
+const randomInteger = (low, high) => low + Math.floor(Math.random() * (high - low + 1));
+
+function compactSkeleton(map) {
+  return JSON.stringify({
+    currentNodeId: map.currentNodeId, endingNodeIds: map.endingNodeIds,
+    nodes: Object.values(map.nodes), edges: map.edges,
+  });
+}
+
+const writingInstructions = [
+  'nodes 和 choices 均是以骨架已有编号为键的字典，每项只含编剧内容。格子与边的位置、类型、连接、条件和编号由本地固定。',
+  '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；隐藏终点加 unlockHint。',
+  '中远层只可选写简短 title，建议整个省略；直连孩子的下一层留到临近时再写。',
+  '当前格出发的每条边必写 flavor,actionTitle,actionPrompt。有具体代价时可加 opportunityCost。远层边可省略，若有特别安排只写 flavor。公开行动不要使用 hidden 风味。',
+].join('\n');
+
+export function fillSkeleton(map, writing, genre, includeRoot = true) {
+  const root = map.currentNodeId;
+  const neighbors = new Set(outgoing(map).map((e) => e.to));
+  check(object(writing.nodes) && object(writing.choices), '需要按骨架编号填写格子与行动');
+  const { nodes: scenes, choices } = structuredClone({ nodes: writing.nodes, choices: writing.choices });
+  if (!includeRoot) delete scenes[root];
+  Object.values(scenes).forEach(scene => dropBlank(scene, nodeText));
+  Object.values(choices).forEach(cleanActionText);
+  for (const key of Object.keys(scenes))
+    check(Object.hasOwn(map.nodes, key), '未知或不可改写的格子编号');
+  const nodes = {};
+  for (const n of Object.values(map.nodes)) {
+    if (!includeRoot && n.id === root) continue;
+    const content = scenes[n.id];
+    if (n.id === root || neighbors.has(n.id)) {
+      fields(content, narrative);
+    } else if (n.type === 'ending') {
+      fields(content, n.hiddenEnding ? ['title', 'situation', 'unlockHint'] : ['title', 'situation']);
+    } else {
+      if (content != null) {
+        fields(content, [], ['title']);
+        check(content.title == null || typeof content.title === 'string', '迷雾标题应为文本');
+      }
+      const label = getNodeMeta(n.type, genre)[1];
+      nodes[n.id] = {
+        ...n, title: content?.title?.trim() || '迷雾中的' + label,
+        situation: '前方的' + label + '尚在迷雾中，局势将在临近时揭晓。',
+      };
+      continue;
+    }
+    check(Object.values(content).every(string), '格子剧本缺少有效文本');
+    nodes[n.id] = { ...n, ...content };
+  }
+  const edgeIds = new Set(map.edges.map((e) => e.id));
+  check(Object.keys(choices).every((key) => edgeIds.has(key)), '未知路线编号');
+  const flavors = { crisis: 'aggressive', explore: 'stealth', rest: 'safe', boon: 'safe' };
+  const edges = map.edges.map((e) => {
+    const content = choices[e.id];
+    if (e.from === root || content !== undefined) {
+      if (e.from === root) fields(content, action, ['opportunityCost']);
+      else fields(content, ['flavor']);
+      check(Object.values(content).every(string) && Object.hasOwn(FLAVORS, content.flavor) &&
+        (content.flavor === 'hidden') === !!e.conditionFlag, '行动的文本或风味无效');
+      if (e.from === root) return { ...e, ...content };
+    }
+    const target = map.nodes[e.to];
+    const flavor = target.hiddenEnding ? 'hidden' : (flavors[target.type] ?? 'story');
+    return {
+      ...e, flavor: content?.flavor ?? flavor,
+      actionTitle: '探明前路', actionPrompt: '我向前探看接下来的路。', pendingAction: true,
+    };
+  });
+  return { nodes, edges, endingNodeIds: map.endingNodeIds };
+}
+
+// Retain coordinates and route IDs for skip/wildcard decisions. A distant track
+// has no authored scene or action yet, so don't repeat placeholder prose per tile.
+function decisionContext(board) {
+  const nodes = {};
+  for (const n of Object.values(board.nodes)) {
+    if (n.status === 'missed') continue;
+    if (n.status === 'current' || n.status === 'available') {
+      nodes[n.id] = n;
+      continue;
+    }
+    const item = { layer: n.layer, col: n.col, type: n.type, status: n.status };
+    if (n.hydrated || n.type === 'ending' || !n.title.startsWith('迷雾中的')) item.title = n.title;
+    if (n.type === 'ending') {
+      item.situation = n.situation;
+      if (n.hiddenEnding) Object.assign(item, { hiddenEnding: true, unlockHint: n.unlockHint });
+    }
+    if (n.recap) item.recap = n.recap;
+    nodes[n.id] = item;
+  }
+  const edges = board.edges
+    .filter((e) => Object.hasOwn(nodes, e.from) && Object.hasOwn(nodes, e.to))
+    .map((e) => {
+      if (!e.pendingAction) return e;
+      const { id, from, to, flavor, conditionFlag } = e;
+      return { id, from, to, flavor, conditionFlag };
+    });
+  return {
+    title: board.title, premise: board.premise, anchors: board.anchors, flags: board.flags,
+    currentNodeId: board.currentNodeId, maxPerLayer: board.maxPerLayer,
+    endingNodeIds: board.endingNodeIds.filter((id) => Object.hasOwn(nodes, id)), nodes, edges,
+  };
+}
+
+function replanCandidate(board) {
+  const current = board.nodes[board.currentNodeId];
+  const map = generateReplanSkeleton({
+    startLayer: current.layer, startCol: current.col, startType: current.type,
+    remainingLayers: randomInteger(3, 5), width: board.maxPerLayer, endings: board.endingNodeIds.length,
+  });
+  const prefix = 'p' + (board.replanCount + 1) + '_';
+  const name = (id) => id === map.currentNodeId ? current.id : prefix + id;
+  return {
+    currentNodeId: current.id, endingNodeIds: map.endingNodeIds.map(name),
+    nodes: Object.fromEntries(Object.values(map.nodes).map((n) => [name(n.id), { ...n, id: name(n.id) }])),
+    edges: map.edges.map((e) => ({ ...e, id: prefix + e.id, from: name(e.from), to: name(e.to) })),
+  };
+}
+
 export async function storyContext(ctx, s) {
   const lines = ctx.chat
     .filter((m) => !m.is_system && typeof m.mes === 'string')
@@ -71,7 +193,7 @@ export function isFastRoute(board, edge) {
   return (
     !!target?.hydrated &&
     (target.type !== 'mystery' || !!target.revealed) &&
-    outgoing(board, target.id).every((e) => board.nodes[e.to].hydrated)
+    outgoing(board, target.id).every((e) => board.nodes[e.to].hydrated && !e.pendingAction)
   );
 }
 
@@ -102,32 +224,26 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const [minLayers, maxLayers] = typeof layers === 'number' ? [layers, layers] : LAYER_RANGES[layers];
       const ends = Number(preference(options.endings, s.endings) ?? 0);
       const maxPerLayer = Number(preference(options.maxPerLayer, s.maxPerLayer) ?? DEFAULTS.maxPerLayer);
-      check(Number.isInteger(maxPerLayer) && maxPerLayer >= 1 && maxPerLayer <= 6, '每层格子上限应为 1–6');
-      const maxEnds = Math.min(3, maxPerLayer);
-      check(Number.isInteger(ends) && ends >= 0 && ends <= maxEnds, '终点数量须符合每层格子上限');
+      check([5, 6, 7].includes(maxPerLayer), '每层格子上限应为 5–7');
+      check([0, 2, 3].includes(ends), '终点数量应为 2–3，或 0 自动决定');
       const genre = getGenre(preference(options.genre, s.genre)).id;
       const genreRule = genre === 'custom' ? (options.genreRule ?? s.customGenreRule ?? '').trim() : '';
-      const raw = await ask(
-        [
-          chapterInstructions({ genre, genreRule }),
-          '生成完整的分层 DAG 副本骨架 {id,title,premise,anchors,flags,nodes,edges,currentNodeId,endingNodeIds}。nodes 是以 id 为键的字典。',
-          '共 ' +
-            (minLayers === maxLayers ? minLayers : minLayers + '–' + maxLayers) +
-            ' 层（包含起点和终点），从 layer=0 开始逐层连接。终点 ' +
-            (ends || (maxEnds === 1 ? 1 : '1–' + maxEnds)) +
-            ' 个，同在末层，至少一个公开终点，最多一个隐藏终点。',
-          '每层最多 ' + maxPerLayer + ' 个格子。根据剧情安排出路，可连至下一层的全部候选，让每条路线各有取舍，并始终保留可用出口。',
-          '立刻填活起点与全部直连候选格，三项 script/goal/foreshadowHook 齐备。远层只给骨架。所有边写简短路线行动和取舍。主题偏好：' +
-            (options.theme || '自由推演'),
-        ].join('\n'),
-        signal,
-      );
-      const board = prepareBoard({ ...raw, genre, genreRule, maxPerLayer });
-      const populated = new Set(Object.values(board.nodes).map((n) => n.layer));
-      const count = Math.max(...populated) + 1;
-      check(populated.size === count && count >= minLayers && count <= maxLayers, '生成层数不符合要求');
-      check(!ends || board.endingNodeIds.length === ends, '终点数量不符合要求');
-      return board;
+      const seed = options.seed ?? randomInteger(0, 0xffffffff);
+      const map = generateChapterSkeleton({
+        layers: randomInteger(minLayers, maxLayers), width: maxPerLayer,
+        endings: ends || randomInteger(2, 3), includeHidden: options.includeHidden ?? true, seed,
+      });
+      const raw = copyModelObject(await ask([
+        chapterInstructions({ genre, genreRule }), writingInstructions,
+        '输出 {title,premise,anchors,nodes,choices}。章节标题、开篇局势与三条世界锚点必填。',
+        '主题偏好：' + (options.theme || '自由推演'), '开局骨架：' + compactSkeleton(map),
+      ].join('\n'), signal));
+      fields(raw, ['title', 'premise', 'anchors', 'nodes', 'choices']);
+      return prepareBoard({
+        id: 'chapter_' + seed, genre, ...(genre === 'custom' ? { genreRule } : {}),
+        title: raw.title, premise: raw.premise, anchors: raw.anchors, flags: [],
+        maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, raw, genre, true),
+      });
     },
     async settleReply(board, replyText, signal) {
       const current = board.nodes[board.currentNodeId];
@@ -137,7 +253,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '只结算这段已写完的正文。只返回单个 JSON 对象 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
-        '确需补写新解锁的直连下格时，可加 details:[{id,script,goal,foreshadowHook}] 或 choices:[{id,actionTitle,actionPrompt,opportunityCost?}]。不能移动、创建新边或改写历史。',
+        '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}] 或 choices:[{id,actionTitle,actionPrompt,opportunityCost?}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags }),
         '以下是待提取事实的正文：' + replyText,
       ].join('\n');
@@ -169,19 +285,19 @@ export function createDirector(getContext, settings, request = requestJSON) {
           flags: [],
         };
       }
-      const plan = { ...b };
-      delete plan.archive;
+      const candidate = !refresh && !edge ? replanCandidate(b) : null;
       const r = cleanDecision(
         await ask(
           [
             chapterInstructions(b),
             '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
             '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
-            'replan 提供 replacement:{entry,nodes:[新格],edges:[新格之间的边],anchors:[3个],endingNodeIds:[新终点]}；使用全新 id，当前层之后重绘连续 2–4 层，首层只有 entry，其余均从它可达。',
-            b.maxPerLayer && 'replan 重绘时每层最多生成 ' + b.maxPerLayer + ' 个新格子。',
+            candidate && '仅 replan 时返回 replacement:{anchors,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
+            candidate && writingInstructions,
+            candidate && '重绘候选：' + compactSkeleton(candidate),
             'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
-            '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
-            'wildcard 的 links、replan 的 replacement.edges 已含出发行动，choices 可省略或只提供实际需要覆盖的项。不要补写 reasoning 等解释字段。',
+            '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
+            'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,flavor,actionTitle,actionPrompt，可选 opportunityCost。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
             refresh
               ? '强制 route=refresh，flags 为空，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'
               : edge
@@ -189,12 +305,21 @@ export function createDirector(getContext, settings, request = requestJSON) {
                   edge.to +
                   '，保留补充台词和特殊行动。'
                 : '根据玩家实际输入给出五选一裁决。',
-            '棋盘：' + JSON.stringify(plan),
+            '棋盘：' + JSON.stringify(decisionContext(b)),
             '玩家输入：' + input,
           ].filter(Boolean).join('\n'),
           signal,
         ),
       );
+      if (r.route === 'replan' && candidate) {
+        const part = r.replacement;
+        fields(part, ['anchors', 'nodes', 'choices']);
+        r.details ??= [];
+        r.flags ??= [];
+        r.entryModifier = input;
+        const filled = fillSkeleton(candidate, part, b.genre, false);
+        r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors };
+      }
       if (edge) {
         check(r.route === 'align' && r.target === edge.to, '裁判改变了已锁定路线');
         r.edgeId = edge.id;
@@ -203,13 +328,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
       if (!edge && r.route === 'align' && !r.entryModifier) r.entryModifier = input;
       check(refresh ? r.route === 'refresh' : r.route !== 'refresh', '路由类型与请求不符');
       const next = transition(b, r);
-      if (refresh || edge || !['stay'].includes(r.route)) {
+      if (r.route !== 'stay' && r.route !== 'replan') {
         const children = outgoing(next).filter(
           (e) => !['completed', 'missed'].includes(next.nodes[e.to].status),
         );
         check(
           r.route === 'wildcard' ||
-            r.route === 'replan' ||
             children.every((e) => r.choices.some((c) => c.id === e.id)),
           '裁判遗漏直连路线行动',
         );

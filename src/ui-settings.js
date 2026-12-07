@@ -34,23 +34,13 @@ export const layerItems = [
   ...['short', 'medium', 'long'].map((key) => [key, LAYER_OPTIONS[key]]),
   ...Object.entries(LAYER_OPTIONS).filter(([key]) => /^\d+$/.test(key)),
 ];
-const widthItems = Object.fromEntries(
-  [1, 2, 3, 4, 5, 6].map((width) => [width, width + ' 格']),
-);
-
 export function sizeFields(s, defaults = false) {
-  const width = field(defaults ? '默认自动生成每层上限' : '自动生成每层上限', 'select', s.maxPerLayer ?? 3, {
-    items: widthItems,
+  const width = field(defaults ? '默认自动生成每层上限' : '自动生成每层上限', 'select', s.maxPerLayer, {
+    items: [[5, '5 格（默认）'], [6, '6 格'], [7, '7 格']],
   });
-  const ends = field(defaults ? '默认终点数' : '终点数量', 'select', '', { items: {} });
-  function updateEnds(value) {
-    const max = Math.min(3, Number(width.control.value));
-    const automatic = max === 1 ? 'AI 决定（1 个）' : 'AI 决定（1–' + max + '）';
-    setOptions(ends.control, Array.from({ length: max + 1 }, (_, i) => [i, i ? i + ' 个' : automatic]));
-    ends.control.value = String(value > 0 && value <= max ? value : 0);
-  }
-  updateEnds(s.endings);
-  width.control.addEventListener('change', () => updateEnds(ends.control.value));
+  const ends = field(defaults ? '默认终点数' : '终点数量', 'select', s.endings, {
+    items: [[0, 'AI 决定（2–3 个）'], [2, '2 个'], [3, '3 个']],
+  });
   return { width, ends };
 }
 
@@ -242,7 +232,6 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
   picker.control.addEventListener('change', populate);
   function clearTemplate() {
     delete s.genreTemplates?.[genre.value]?.[picker.control.value];
-    if (genre.value === 'adventure') delete s.templates?.[picker.control.value];
   }
   editor.control.addEventListener('change', () => {
     const text = editor.control.value.trim();
@@ -266,7 +255,6 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
     }),
     button('恢复此题材全部八种默认词', () => {
       delete s.genreTemplates?.[genre.value];
-      if (genre.value === 'adventure') s.templates = {};
       populate();
       save();
     }),

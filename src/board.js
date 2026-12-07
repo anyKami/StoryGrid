@@ -1,8 +1,9 @@
+import { hasEdgeCrossing } from './mapgen.js';
 import {
   TYPES,
   FLAVORS,
   MAX_NODES_PER_LAYER,
-  getGenre,
+  GENRES,
   check,
   id,
   object,
@@ -13,6 +14,8 @@ import {
   copyModelObject,
   dropBlank,
 } from './types.js';
+
+export { hasEdgeCrossing };
 
 const nodeOptional = [
   'status',
@@ -27,15 +30,16 @@ const nodeOptional = [
   'origin',
   'revealed',
 ];
-const edgeOptional = ['opportunityCost', 'conditionFlag', 'locked'];
+const edgeOptional = ['opportunityCost', 'conditionFlag', 'locked', 'pendingAction'];
 export const cleanNode = (n) => dropBlank(n, nodeOptional);
 export const cleanEdge = (e) => dropBlank(e, edgeOptional);
 
 export function nodeSchema(n) {
-  fields(n, ['id', 'layer', 'type', 'title', 'situation'], nodeOptional);
+  fields(n, ['id', 'layer', 'col', 'type', 'title', 'situation'], nodeOptional);
   check(
     id(n.id) &&
       Object.hasOwn(TYPES, n.type) &&
+      Number.isInteger(n.col) && n.col >= 0 && n.col < MAX_NODES_PER_LAYER &&
       Number.isInteger(n.layer) &&
       n.layer >= 0 &&
       n.layer <= 100,
@@ -64,6 +68,7 @@ export function edgeSchema(e) {
       string(e.actionPrompt),
     '路线格式无效',
   );
+  if ('pendingAction' in e) check(typeof e.pendingAction === 'boolean', '无效的路线待填写标记');
   if ('conditionFlag' in e) check(id(e.conditionFlag), '条件标记无效');
   if ('locked' in e) check(typeof e.locked === 'boolean', '锁定状态无效');
   if ('opportunityCost' in e) check(string(e.opportunityCost), '路线代价无效');
@@ -91,35 +96,30 @@ export function reachable(b, start, availableOnly = false) {
         found.add(e.to);
   return found;
 }
-export function checkLayerWidth(nodes, limit, label) {
-  const counts = new Map();
-  for (const { layer } of nodes) {
-    const count = (counts.get(layer) ?? 0) + 1;
-    check(count <= limit, '第 ' + (layer + 1) + ' 层超过' + label + ' ' + limit);
-    counts.set(layer, count);
-  }
-}
-
 function structure(b) {
   check(object(b.nodes) && Array.isArray(b.edges), '缺少格子或路线');
   const ns = Object.values(b.nodes);
   check(ns.length > 1 && ns.length <= 200 && b.edges.length <= 1000, '棋盘规模无效');
+  check([5, 6, 7].includes(b.maxPerLayer), '棋盘列数必须为 5–7');
+  const occupied = new Set();
   for (const [k, n] of Object.entries(b.nodes)) {
     nodeSchema(n);
     check(k === n.id, '格子编号不一致');
+    check((n.origin === 'wildcard' && n.type === 'wildcard') || n.col < b.maxPerLayer, '格子超出棋盘列数');
+    const cell = n.layer + ':' + n.col;
+    check(!occupied.has(cell), '同层格子列坐标重复');
+    occupied.add(cell);
   }
-  if (b.maxPerLayer !== undefined) {
-    check(Number.isInteger(b.maxPerLayer) && b.maxPerLayer >= 1 && b.maxPerLayer <= 6, '每层格子上限应为 1–6');
-  }
-  checkLayerWidth(ns, MAX_NODES_PER_LAYER, '单层上限');
   check(new Set(b.edges.map((e) => e.id)).size === b.edges.length, '路线编号重复');
   const starts = ns.filter((n) => n.layer === 0);
   const ends = ns.filter((n) => n.type === 'ending');
   check(
     starts.length === 1 &&
-      ends.length >= 1 &&
+      starts[0].type === 'story' &&
+      starts[0].col === Math.floor((b.maxPerLayer - 1) / 2) &&
+      ends.length >= 2 &&
       ends.length <= 3 &&
-      ends.filter((n) => n.hiddenEnding).length <= 1,
+      ends.filter((n) => n.hiddenEnding).length <= ends.length - 2,
     '起点或终点数量无效',
   );
   check(
@@ -135,21 +135,12 @@ function structure(b) {
     const a = b.nodes[e.from],
       z = b.nodes[e.to];
     check(
-      a && z && a.id !== z.id && a.type !== 'ending' && a.layer <= z.layer,
-      '路线倒退、自环或端点不存在',
+      a && z && a.type !== 'ending' && a.layer < z.layer &&
+        (z.layer === a.layer + 1 || b.walkedEdges?.includes(e.id)),
+      '规划路线须连接相邻层，跳格须有行走记录',
     );
   }
-  const visiting = new Set(),
-    done = new Set();
-  function visit(k) {
-    check(!visiting.has(k), '路线有环');
-    if (done.has(k)) return;
-    visiting.add(k);
-    for (const e of outgoing(b, k)) visit(e.to);
-    visiting.delete(k);
-    done.add(k);
-  }
-  ns.forEach((n) => visit(n.id));
+  check(!hasEdgeCrossing(b), '相邻层规划路线交叉');
   return { ns, start: starts[0] };
 }
 // Trace ordinary exits backwards. Status records the player's branch, while the
@@ -165,16 +156,6 @@ function pathsToPublicEnding(b) {
   for (const k of good) for (const from of incoming.get(k) ?? []) good.add(from);
   return good;
 }
-// Old turn records name exact edges and only contain scripts for their old
-// neighbors. Preserve their topology and remember the pre-existing exceptions.
-export function rememberLegacyExits(b) {
-  const good = pathsToPublicEnding(b);
-  const missing = Object.values(b.nodes)
-    .filter((n) => n.type !== 'ending' && !good.has(n.id))
-    .map((n) => n.id);
-  if (missing.length) b.legacyDeadEnds = missing;
-  else delete b.legacyDeadEnds;
-}
 export function validateBoardGraph(b) {
   const { ns, start } = structure(b);
   check(reachable(b, start.id).size === ns.length, '存在孤立格子');
@@ -189,8 +170,7 @@ export function validateBoardGraph(b) {
       (n) =>
         n.type === 'ending' ||
         good.has(n.id) ||
-        (hasArchive && n.status === 'completed') ||
-        b.legacyDeadEnds?.includes(n.id),
+        (hasArchive && n.status === 'completed'),
     ),
     '存在无法经普通路线抵达公开终点的死胡同',
   );
@@ -206,51 +186,7 @@ export function validateBoardGraph(b) {
   );
   return true;
 }
-export function repairGraph(input, { legacy = false } = {}) {
-  const b = structuredClone(input);
-  const { ns, start } = structure(b);
-  const ordered = ns.sort((a, z) => a.layer - z.layer || (a.id < z.id ? -1 : 1));
-  const publicEnd = ordered.find((n) => n.type === 'ending' && !n.hiddenEnding);
-  if (!legacy) check(publicEnd, '无法修复死胡同：缺少公开终点');
-  function connect(a, z) {
-    check(a && z, '无法修复此死胡同');
-    let index = b.edges.length;
-    while (b.edges.some((e) => e.id === 'link_' + index)) index++;
-    b.edges.push({
-      id: 'link_' + index,
-      from: a.id,
-      to: z.id,
-      flavor: z.hiddenEnding ? 'hidden' : 'story',
-      actionTitle: '寻找通路',
-      actionPrompt: '我沿着眼前的线索寻找通路。',
-      ...(z.hiddenEnding ? { conditionFlag: 'hidden_key' } : {}),
-    });
-  }
-  for (const n of ordered) {
-    if (!reachable(b, start.id).has(n.id))
-      connect(ordered.filter((a) => a.layer < n.layer && a.type !== 'ending').at(-1), n);
-    if (n.type !== 'ending' && !outgoing(b, n.id).length)
-      connect(
-        n,
-        ordered.find((a) => a.layer > n.layer && !a.hiddenEnding) ?? (!legacy && publicEnd),
-      );
-  }
-  if (legacy) {
-    rememberLegacyExits(b);
-  } else {
-    let good = pathsToPublicEnding(b);
-    // Fix downstream first so ancestors can reuse its repaired path.
-    for (const n of ordered.slice().reverse()) {
-      if (n.type === 'ending' || good.has(n.id)) continue;
-      const next = ordered.find((a) => a.layer > n.layer && good.has(a.id)) ?? publicEnd;
-      connect(n, next);
-      good = pathsToPublicEnding(b);
-    }
-  }
-  validateBoardGraph(b);
-  return b;
-}
-export function prepareBoard(input, { legacy = false } = {}) {
+export function prepareBoard(input) {
   const raw = copyModelObject(input);
   dropBlank(raw, ['status', 'replanCount']);
   if (object(raw.nodes)) Object.values(raw.nodes).forEach(cleanNode);
@@ -267,10 +203,12 @@ export function prepareBoard(input, { legacy = false } = {}) {
       'edges',
       'currentNodeId',
       'endingNodeIds',
+      'genre',
+      'maxPerLayer',
     ],
-    ['status', 'replanCount', 'genre', 'genreRule', 'maxPerLayer'],
+    ['status', 'replanCount', 'genreRule'],
   );
-  raw.genre = getGenre(raw.genre).id;
+  check(Object.hasOwn(GENRES, raw.genre), '故事类型无效');
   if (raw.genre !== 'custom') delete raw.genreRule;
   else if ('genreRule' in raw) check(typeof raw.genreRule === 'string', '自定义题材规则应为文本');
   check(id(raw.id) && string(raw.title) && string(raw.premise), '副本缺少基本信息');
@@ -278,9 +216,11 @@ export function prepareBoard(input, { legacy = false } = {}) {
   if ('replanCount' in raw) check(raw.replanCount === 0, '新副本重绘次数应为零');
   anchors(raw.anchors);
   flags(raw.flags);
-  const b = repairGraph(raw, { legacy });
-  if (raw.maxPerLayer !== undefined)
-    checkLayerWidth(Object.values(raw.nodes), raw.maxPerLayer, '自动生成每层上限');
+  const b = raw;
+  validateBoardGraph(b);
+  const layers = Math.max(...Object.values(b.nodes).map(n => n.layer)) + 1;
+  check(layers >= 4 && layers <= 20, '开局层数必须为 4–20');
+  check(Object.values(b.nodes).every(n => n.col < b.maxPerLayer), '开局节点超出生成列数');
   check(b.nodes[b.currentNodeId]?.layer === 0, '开局必须在起点');
   const near = new Set(outgoing(b).map((e) => e.to));
   for (const n of Object.values(b.nodes)) {
@@ -301,6 +241,5 @@ export function prepareBoard(input, { legacy = false } = {}) {
   b.status = 'active';
   b.replanCount = 0;
   check(routes(b).length, '起点没有已解锁路线');
-  if (!legacy) validateBoardGraph(b);
   return b;
 }

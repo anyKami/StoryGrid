@@ -8,6 +8,8 @@ import { foldBoardState, append, metadata } from '../src/state.js';
 import { prepareBoard } from '../src/board.js';
 import { fixture, advance, detail, verdict } from './fixture.js';
 
+import { chapterAnswer } from './writing-fixture.js';
+
 function harness(fail = false, action = async () => 'skip') {
   const ctx = { chat: [{}], chatId: 'port' },
     prompts = [],
@@ -118,17 +120,18 @@ test('开局校验层数、世界书和近期上下文限额、路线批量填�
   assert.equal(con.lore, '禁港令');
   assert.ok(!con.recent.includes('上一句'));
   let calls = 0;
-  let answer = fixture();
+  let answer;
   const d = createDirector(
     () => ctx,
     () => DEFAULTS,
-    async () => {
+    async (_ctx, _s, prompt) => {
       calls++;
-      return structuredClone(answer);
+      return answer ? structuredClone(answer) : chapterAnswer(prompt);
     },
   );
   await d.start({ layers: 4, endings: 2 });
-  await assert.rejects(d.start({ layers: 6 }), /层数/);
+  const six = await d.start({ layers: 6 });
+  assert.equal(six.nodes[six.endingNodeIds[0]].layer, 5);
   const b = prepareBoard(fixture());
   answer = advance();
   await assert.rejects(d.decide(b, '上楼', b.edges[0]), /路线行动/);

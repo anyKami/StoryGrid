@@ -14,8 +14,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   const hostSettings = ctx.extensionSettings;
   hostSettings.storyGrid = {
     ...structuredClone(DEFAULTS),
-    ...hostSettings.storyGrid,
-    templates: { ...hostSettings.storyGrid?.templates },
+    ...Object.fromEntries(Object.entries(hostSettings.storyGrid ?? {}).filter(([key]) => Object.hasOwn(DEFAULTS, key))),
+    maxPerLayer: [5, 6, 7].includes(hostSettings.storyGrid?.maxPerLayer) ? hostSettings.storyGrid.maxPerLayer : DEFAULTS.maxPerLayer,
+    endings: [2, 3].includes(hostSettings.storyGrid?.endings) ? hostSettings.storyGrid.endings : DEFAULTS.endings,
     genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };

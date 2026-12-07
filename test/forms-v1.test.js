@@ -74,7 +74,7 @@ class Element extends EventTarget {
     }
   }
 }
-function setup(t, loadModels, actions = {}) {
+function installDOM(t) {
   const body = new Element('body');
   const find = (predicate) => [...body.descendants()].find(predicate);
   globalThis.document = {
@@ -90,6 +90,11 @@ function setup(t, loadModels, actions = {}) {
   t.after(() => {
     delete globalThis.document;
   });
+  return { body, find };
+}
+
+function setup(t, loadModels, actions = {}) {
+  const { body, find } = installDOM(t);
   const settings = { ...structuredClone(DEFAULTS), mode: 'custom' };
   const state = { board: prepareBoard(fixture()), canUndo: false };
   const map = createMap({
@@ -313,7 +318,7 @@ test('隐藏终点未解锁时，地图卡片、图标标签和详情状态一�
   const { map, find, state } = setup(t);
   const { board } = state;
   map.open();
-  assert.ok(find((e) => e['aria-label'] === '隐藏格 · 未解锁'));
+  assert.ok(find((e) => e['aria-label'] === '隐藏格 · 未解锁 · ???'));
 
   board.nodes.dock.status = 'completed';
   board.currentNodeId = 'inn';
@@ -321,26 +326,23 @@ test('隐藏终点未解锁时，地图卡片、图标标签和详情状态一�
   Object.assign(board.nodes.cove, { status: 'available', hydrated: true });
   map.render();
 
-  const card = () => find((e) =>
-    e.className === 'sg-node' &&
-    e.children[1]?.textContent.endsWith(board.flags.length ? '沉船密约' : '未揭晓的终局'),
-  );
+  const card = () => find((e) => e.dataset.nodeId === 'cove');
   const intel = () => find((e) => e.className === 'sg-intel');
-  assert.equal(card().children[0].textContent, '未解锁');
-  assert.equal(card().children[2].textContent, '解锁条件尚未达成。');
+  assert.equal(card().children[1].textContent, '???');
+  assert.equal(card().dataset.locked, 'true');
   card().click();
   assert.equal(intel().children[0].textContent, '未解锁');
   assert.equal(intel().children[2].textContent, '解锁条件尚未达成。');
 
   board.flags.push({ id: 'key', kind: 'hidden_key', text: '铜钥匙' });
   map.render();
-  assert.equal(card().children[0].textContent, '可前往');
+  assert.equal(card().children[1].textContent, '沉船密约');
+  assert.equal(card().dataset.locked, 'false');
   assert.equal(intel().children[0].textContent, '可前往');
 });
 
-test('新旧设置显示相同的分档和精确层数，开局继承默认尺寸，终点数随宽度收窄', (t) => {
+test('设置与开局均提供三种列宽，终点数量可独立选择', (t) => {
   const { map, control, settings } = setup(t);
-  settings.layers = 0;
   map.open('settings');
   assert.equal(settings.tokens, 0);
   assert.equal(settings.chars, 30000);
@@ -352,37 +354,37 @@ test('新旧设置显示相同的分档和精确层数，开局继承默认尺�
   assert.deepEqual(layerSetting.children.slice(0, 3).map((e) => e.textContent), [
     'AI 短篇（4–7 层）', 'AI 中篇（7–10 层）', 'AI 长篇（10–20 层）',
   ]);
-  assert.deepEqual(values('默认自动生成每层上限'), ['1', '2', '3', '4', '5', '6']);
-  assert.equal(Number(control('默认自动生成每层上限').value), 3);
+  assert.deepEqual(values('默认自动生成每层上限'), ['5', '6', '7']);
+  assert.equal(Number(control('默认自动生成每层上限').value), 5);
   change(layerSetting, 'long');
   assert.equal(settings.layers, 'long');
   change(layerSetting, 20);
   assert.equal(settings.layers, 20);
   change(control('默认终点数'), 3);
-  change(control('默认自动生成每层上限'), 2);
-  assert.equal(settings.maxPerLayer, 2);
-  assert.equal(settings.endings, 0);
-  assert.deepEqual(values('默认终点数'), ['0', '1', '2']);
+  change(control('默认自动生成每层上限'), 7);
+  assert.equal(settings.maxPerLayer, 7);
+  assert.equal(settings.endings, 3);
+  assert.deepEqual(values('默认终点数'), ['0', '2', '3']);
   map.start();
   assert.deepEqual(values('副本层数'), layers);
   assert.equal(Number(control('副本层数').value), 20);
-  assert.equal(Number(control('自动生成每层上限').value), 2);
+  assert.equal(Number(control('自动生成每层上限').value), 7);
   change(control('终点数量'), 2);
-  change(control('自动生成每层上限'), 1);
-  assert.deepEqual(values('终点数量'), ['0', '1']);
-  assert.equal(control('终点数量').value, '0');
+  change(control('自动生成每层上限'), 5);
+  assert.deepEqual(values('终点数量'), ['0', '2', '3']);
+  assert.equal(control('终点数量').value, '2');
 });
 
 test('六种题材可选，自定义规则随题材显示并保留，格子提示词按题材编辑和恢复', (t) => {
   const { map, control, byText, settings } = setup(t);
-  settings.templates = { story: '旧设置的剧情词', crisis: '旧设置的危机词' };
+  settings.genreTemplates = { adventure: { story: '冒险剧情词', crisis: '冒险危机词' } };
   map.open('settings');
   const genre = control('默认故事类型'), type = control('格子类型'), editor = control('类型导演提示词');
   assert.deepEqual(genre.children.map((e) => e.value), [
     'adventure', 'romance', 'mystery', 'daily', 'intrigue', 'custom',
   ]);
   assert.equal(genre.value, 'adventure');
-  assert.equal(editor.value, settings.templates.story);
+  assert.equal(editor.value, settings.genreTemplates.adventure.story);
   assert.equal(control('自定义题材说明与禁忌'), undefined);
   change(genre, 'custom');
   change(control('自定义题材说明与禁忌'), '仅用舞台排练推进');
@@ -399,24 +401,24 @@ test('六种题材可选，自定义规则随题材显示并保留，格子提�
   assert.equal(editor.value, getDefaultTemplate('crisis', 'romance'));
   assert.equal(settings.genreTemplates.romance.story, '恋爱升温词');
   change(genre, 'adventure');
-  assert.equal(editor.value, '旧设置的危机词');
+  assert.equal(editor.value, '冒险危机词');
   change(editor, '新冒险危机词');
   byText('恢复此类型默认词').click();
   assert.equal(editor.value, getDefaultTemplate('crisis', 'adventure'));
-  assert.equal(settings.templates.story, '旧设置的剧情词');
+  assert.equal(settings.genreTemplates.adventure.story, '冒险剧情词');
   change(genre, 'romance');
   byText('恢复此题材全部八种默认词').click();
   change(type, 'story');
   assert.equal(editor.value, getDefaultTemplate('story', 'romance'));
   change(genre, 'adventure');
-  assert.equal(editor.value, '旧设置的剧情词');
+  assert.equal(editor.value, '冒险剧情词');
   change(genre, 'custom');
   assert.equal(control('自定义题材说明与禁忌').value, '仅用舞台排练推进');
 });
 
 test('导演词删空或只留空白立即恢复所选题材默认词', (t) => {
   const { map, control, settings } = setup(t);
-  settings.templates = { story: '旧冒险词' };
+  settings.genreTemplates = { adventure: { story: '冒险剧情词' } };
   map.open('settings');
   const genre = control('默认故事类型'), editor = control('类型导演提示词');
   change(genre, 'romance');
@@ -426,12 +428,11 @@ test('导演词删空或只留空白立即恢复所选题材默认词', (t) => {
   change(editor, '  \n  ');
   assert.equal(Object.hasOwn(settings.genreTemplates.romance, 'story'), false);
   assert.equal(editor.value, getDefaultTemplate('story', 'romance'));
-  assert.equal(settings.templates.story, '旧冒险词');
+  assert.equal(settings.genreTemplates.adventure.story, '冒险剧情词');
   change(genre, 'adventure');
   change(editor, '新冒险词');
   change(editor, '');
   assert.equal(Object.hasOwn(settings.genreTemplates.adventure, 'story'), false);
-  assert.equal(Object.hasOwn(settings.templates, 'story'), false);
   assert.equal(editor.value, getDefaultTemplate('story', 'adventure'));
 });
 
@@ -446,7 +447,7 @@ test('棋盘标出本章题材，自定义说明只展示在本章世界记录�
   assert.equal(byText('自定义题材 · 只描写园艺').parentNode.tagName, 'DETAILS');
   map.open('settings');
   assert.equal(label(), '剧情棋盘');
-  delete state.board.genre;
+  state.board.genre = 'adventure';
   map.open('map');
   assert.equal(label(), '剧情棋盘 · 🗡️ 冒险奇幻');
   assert.equal(byText('自定义题材 · 只描写园艺'), undefined);
@@ -484,27 +485,26 @@ test('新章节继承全局题材，临时题材、自定义规则和尺寸只�
   await new Promise(setImmediate);
   assert.equal(started[1].genreRule, GENRES.mystery.rule);
   assert.equal(started[1].layers, 'short');
-  assert.equal(started[1].maxPerLayer, 3);
+  assert.equal(started[1].maxPerLayer, 5);
 });
 
-test('切换聊天时按各自棋盘刷新大图、小图、药丸和行动栏，旧棋盘采用冒险题材', (t) => {
+test('切换聊天时大图、小图、药丸和行动栏使用各自棋盘的题材', (t) => {
   const { map, find, byText, state, body, settings } = setup(t);
-  const legacy = state.board;
-  delete legacy.genre;
-  const love = structuredClone(legacy);
+  const adventure = state.board;
+  const love = structuredClone(adventure);
   love.genre = 'romance';
   settings.genre = 'intrigue';
-  for (const board of [love, legacy, love]) {
+  for (const board of [love, adventure, love]) {
     state.board = board;
     const [storyIcon] = getNodeMeta('story', board.genre);
     const [icon, name, color] = getNodeMeta('crisis', board.genre);
     map.render();
-    const compact = find((e) => e['aria-label'] === name + ' · 可前往');
+    const compact = find((e) => e['aria-label'] === name + ' · 可前往 · 钟楼守卫');
     assert.equal(compact.children[0].textContent, icon);
     assert.equal(compact.style['--sg-type'], color);
     assert.ok(find((e) => e.id === 'sg-floating-pill').textContent.endsWith(storyIcon + ' 雾港来信'));
     map.open();
-    assert.equal(byText(icon + ' 钟楼守卫').parentNode.style['--sg-type'], color);
+    assert.equal(byText('钟楼守卫').parentNode.style['--sg-type'], color);
     map.close();
     renderChoices({ after: (bar) => body.append(bar) }, board, {
       selection: board.edges[0], clearSelection() {}, refresh() {},
@@ -589,26 +589,86 @@ test('悬浮路线图标题可轻点收展，触摸拖动后保留位置且不�
 test('地图详情的行动按钮按当前发送方式显示文案', (t) => {
   const { map, byText, settings } = setup(t);
   map.open();
-  byText('⚔️ 钟楼守卫').parentNode.click();
+  byText('钟楼守卫').parentNode.click();
   assert.ok(byText('从此路线出发'));
   settings.actionMode = 'draft';
   map.render();
   assert.ok(byText('填入此路线草稿'));
 });
 
-test('拓扑逐层向上，当前格和邻格保留标题，远格只有图标', (t) => {
-  const { map, find, state } = setup(t);
+test('点击未填活的远景地标显示编剧标题，局势仍在迷雾中', (t) => {
+  const { map, state, find } = setup(t);
+  state.board.nodes.gate.title = '暮色中的钟楼';
   map.open();
-  const node = (status) => find((e) => e.className === 'sg-node' && e.dataset.status === status);
-  assert.ok(parseFloat(node('current').style.top) > parseFloat(node('available').style.top));
-  assert.ok(parseFloat(node('available').style.top) > parseFloat(node('fog').style.top));
-  assert.ok(node('current').children.some((e) => e.textContent.includes('雾港来信')));
-  assert.ok(node('available').children.some((e) => e.textContent.includes('钟楼守卫')));
-  assert.equal(node('fog').children.length, 1);
-  assert.match(node('fog').children[0].className, /sg-node-icon/);
-  const knownEnd = find((e) => e.dataset.status === 'fog' && e.children[0]?.textContent === '👑');
-  assert.ok(knownEnd);
-  assert.ok(!knownEnd['aria-label'].includes(state.board.nodes.beacon.title));
+  const modal = find(e => e.id === 'sg-board-modal');
+  const badge = [...modal.descendants()].find(e => e.dataset.nodeId === 'gate');
+  assert.equal(badge.children.length, 1);
+  badge.click();
+  const intel = [...modal.descendants()].find(e => e.className === 'sg-intel');
+  assert.ok(intel.children.some(e => e.textContent?.includes('暮色中的钟楼')));
+  assert.ok(intel.children.some(e => e.textContent === '仅能辨认远处的轮廓。'));
+});
+
+test('相同轨道定位大小地图和贝塞尔中心，进度及终点保留短标题', (t) => {
+  const { map, find, state, body } = setup(t);
+  const checkChart = (scope, overview) => {
+    const all = [...scope.descendants()];
+    const cards = new Map(all.filter(e => e.className === 'sg-node').map(e => [e.dataset.nodeId, e]));
+    const coords = id => {
+      const { top, left } = cards.get(id).style;
+      return [parseFloat(left), parseFloat(top)];
+    };
+    const board = state.board;
+    const cols = Math.max(board.maxPerLayer, ...Object.values(board.nodes).map(n => n.col + 1));
+    for (const n of Object.values(board.nodes)) {
+      const center = (n.col + 0.5) * 100 / cols;
+      assert.ok(Math.abs(center - coords(n.id)[0]) <= 6 / cols + 1e-8);
+      if (n.layer === 0 || n.type === 'ending') assert.equal(coords(n.id)[0], center);
+      const card = cards.get(n.id);
+      const hasTitle = !overview && (['available', 'current'].includes(n.status) || n.type === 'ending');
+      assert.equal(card.children.length, hasTitle ? 2 : 1);
+    }
+    const plane = all.find(e => e.className === 'sg-plane');
+    const svg = all.find(e => e.tagName === 'SVG');
+    assert.equal(svg.parentNode, cards.get(board.currentNodeId).parentNode);
+    const labels = all.filter(e => e.className === 'sg-layer-label');
+    const last = Math.max(...Object.values(board.nodes).map(n => n.layer));
+    const top = coords(board.endingNodeIds[0])[1], bottom = coords(board.currentNodeId)[1];
+    if (overview) {
+      assert.equal(labels.length, 0);
+      assert.equal(top, 15);
+      assert.equal(parseFloat(plane.style.height) - bottom, 15);
+    } else {
+      assert.notEqual(svg.parentNode, plane);
+      assert.ok(top >= 64 && parseFloat(plane.style.height) - bottom >= 64);
+      assert.equal(labels.length, last + 1);
+      assert.ok(labels.every(e => e.parentNode === plane));
+      assert.equal(parseFloat(labels[0].style.top), bottom);
+      assert.equal(parseFloat(labels[last].style.top), top);
+    }
+    const curves = all.filter(e => e.tagName === 'PATH').map(e => e.d);
+    for (const edge of board.edges) {
+      const [fromX, fromY] = coords(edge.from), [toX, toY] = coords(edge.to);
+      assert.ok(toY < fromY);
+      assert.ok(curves.some(curve => {
+        const [ax, ay, bx, by, cx, cy, dx, dy] = curve.match(/-?[\d.]+/g).map(Number);
+        return Math.abs(ax - fromX * cols) < 1e-8 && ay === fromY && bx === ax && by === cy &&
+          Math.abs(dx - toX * cols) < 1e-8 && dy === toY && cx === dx;
+      }), edge.id);
+    }
+    return coords('watch');
+  };
+  map.render();
+  checkChart(find(e => e.id === 'sg-float-map'), true);
+  map.open();
+  const modal = find(e => e.id === 'sg-board-modal');
+  const pos = checkChart(modal, false);
+  map.render();
+  assert.deepEqual(checkChart(modal, false), pos);
+  const gate = find(e => e.dataset.nodeId === 'gate');
+  gate.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }));
+  assert.equal(gate.dataset.selected, 'true');
+  assert.ok([...body.descendants()].some(e => e.className === 'sg-intel'));
 });
 
 test('后台刷新保留设置表单、输入和焦点，暂停可立即反映在药丸上', (t) => {
@@ -734,4 +794,60 @@ test('div 发送按钮识别两种隐藏方式，编辑锁定与直接发送区�
   send.style.display = 'block';
   fillRoute(edge, false, options);
   assert.deepEqual(modes, [true, false]);
+});
+
+test('隔离演练的七列开局、奇招、重绘与 Swipe 走实际事件入口', async (t) => {
+  const { body, find } = installDOM(t);
+  const form = new Element('form');
+  body.append(form);
+  const select = document.querySelector;
+  document.querySelector = selector => selector === 'form' ? form : select(selector);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+    clearTimeout(notice.timer);
+  });
+  const $ = id => document.querySelector('#' + id);
+  for (const id of ['chat', 'sg-width', 'sg-endings', 'extensionsMenu', 'sg-action-status',
+    'sg-preview-route', 'send_textarea', 'sg-swipe', 'sg-regen', 'sg-delete', 'sg-reset',
+    'sg-theme', 'sg-open-map', 'sg-loading']) {
+    const element = new Element('div');
+    element.id = id;
+    body.append(element);
+  }
+  $('sg-width').value = '7';
+  $('sg-endings').value = '3';
+  await import('./preview.js');
+  assert.equal($('sg-float-map').style['--sg-cols'], 7);
+  const nodes = () => [...$('sg-float-map').descendants()].filter(e => e.className === 'sg-node');
+  assert.equal(nodes().filter(e => e.dataset.role === 'ending').length, 3);
+  async function send(route) {
+    $('sg-preview-route').value = route;
+    $('send_textarea').value = '趁涨潮重新寻找航路';
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await new Promise(setImmediate);
+    const recovery = find(e => e.className === 'sg-recovery');
+    assert.equal(recovery?.children[1].textContent, undefined);
+  }
+  await send('wildcard');
+  assert.ok(nodes().some(e => e.dataset.status === 'current' && e.children[0].textContent === '⚡'));
+  const current = nodes().find(e => e.dataset.status === 'current').dataset.nodeId;
+  await send('replan');
+  assert.equal(nodes().find(e => e.dataset.status === 'current').dataset.nodeId, current);
+  assert.ok(nodes().some(e => e.dataset.status === 'available'));
+  $('sg-open-map').onclick();
+  assert.ok(find(e => e.textContent === '已封存的旧路线 · 1 次重绘'));
+  $('sg-board-modal').close();
+  const afterReplan = nodes().map(e => e.dataset.nodeId);
+  await $('sg-swipe').onclick();
+  assert.deepEqual(nodes().map(e => e.dataset.nodeId), afterReplan);
+  $('sg-width').value = '5';
+  $('sg-endings').value = '2';
+  await $('sg-reset').onclick();
+  assert.equal($('sg-float-map').style['--sg-cols'], 5);
+  assert.equal(nodes().filter(e => e.dataset.role === 'ending').length, 2);
 });

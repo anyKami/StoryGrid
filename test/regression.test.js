@@ -35,7 +35,8 @@ test('填活奇招和重绘出边均不会改写传入 op 或 board', () => {
   for (const d of [wild(), replan()]) {
     const b = prepareBoard(fixture());
     const e = d.links?.[0] ?? d.replacement.edges[0];
-    d.choices = [{ id: e.id, actionTitle: '新路线', actionPrompt: '我重新寻找线索。' }];
+    if (d.node) d.choices = [{ id: e.id, actionTitle: '新路线', actionPrompt: '我重新寻找线索。' }];
+    else e.actionTitle = '新路线';
     const originals = structuredClone([b, d]);
     const first = transition(b, d);
     first.edges.at(-1).actionTitle = '测试读取结果的隔离';
@@ -45,13 +46,12 @@ test('填活奇招和重绘出边均不会改写传入 op 或 board', () => {
 });
 test('重绘在第二层发生时保留此前战报与行动路径，封存旧下游', () => {
   const first = transition(prepareBoard(fixture()), advance()),
-    r = replan();
-  r.replacement.nodes.forEach((n) => n.layer++);
+    r = replan('watch', 1);
   const next = transition(first, r);
   assert.deepEqual(next.nodes.dock, first.nodes.dock);
-  assert.equal(next.nodes.watch.status, 'completed');
-  assert.equal(next.currentNodeId, 'sea');
-  assert.deepEqual(next.endingNodeIds, ['isle']);
+  assert.equal(next.nodes.watch.status, 'current');
+  assert.equal(next.currentNodeId, 'watch');
+  assert.deepEqual(next.endingNodeIds, ['isle', 'town']);
   assert.ok(next.archive[0].nodes.some((n) => n.id === 'beacon'));
   assert.equal(next.nodes.beacon, undefined);
 });
@@ -70,12 +70,12 @@ test('同一 AI 楼两个 swipe 可以有不同的撤销历史，切换后续旧
   assert.equal(foldBoardState(chat, 1).currentNodeId, 'watch');
   assert.equal(foldBoardState(chat).currentNodeId, 'dock');
 });
-test('旧 message.extra、缺失 swipe_info、选择未写过的 swipe', () => {
+test('所选 Swipe 独立保存棋盘元数据', () => {
   const m = { swipe_id: 3, extra: { storyGrid: { legacy: 1 }, other: 1 } };
-  assert.equal(metadata(m).legacy, 1);
+  assert.deepEqual(metadata(m), {});
   writeMetadata(m, { test: true });
   assert.equal(m.extra.other, 1);
-  assert.equal(m.swipe_info[3].extra.storyGrid.test, true);
+  assert.equal(m.swipe_info[3].extra.storyGridMap.test, true);
   m.swipe_id = 2;
   assert.deepEqual(metadata(m), {});
   delete m.swipe_info;

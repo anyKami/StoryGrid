@@ -1,5 +1,5 @@
 import { getGenre, getNodeMeta, normalizeLayers } from './types.js';
-import { outgoing, routes, visibleEnding } from './board.js';
+import { routes, visibleEnding } from './board.js';
 import { el, button, notice } from './dom.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
@@ -20,18 +20,12 @@ export function presentation(b, n) {
   const clear = !unknown && !hidden && (n.hydrated || ['completed', 'current'].includes(n.status));
   const [icon, name, color] = getNodeMeta(n.type, b.genre);
   return {
-    icon: hidden ? '◇' : icon,
+    icon: hidden ? '🔒' : icon,
     typeName: hidden ? '隐藏格' : name,
     color,
-    title: hidden
-      ? '未揭晓的终局'
-      : unknown
-        ? '???'
-        : clear || n.type === 'ending'
-          ? n.title
-          : '迷雾中的' + name,
+    title: hidden || unknown ? '???' : n.title,
     clear,
-    text: clear
+    text: clear || (n.type === 'ending' && !hidden)
       ? n.situation
       : unknown
         ? '入场时揭晓局面。'
@@ -50,6 +44,7 @@ export function createMap({ state, actions, settings, settingsView }) {
   const content = el('div');
   modal.append(content);
   const floating = el('aside', 'float-map');
+  floating.id = 'sg-float-map';
   floating.setAttribute('aria-label', '悬浮路线图');
   floating.hidden = true;
   let collapsed = false;
@@ -119,6 +114,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
   });
   function open(name = 'map', view = null) {
+    if (!modal.open) scroll = null;
     tab = name;
     drawer = view;
     if (!modal.open) modal.showModal();
@@ -207,115 +203,121 @@ export function createMap({ state, actions, settings, settingsView }) {
     if (state().board) controls.append(button('取消并返回路线图', () => open('map')));
     body.append(genreWrap, theme.wrap, row, controls);
   }
-  function chart(body, b, overview = false) {
-    const scroller = el('div', 'map-scroll'),
-      plane = el('div', 'plane'),
-      positions = new Map();
+  function chart(body, b, inspect) {
+    const overview = !inspect;
+    const nodes = Object.values(b.nodes);
+    const cols = Math.max(b.maxPerLayer, ...nodes.map((n) => n.col + 1));
+    const last = Math.max(...nodes.map((n) => n.layer));
+    const track = 100; // Horizontal SVG units per column. CSS scales the entire track on mobile.
+    const row = overview ? 30 : 104;
+    // Space for half a badge and a two-line title beyond the first and last row.
+    const inset = overview ? 15 : 68;
+    const layerY = layer => inset + (last - layer) * row;
+    const width = cols * track;
+    const height = inset * 2 + last * row;
+    const exits = new Map(routes(b).map((e) => [e.to, e]));
+    const walked = new Set(b.walkedEdges);
+    const positions = new Map();
+    const cards = new Map();
+    const scroller = el('div', 'map-scroll');
+    const plane = el('div', 'plane');
+    const plot = overview ? plane : el('div', 'plot');
+    if (!overview) plane.append(plot);
+    plane.style.width = 'calc(var(--sg-track) * ' + cols + ' + var(--sg-rail, 0px))';
+    if (cols === 5 && !overview) plane.style.maxWidth = '100%';
+    plane.style.height = height + 'px';
+    if (overview) floating.style.setProperty('--sg-cols', cols);
     scroller.tabIndex = 0;
     scroller.setAttribute('aria-label', '分层路线图，从下往上推进');
-    const nodes = Object.values(b.nodes),
-      layers = Math.max(...nodes.map((n) => n.layer)) + 1;
-    const rows = Array.from({ length: layers }, (_, i) => nodes.filter((n) => n.layer === i));
-    const exits = new Map(outgoing(b).map((e) => [e.to, e]));
-    const near = new Set([b.currentNodeId, ...exits.keys()]);
-    for (const edge of b.edges) {
-      if (edge.to === b.currentNodeId) near.add(edge.from);
-    }
-    const viewWidth = 1000;
-    let top = 0;
-    let minWidth = 0;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', '100%');
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('aria-hidden', 'true');
-    plane.append(svg);
+    plot.append(svg);
 
-    for (let layer = layers - 1; layer >= 0; layer--) {
-      const row = rows[layer];
-      if (!row.length) continue;
-      const detailed = !overview && row.some((n) => near.has(n.id));
-      const rowHeight = overview ? 25 : detailed ? 108 : 76;
-      // Typical three-choice rows fit a phone. Dense layers may scroll sideways.
-      const minSlot = overview ? 22 : detailed ? 92 : 50;
-      minWidth = Math.max(minWidth, row.length * minSlot);
-      if (!overview) {
+    function select(id) {
+      if (selected === id) return;
+      const previous = cards.get(selected);
+      if (previous) previous.dataset.selected = 'false';
+      selected = id;
+      cards.get(id).dataset.selected = 'true';
+      inspect();
+    }
+    if (!overview) {
+      for (let layer = 0; layer <= last; layer++) {
         const label = el('span', 'layer-label', '第 ' + (layer + 1) + ' 层');
-        label.style.top = top + 5 + 'px';
+        label.style.top = layerY(layer) + 'px';
         plane.append(label);
       }
-      row.forEach((n, i) => {
-        const full = detailed && near.has(n.id);
-        const height = overview ? 18 : full ? 70 : 42;
-        const x = ((i + 0.5) / row.length) * viewWidth;
-        const y = top + rowHeight / 2 + (overview ? 0 : 10);
-        positions.set(n.id, { x, y, height });
-        const p = presentation(b, n);
-        const status = nodeStatus(b, n);
-        const card = overview ? el('span', 'node') : button(
-          '',
-          () => {
-            selected = n.id;
-            render();
-          },
-          'node',
-        );
-        card.dataset.status = n.status;
-        card.dataset.selected = String(!overview && selected === n.id);
-        card.dataset.compact = String(!full);
-        card.style.setProperty('--sg-type', p.color);
-        Object.assign(card.style, {
-          left: (x / viewWidth) * 100 + '%',
-          top: y - height / 2 + 'px',
-          width: full ? 'min(calc(' + 100 / row.length + '% - 10px), 192px)' : height + 'px',
-          height: height + 'px',
-        });
-        if (full) {
-          const cost = exits.get(n.id)?.opportunityCost;
-          card.append(
-            el('small', 'node-status', (n.status === 'completed' ? '✓ ' : '') + status),
-            el('strong', null, p.icon + ' ' + p.title),
-            el('span', 'node-sub', p.clear && cost ? '⚠ ' + cost : p.text),
-          );
-        } else {
-          card.setAttribute('aria-label', p.typeName + ' · ' + status);
-          card.append(el('span', 'node-icon', p.icon));
-        }
-        plane.append(card);
-      });
-      top += rowHeight;
     }
-
-    plane.style.minWidth = minWidth + 'px';
-    plane.style.height = top + 'px';
-    svg.setAttribute('height', top);
-    svg.setAttribute('viewBox', '0 0 ' + viewWidth + ' ' + top);
+    for (const n of nodes) {
+      let dx = 0, dy = 0;
+      if (n.layer > 0 && n.layer < last) {
+        let hash = 2166136261;
+        for (const ch of n.id) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619) >>> 0;
+        dx = hash % 13 - 6;
+        dy = ((hash >>> 8) % 11 - 5) * (overview ? 0.3 : 1);
+      }
+      const x = (n.col + 0.5) * track + dx;
+      const y = layerY(n.layer) + dy;
+      positions.set(n.id, { x, y });
+      const p = presentation(b, n);
+      const exit = exits.get(n.id);
+      const role = n.type === 'ending' ? 'ending'
+        : n.id === b.currentNodeId ? 'current' : exit ? 'choice' : 'token';
+      const card = overview ? el('span', 'node') : button('', () => select(n.id), 'node');
+      const label = p.typeName + ' · ' + nodeStatus(b, n) + ' · ' + p.title;
+      cards.set(n.id, card);
+      card.dataset.nodeId = n.id;
+      card.dataset.status = n.status;
+      card.dataset.role = role;
+      if (!overview && (n.col === 0 || n.col === cols - 1))
+        card.dataset.edge = n.col === 0 ? 'left' : 'right';
+      card.dataset.selected = String(!overview && selected === n.id);
+      card.dataset.locked = String(Boolean(n.hiddenEnding) && !visibleEnding(b, n));
+      if (exit) card.dataset.flavor = exit.flavor;
+      card.style.setProperty('--sg-type', p.color);
+      card.style.left = (100 * x / width) + '%';
+      card.style.top = y + 'px';
+      card.setAttribute('aria-label', label);
+      card.title = label;
+      card.append(el('span', 'node-icon', p.icon));
+      if (!overview) {
+        card.setAttribute('aria-controls', 'sg-node-intel');
+        if (role !== 'token') card.append(el('strong', 'node-title', p.title));
+        card.addEventListener('pointerenter', (event) => {
+          if (event.pointerType === 'mouse') select(n.id);
+        });
+        card.addEventListener('focus', () => select(n.id));
+      }
+      plot.append(card);
+    }
+    const groups = {};
+    for (const state of ['missed', 'future', 'choice', 'walked']) {
+      groups[state] = document.createElementNS(svg.namespaceURI, 'g');
+      svg.append(groups[state]);
+    }
     for (const e of b.edges) {
-      const a = positions.get(e.from),
-        z = positions.get(e.to);
-      const startY = a.y - a.height / 2;
-      const endY = a.y === z.y ? z.y - z.height / 2 : z.y + z.height / 2;
-      const bend = a.y === z.y ? Math.min(startY, endY) - 18 : (startY + endY) / 2;
+      const a = positions.get(e.from), z = positions.get(e.to);
+      const bend = b.nodes[e.from].layer === b.nodes[e.to].layer
+        ? Math.min(a.y, z.y) - row / 2 : (a.y + z.y) / 2;
       const line = document.createElementNS(svg.namespaceURI, 'path');
-      line.setAttribute('d', `M ${a.x} ${startY} C ${a.x} ${bend}, ${z.x} ${bend}, ${z.x} ${endY}`);
+      line.setAttribute('d', `M ${a.x} ${a.y} C ${a.x} ${bend}, ${z.x} ${bend}, ${z.x} ${z.y}`);
       line.dataset.flavor = e.flavor;
-      line.dataset.past = String(b.walkedEdges?.includes(e.id) ?? false);
-      line.dataset.missed = String(
-        b.nodes[e.to].status === 'missed' || b.nodes[e.from].status === 'missed',
-      );
-      svg.append(line);
+      const missed = b.nodes[e.from].status === 'missed' || b.nodes[e.to].status === 'missed'
+        || b.nodes[e.from].status === 'completed';
+      const state = walked.has(e.id) ? 'walked' : exits.get(e.to)?.id === e.id ? 'choice'
+        : missed ? 'missed' : 'future';
+      line.dataset.state = state;
+      groups[state].append(line);
     }
     scroller.append(plane);
     body.append(scroller);
     const here = positions.get(b.currentNodeId);
-    if (overview) {
-      scroller.scrollTop = here.y - scroller.clientHeight / 2;
-      scroller.scrollLeft = (here.x / viewWidth) * plane.clientWidth - scroller.clientWidth / 2;
-      return;
-    }
-    scroller.scrollTop = scroll?.top ?? here.y + here.height / 2 + 12 - scroller.clientHeight;
-    scroller.scrollLeft =
-      scroll?.left ?? (here.x / viewWidth) * plane.clientWidth - scroller.clientWidth / 2;
-    scroller.addEventListener('scroll', () => {
+    const saved = !overview && scroll;
+    scroller.scrollTop = saved ? saved.top : here.y - scroller.clientHeight / 2;
+    scroller.scrollLeft = saved ? saved.left : (overview ? 0 : plot.offsetLeft) + here.x / width * plot.clientWidth - scroller.clientWidth / 2;
+    if (!overview) scroller.addEventListener('scroll', () => {
       if (scroller.isConnected) scroll = { top: scroller.scrollTop, left: scroller.scrollLeft };
     });
   }
@@ -408,7 +410,7 @@ export function createMap({ state, actions, settings, settingsView }) {
       floatingHeader.textContent = collapsed ? '路线图 ▸' : '路线图 · ' + progress + ' ▾';
       floatingHeader.setAttribute('aria-expanded', String(!collapsed));
       overviewBody.hidden = collapsed;
-      if (!collapsed) chart(overviewBody, b, true);
+      if (!collapsed) chart(overviewBody, b);
       positionFloating();
     }
     if (!modal.open) return;
@@ -420,6 +422,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
     if (oldNodeId !== n?.id) {
       scroll = null;
+      selected = n?.id;
       oldNodeId = n?.id;
     }
     const header = el('header', 'header'),
@@ -465,8 +468,15 @@ export function createMap({ state, actions, settings, settingsView }) {
       );
       body.append(summary);
     }
-    chart(body, b);
-    intel(body, b, lastReview);
+    const inspector = el('div');
+    inspector.id = 'sg-node-intel';
+    const inspect = () => {
+      inspector.replaceChildren();
+      intel(inspector, b, lastReview);
+    };
+    chart(body, b, inspect);
+    body.append(inspector);
+    inspect();
   }
   return {
     render,

@@ -1,9 +1,9 @@
 import { mount } from '../index.js';
 import { append, foldBoardState } from '../src/state.js';
 import { routes, outgoing, reachable } from '../src/board.js';
-import { createDirector, isFastRoute } from '../src/director.js';
-import { getNodeMeta, normalizeLayers, LAYER_RANGES } from '../src/types.js';
-import { fixture, verdict, detail, edge, node } from './fixture.js';
+import { createDirector, fillSkeleton, isFastRoute } from '../src/director.js';
+import { generateChapterSkeleton } from '../src/mapgen.js';
+import { verdict } from './fixture.js';
 
 const $ = (s) => document.querySelector(s);
 const chat = [],
@@ -31,35 +31,77 @@ const ctx = {
 async function emit(e, ...args) {
   for (const fn of events.get(e) ?? []) await fn(...args);
 }
-function demoBoard() {
-  const b = fixture();
-  const places = {
-    dock: '缆绳已经解开，码头只剩一封尚温的火漆信。',
-    watch: '守卫挡住通往钟楼的石阶，要求查看通行文书。',
-    ferry: '戴兜帽的船夫把船靠岸，在灯影里认出了你的信封。',
-    gate: '退潮露出闸门下的石缝，石壁上留下了新刻的潮位线。',
-    inn: '驿站壁炉旁，老船长把一枚铜钥匙压在航海日志下。',
-    beacon: '灯芯完好，最后一罐鲸油就在塔顶。',
-    cove: '旧船长的信物打开了沉船暗舱。',
+const anchors = [
+  { id: 'stage', label: '舞台', description: '潮雾封港，末班渡船尚未离岸。' },
+  { id: 'goal', label: '目标', description: '查明海灯熄灭之谜。' },
+  { id: 'bottleneck', label: '必经局面', description: '在涨潮之前穿过港区封锁。' },
+];
+const names = {
+  story: ['雾港来信', '潮声密谈', '旧船契'],
+  crisis: ['钟楼守卫', '拦海铁索', '追灯人'],
+  explore: ['旧闸门', '潮间石道', '钟匠铺'],
+  mystery: ['蒙面渡客', '暗门来客', '盐仓低语'],
+  rest: ['潮汐驿站', '避风船坞', '海堤茶棚'],
+  boon: ['摆渡人的礼物', '黄铜罗盘', '领航灯'],
+};
+function story(n, endingIds) {
+  let title;
+  if (n.type === 'ending') {
+    title = n.hiddenEnding ? '沉船密约' : ['点亮海灯', '破雾归航', '驶向外海'][endingIds.indexOf(n.id)];
+  } else if (n.type === 'wildcard') title = '借潮偷渡';
+  else if (n.layer === 0) title = '雾港来信';
+  else title = names[n.type][(n.layer + n.col) % 3];
+  const situation = title + '近在眼前，雾中的铃声逐渐清晰。';
+  return {
+    title, situation,
+    script: '以' + title + '为中心，写出潮水上涨前的一次交涉。',
+    goal: '辨认下一段安全的航路。',
+    foreshadowHook: '一盏蓝色领航灯忽明忽暗。',
   };
-  for (const n of Object.values(b.nodes)) {
-    n.situation = places[n.id];
-    n.script = '围绕眼前局势展开人物交锋：' + n.situation;
-    n.foreshadowHook =
-      n.type === 'crisis' ? '风带来了金属靴踏在石阶上的响声。' : '水面映出一盏晃动的灯。';
+}
+function action(n, endingIds) {
+  const title = story(n, endingIds).title;
+  const flavor = n.hiddenEnding ? 'hidden' : ({
+    crisis: 'aggressive', explore: 'stealth', rest: 'safe', boon: 'safe',
+  }[n.type] ?? 'story');
+  const concealed = n.type === 'mystery' || n.hiddenEnding;
+  return {
+    flavor,
+    actionTitle: concealed ? '追寻雾中灯影' : '前往' + title,
+    actionPrompt: concealed ? '我循着雾里一盏孤灯，探查岸边的动静。' : '我沿着潮痕前往' + title + '。',
+    opportunityCost: ({
+      aggressive: '钟声会暴露行踪。', stealth: '绕行可能错过渡船。', safe: '等候期间潮水将上涨。',
+    }[flavor] ?? '潮水会淹没另一条小径。'),
+  };
+}
+function writingFor(skeleton, includeRoot) {
+  const list = Object.values(skeleton.nodes);
+  const near = skeleton.edges.filter(e => e.from === skeleton.currentNodeId);
+  const visible = new Set(near.map(e => e.to));
+  if (includeRoot) visible.add(skeleton.currentNodeId);
+  const nodes = {}, choices = {};
+  for (const n of list) {
+    if (!visible.has(n.id) && n.type !== 'ending') continue;
+    const content = story(n, skeleton.endingNodeIds);
+    if (n.type === 'ending') {
+      nodes[n.id] = { title: content.title, situation: content.situation };
+      if (n.hiddenEnding) nodes[n.id].unlockHint = '留意正文中出现的铜钥匙。';
+    } else nodes[n.id] = content;
   }
-  b.nodes.cove.unlockHint = '留意潮汐驿站的航海日志。';
-  // The ferry also docks at both endings, so its reveal hydrates the inn's exits.
-  b.edges.push(edge('ferry', 'beacon'), {
-    ...edge('ferry', 'cove', 'hidden'),
-    conditionFlag: 'key',
+  for (const e of near) choices[e.id] = action(list.find(n => n.id === e.to), skeleton.endingNodeIds);
+  return { nodes, choices };
+}
+function demoBoard() {
+  const map = generateChapterSkeleton({
+    layers: 8, width: Number($('#sg-width').value), endings: Number($('#sg-endings').value),
+    includeHidden: true, seed: 8217,
   });
-  const paths = { gate: '探查旧闸', inn: '投宿驿站', beacon: '登塔点灯', cove: '开启暗舱' };
-  for (const e of b.edges.filter((e) => e.from !== 'dock')) {
-    e.actionTitle = paths[e.to];
-    e.actionPrompt = '我沿岸边的石道前往' + b.nodes[e.to].title + '。';
-  }
-  return b;
+  return {
+    id: 'harbor_demo', title: '雾港来信', genre: 'adventure', flags: [], anchors,
+    premise: '最后一班渡船即将离岸。一封无名来信指向熄灭多年的海灯。',
+    currentNodeId: map.currentNodeId, maxPerLayer: map.maxPerLayer,
+    ...fillSkeleton(map, writingFor(map, true), 'adventure'),
+  };
 }
 function initial() {
   const seed = {
@@ -94,13 +136,19 @@ function drawChat() {
   });
 }
 function detailsFor(b, ids) {
-  return [...new Set(ids)].map((id) => ({
-    ...detail(id),
-    script: '围绕「' + (b.nodes[id]?.title ?? id) + '」展开当楼事件。',
-    foreshadowHook: '远处传来一阵清晰的潮声。',
-  }));
+  return [...new Set(ids)].map(id => ({ id, ...story(b.nodes[id], b.endingNodeIds) }));
 }
-function decide(b, input, selected, refresh = false) {
+function choicesFor(b, edges) {
+  return edges.map(e => {
+    const { flavor, ...choice } = action(b.nodes[e.to], b.endingNodeIds);
+    return { id: e.id, ...choice };
+  });
+}
+function promptSkeleton(prompt, prefix) {
+  const line = prompt.split('\n').find(line => line.startsWith(prefix));
+  return JSON.parse(line.slice(prefix.length));
+}
+function decide(b, input, selected, refresh = false, signal) {
   const chosen = selected ? 'align' : $('#sg-preview-route').value,
     old = b.nodes[b.currentNodeId],
     options = routes(b);
@@ -127,7 +175,7 @@ function decide(b, input, selected, refresh = false) {
   }
   if (['stay', 'error'].includes(chosen))
     return verdict('stay', {
-      flags: old.id === 'inn' ? [] : [{ id: 'clue', text: '听到了三短一长的钟声。', kind: 'clue' }],
+      flags: [{ id: 'clue', text: '听到了三短一长的钟声。', kind: 'clue' }],
     });
   let target = (selected ?? options[0]).to;
   if (chosen === 'skip') {
@@ -139,37 +187,34 @@ function decide(b, input, selected, refresh = false) {
       (k) => b.nodes[k].layer === old.layer + 2,
     );
     if (!next.length) throw Error('终点前没有可汇流的新层，重置演练可测试奇招。');
-    const key = 'cart' + ++sequence;
+    const key = 'boat' + ++sequence;
+    const node = { id: key, layer: old.layer + 1, type: 'wildcard', title: '借潮偷渡', situation: '趁涨潮借用一艘平底船。' };
+    const targets = next.filter(k => !b.nodes[k].hiddenEnding);
     return verdict('wildcard', {
-      ...common,
-      node: node(key, old.layer + 1, 'wildcard', '酒车混城'),
-      links: next.map((k) => edge(key, k)),
-      details: detailsFor(b, [key, ...next]),
+      ...common, node,
+      links: targets.map(k => ({ id: key + '_' + k, from: key, to: k, ...action(b.nodes[k], b.endingNodeIds) })),
+      details: [{ id: key, ...story(node, b.endingNodeIds) }, ...detailsFor(b, targets)],
     });
   }
   if (chosen === 'replan') {
-    const k = 'sea' + ++sequence,
-      z = 'isle' + sequence;
-    return verdict('replan', {
-      ...common,
-      audit: { stage: false, goal: true, bottleneck: false },
-      replacement: {
-        entry: k,
-        nodes: [
-          node(k, old.layer + 1, 'crisis', '弃港出海'),
-          node(z, old.layer + 2, 'ending', '海岛余生'),
-        ],
-        edges: [edge(k, z)],
-        endingNodeIds: [z],
-        anchors: b.anchors.map((a) => ({ ...a, description: '岛屿与风暴 · ' + a.label })),
-      },
-      details: detailsFor(b, [k, z]),
+    const writer = createDirector(() => ctx, () => ctx.extensionSettings.storyGrid, async (_ctx, _settings, request) => {
+      const map = promptSkeleton(request, '重绘候选：');
+      return {
+        route: 'replan', audit: { stage: false, goal: true, bottleneck: false },
+        recap: '风暴淹没港区，航道已改。', flags: [],
+        replacement: {
+          anchors: b.anchors.map(a => ({ ...a, description: '风暴后的港区 · ' + a.label })),
+          ...writingFor(map, false),
+        },
+      };
     });
+    return writer.decide(b, input, selected, false, signal);
   }
   return verdict(chosen, {
     ...common,
     target,
     details: detailsFor(b, [target, ...outgoing(b, target).map((e) => e.to)]),
+    choices: choicesFor(b, outgoing(b, target)),
     ...(selected ? { edgeId: selected.id } : {}),
   });
 }
@@ -177,50 +222,22 @@ async function settleReply(board, replyText, signal) {
   calls++;
   await new Promise((resolve) => setTimeout(resolve, 220));
   signal?.throwIfAborted();
-  const found = board.currentNodeId === 'inn' && replyText.includes('你接过铜钥匙');
-  const flags =
-    found && !board.flags.some((f) => f.id === 'key')
-      ? [{ id: 'key', kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }]
-      : [];
+  const condition = board.edges.find(e => e.conditionFlag)?.conditionFlag;
+  const found = condition && replyText.includes('你接过铜钥匙');
+  const flags = found && !board.flags.some(f => f.id === condition)
+    ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
   return { flags, recap: replyText };
 }
-// Newly opened chapters exercise the real start validator against an offline
-// model response. Keep the original harbor fixture for the key/Swipe rehearsal.
 async function startChapter(options, signal) {
-  const settings = () => ctx.extensionSettings.storyGrid;
-  const length = normalizeLayers(options.layers);
-  const count = LAYER_RANGES[length]?.[0] ?? length;
-  const width = Number(options.maxPerLayer ?? settings().maxPerLayer);
-  const ends = Number(options.endings) || 1;
-  const types = ['story', 'crisis', 'explore', 'boon', 'rest', 'mystery'];
-  const flavors = ['story', 'aggressive', 'stealth', 'safe'];
-  const board = {
-    ...fixture(), title: options.theme?.trim() || '本章演练',
-    nodes: {}, edges: [], currentNodeId: 'step0_0', endingNodeIds: [],
-  };
-  let previous = [];
-  for (let layer = 0; layer < count; layer++) {
-    const last = layer === count - 1;
-    const size = layer === 0 ? 1 : last ? ends : width;
-    const row = [];
-    for (let col = 0; col < size; col++) {
-      const id = 'step' + layer + '_' + col;
-      const type = last ? 'ending' : types[col];
-      const title = getNodeMeta(type, options.genre)[1] + ' · 第' + (layer + 1) + '层';
-      row.push(id);
-      board.nodes[id] = node(id, layer, type, title);
-      if (last) board.endingNodeIds.push(id);
-    }
-    for (const from of previous) {
-      row.forEach((to, col) => board.edges.push({
-        ...edge(from, to, flavors[col % flavors.length]),
-        actionTitle: board.nodes[to].title,
-        actionPrompt: '我想去看看' + board.nodes[to].title + '。',
-      }));
-    }
-    previous = row;
-  }
-  return createDirector(() => ctx, settings, async () => board).start(options, signal);
+  const writer = createDirector(() => ctx, () => ctx.extensionSettings.storyGrid, async (_ctx, _settings, request) => {
+    calls++;
+    const map = promptSkeleton(request, '开局骨架：');
+    return {
+      title: options.theme?.trim() || '潮路新章', premise: '海雾正在聚拢，码头外传来了新的求救信号。',
+      anchors, ...writingFor(map, true),
+    };
+  });
+  return writer.start(options, signal);
 }
 drawChat();
 const app = mount({
@@ -269,7 +286,7 @@ async function generate(type = 'normal') {
     const reply =
       type === 'swipe' ? chat.at(-1) : { name: '叙事者', swipe_id: 0, swipe_info: [{}] };
     reply.mes = prompt ? '潮声渐近，眼前的局势有了回应。' : '雾色未散，交谈继续。';
-    if (prompt.split('\n').includes('休整格 · 潮汐驿站')) {
+    if (prompt && chat.filter(m => m.is_user).length === 1) {
       reply.mes =
         reply.swipe_id % 2 === 0
           ? '驿站的火刚升起来，老船长从航海日志下摸出一把铜钥匙。你接过铜钥匙，他低声说：“趁退潮去，沉船的暗舱还开得了。”'
@@ -308,5 +325,6 @@ $('#sg-theme').onclick = () => {
   document.body.style.setProperty('--SmartThemeBodyColor', dark ? '#e4e6df' : '#283d35');
   document.body.style.setProperty('--SmartThemeBlurTintColor', dark ? '#242e29' : '#faf8ef');
 };
+$('#sg-open-map').onclick = () => $('#sg-floating-pill').click();
 $('#sg-loading').remove();
 draw();

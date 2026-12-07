@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareBoard, repairGraph, validateBoardGraph, routes } from '../src/board.js';
+import { prepareBoard, validateBoardGraph, routes } from '../src/board.js';
 import { foldBoardState, append, metadata } from '../src/state.js';
 import { transition } from '../src/transitions.js';
 import { buildPrompt } from '../src/prompt.js';
@@ -10,12 +10,11 @@ const start = { id: 'one', kind: 'start', board: fixture() };
 function board() {
   return prepareBoard(fixture());
 }
-test('多终点、隐藏线、两段迷雾与确定性补边', () => {
+test('多终点、隐藏线、两段迷雾与断路校验', () => {
   const b = fixture();
   b.edges = b.edges.filter((e) => e.from !== 'inn' && e.to !== 'gate');
   assert.throws(() => validateBoardGraph(b));
-  assert.deepEqual(repairGraph(b), repairGraph(b));
-  assert.ok(validateBoardGraph(repairGraph(b)));
+  assert.throws(() => prepareBoard(b));
   const s = board();
   assert.equal(s.nodes.gate.hydrated, false);
   assert.equal(s.nodes.watch.hydrated, true);
@@ -23,9 +22,9 @@ test('多终点、隐藏线、两段迷雾与确定性补边', () => {
 test('拒绝同层环、倒向边及无终点', () => {
   const b = fixture();
   b.edges.push(edge('watch', 'ferry'), edge('ferry', 'watch'));
-  assert.throws(() => repairGraph(b), /环/);
+  assert.throws(() => prepareBoard(b), /路线/);
   b.edges = [edge('watch', 'dock')];
-  assert.throws(() => repairGraph(b));
+  assert.throws(() => prepareBoard(b));
   b.endingNodeIds = [];
   assert.throws(() => validateBoardGraph(b));
 });
@@ -46,7 +45,7 @@ for (const [name, decision, to] of [
     }),
     'gate',
   ],
-  ['replan', replan(), 'sea'],
+  ['replan', replan(), 'dock'],
 ]) {
   test(name + ' 的确定性重放、撤销、删楼与分支', () => {
     const first = {},
@@ -95,7 +94,7 @@ test('解锁前拒绝跳入隐藏终点，无法伪造锚点断裂或挪用下�
 });
 test('迷雾、未知格、隐藏结局与远方剧本不会进入正文提示', () => {
   const b = board(),
-    p = buildPrompt(b, { templates: { story: '自订导演' }, length: 'epic', notes: '使用第一人称' });
+    p = buildPrompt(b, { genreTemplates: { adventure: { story: '自订导演' } }, length: 'epic', notes: '使用第一人称' });
   for (const v of ['自订导演', '2500+', '第一人称', '声响watch', '点亮海灯', '严禁替主角决定'])
     assert.ok(p.includes(v));
   for (const v of ['蒙面渡客', '声响ferry', '旧闸门', '沉船密约', '声响gate'])
@@ -111,5 +110,18 @@ test('走到终点后结算、锁定完成态', () => {
   assert.equal(end.status, 'completed');
   assert.deepEqual(routes(end), []);
   assert.throws(() => transition(end, advance()));
-  assert.equal(metadata({ extra: { storyGrid: { a: 1 } } }).a, 1);
+  assert.equal(metadata({ extra: { storyGridMap: { a: 1 } } }).a, 1);
+});
+
+test('校验棋盘宽度、题材、列坐标及相邻规划边', () => {
+  for (const mutate of [
+    b => { delete b.genre; }, b => { delete b.maxPerLayer; }, b => { b.maxPerLayer = 4; },
+    b => { delete b.nodes.watch.col; }, b => { b.nodes.watch.col = 1.5; },
+    b => { b.nodes.watch.col = b.nodes.ferry.col; }, b => { b.nodes.watch.col = 5; },
+    b => { b.edges.push(edge('path', 'inn')); },
+  ]) {
+    const raw = fixture();
+    mutate(raw);
+    assert.throws(() => prepareBoard(raw));
+  }
 });

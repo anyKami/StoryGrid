@@ -97,7 +97,8 @@ export const GENRES = {
   },
 };
 export function getGenre(id) {
-  return Object.hasOwn(GENRES, id) ? GENRES[id] : GENRES.adventure;
+  check(Object.hasOwn(GENRES, id), '故事类型无效');
+  return GENRES[id];
 }
 export function getNodeMeta(type, genreId) {
   const base = TYPES[type], preset = getGenre(genreId);
@@ -114,9 +115,7 @@ export function getDefaultTemplate(type, genreId) {
 export function resolveTemplate(settings, type, genreId) {
   const { id } = getGenre(genreId);
   const override = settings.genreTemplates?.[id]?.[type];
-  if (string(override)) return override.trim();
-  const legacy = id === 'adventure' && settings.templates?.[type];
-  return string(legacy) ? legacy.trim() : getDefaultTemplate(type, id);
+  return string(override) ? override.trim() : getDefaultTemplate(type, id);
 }
 export function genreGuidance(id, rule) {
   const preset = getGenre(id);
@@ -155,12 +154,11 @@ export const DEFAULTS = {
   tokens: 0,
   length: 'full',
   notes: '',
-  templates: {},
   genre: 'adventure',
   customGenreRule: '',
   genreTemplates: {},
   layers: 'medium',
-  maxPerLayer: 3,
+  maxPerLayer: 5,
   endings: 0,
   character: true,
   lore: true,

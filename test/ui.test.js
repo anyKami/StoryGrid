@@ -27,13 +27,28 @@ test('窄屏表单按字段宽度换行，草稿按钮与标题留有间距', as
   const mobile = css.match(/@media\s*\(max-width:\s*600px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert.match(mobile, /\.sg-route-go strong\s*\{[^}]*padding-right:\s*84px;/);
 });
+test('主图层号独占窄轨，终点标题向上，窄屏选中节点置顶', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sg-plot\s*\{[^}]*left:\s*var\(--sg-rail\)/);
+  assert.match(css, /\.sg-layer-label\s*\{[^}]*width:\s*var\(--sg-rail\)/);
+  assert.match(css, /\[data-role='ending'\] \.sg-node-title\s*\{[^}]*bottom:\s*calc\(100% \+ 4px\)/);
+  const mobile = css.slice(css.indexOf('@media (max-width: 600px)'));
+  assert.match(mobile, /\.sg-node-title\s*\{[^}]*max-width:\s*calc\(var\(--sg-track\) \+ 4px\)/);
+  assert.match(mobile, /\.sg-node:is\(:hover, \[data-selected='true'\]\)\s*\{[^}]*z-index:\s*2/);
+});
 test('地图明牌、远层、未知格和隐藏终点的呈现', () => {
   const b = prepareBoard(fixture());
   assert.equal(presentation(b, b.nodes.ferry).title, '???');
-  assert.ok(!presentation(b, b.nodes.gate).title.includes('旧闸门'));
+  assert.equal(presentation(b, b.nodes.gate).title, b.nodes.gate.title);
   assert.ok(presentation(b, b.nodes.watch).clear);
   assert.equal(presentation(b, b.nodes.beacon).title, '点亮海灯');
-  assert.ok(!presentation(b, b.nodes.cove).title.includes('沉船'));
+  assert.equal(presentation(b, b.nodes.beacon).text, b.nodes.beacon.situation);
+  const locked = presentation(b, b.nodes.cove);
+  assert.equal(locked.title, '???');
+  assert.equal(locked.icon, '🔒');
+  assert.ok(!locked.text.includes(b.nodes.cove.situation));
+  b.flags.push({ id: 'key', kind: 'hidden_key', text: '铜钥匙' });
+  assert.equal(presentation(b, b.nodes.cove).title, b.nodes.cove.title);
 });
 test('卡片主体点击发送一次，编辑锁定路线、聚焦且保留输入', () => {
   const calls = [],

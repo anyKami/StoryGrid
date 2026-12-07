@@ -29,31 +29,23 @@ test('六种题材的八类格子和五种路线映射准确，三种路标及�
   }
   assert.match(getDefaultTemplate('ending', 'romance'), /玩家未主动.*告白、定终生/);
 });
-test('旧设置只为冒险提供覆盖，新设置按题材优先，自定义留空采用角色世界观', () => {
-  const old = { templates: { crisis: '旧词' } };
-  assert.equal(resolveTemplate(old, 'crisis'), '旧词');
-  assert.equal(resolveTemplate(old, 'crisis', 'romance'), getDefaultTemplate('crisis', 'romance'));
-  const s = { ...old, genreTemplates: { adventure: { crisis: '新冒险词' }, romance: { crisis: '摩擦词' } } };
+test('导演词按题材隔离，自定义说明留空时采用角色世界观', () => {
+  const s = { genreTemplates: { adventure: { crisis: '新冒险词' }, romance: { crisis: '摩擦词' } } };
   assert.equal(resolveTemplate(s, 'crisis', 'adventure'), '新冒险词');
   assert.equal(resolveTemplate(s, 'crisis', 'romance'), '摩擦词');
-  assert.equal(getGenre('toString').id, 'adventure');
+  assert.throws(() => getGenre('toString'), /故事类型/);
   assert.match(genreGuidance('custom', '   '), /角色卡与世界观/);
   assert.doesNotMatch(genreGuidance('daily', '旧自定义规则'), /旧自定义规则/);
 });
 test('模板去除首尾空白，空白覆盖继续查找本题材的有效导演词', () => {
-  const s = { genreTemplates: { adventure: { story: ' \t ' }, romance: { story: '  ' } },
-    templates: { story: '  旧导演词  ' } };
-  assert.equal(resolveTemplate(s, 'story', 'adventure'), '旧导演词');
-  assert.equal(resolveTemplate(s, 'story', 'romance'), getDefaultTemplate('story', 'romance'));
-  s.templates.story = '\n';
+  const s = { genreTemplates: { adventure: { story: ' \t ' }, romance: { story: '  ' } } };
   assert.equal(resolveTemplate(s, 'story', 'adventure'), getDefaultTemplate('story', 'adventure'));
   s.genreTemplates.romance.story = '  描写相处细节。  ';
   assert.equal(resolveTemplate(s, 'story', 'romance'), '描写相处细节。');
 });
-test('旧自动层数映射到中篇，原有精确层数和扩展至 20 层的选择均可用', () => {
+test('默认中篇和 4–20 层选择均可用', () => {
   assert.equal(DEFAULTS.layers, 'medium');
-  assert.equal(DEFAULTS.maxPerLayer, 3);
-  for (const value of [0, '0', undefined]) assert.equal(normalizeLayers(value), 'medium');
+  assert.equal(DEFAULTS.maxPerLayer, 5);
   for (const preset of ['short', 'medium', 'long']) {
     assert.equal(normalizeLayers(preset), preset);
     assert.ok(LAYER_OPTIONS[preset]);
@@ -63,12 +55,12 @@ test('旧自动层数映射到中篇，原有精确层数和扩展至 20 层的�
     assert.ok(LAYER_OPTIONS[count]);
   }
 });
-test('切换 Swipe 按所选分支重放题材和宽度，旧分支保持冒险语义', () => {
+test('切换 Swipe 按所选分支重放题材和宽度，冒险分支保持自己的设置', () => {
   const root = { swipe_id: 0, swipe_info: [{}, {}] };
   append(root, { kind: 'start', id: 'old', board: fixture() });
   root.swipe_id = 1;
   append(root, { kind: 'start', id: 'new', board: {
-    ...fixture(), genre: 'custom', genreRule: '围绕烘焙，不写魔法。', maxPerLayer: 4,
+    ...fixture(), genre: 'custom', genreRule: '围绕烘焙，不写魔法。', maxPerLayer: 6,
   } });
   const turn = {};
   append(turn, { kind: 'turn', id: 'move', base: 'new', decision: advance() });
@@ -76,7 +68,7 @@ test('切换 Swipe 按所选分支重放题材和宽度，旧分支保持冒险�
   const before = foldBoardState(chat);
   assert.equal(before.currentNodeId, 'watch');
   assert.equal(before.genreRule, '围绕烘焙，不写魔法。');
-  assert.equal(before.maxPerLayer, 4);
+  assert.equal(before.maxPerLayer, 6);
   root.swipe_id = 0;
   const old = foldBoardState(chat);
   assert.equal(getGenre(old.genre).id, 'adventure');

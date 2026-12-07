@@ -1,4 +1,5 @@
 import {
+  MAX_NODES_PER_LAYER,
   anchors,
   check,
   copyModelObject,
@@ -10,21 +11,22 @@ import {
   string,
 } from './types.js';
 import {
-  checkLayerWidth,
   cleanEdge,
   cleanNode,
   edgeSchema,
   nodeSchema,
   outgoing,
   reachable,
-  rememberLegacyExits,
   routes,
   validateBoardGraph,
 } from './board.js';
 
+export function cleanActionText(action) {
+  dropBlank(action, ['actionTitle', 'actionPrompt', 'opportunityCost']);
+}
 function cleanUpdates(r) {
   if (Array.isArray(r.details)) r.details.forEach((d) => dropBlank(d, ['title', 'situation']));
-  if (Array.isArray(r.choices)) r.choices.forEach((e) => dropBlank(e, ['opportunityCost']));
+  if (Array.isArray(r.choices)) r.choices.forEach(cleanActionText);
 }
 export function cleanDecision(raw) {
   const r = copyModelObject(raw);
@@ -72,6 +74,13 @@ function applyUpdates(board, target, result, allowTarget) {
       '填活格子重复或超出视野',
     );
     for (const val of Object.values(d)) check(string(val), '格子填活文本为空');
+    const prior = board.nodes[d.id];
+    if (!prior.hydrated && !['ending', 'wildcard'].includes(prior.type)) {
+      check(string(d.title) && string(d.situation), '首次填活迷雾格需要正式标题与局势');
+      check(!(prior.title.startsWith('迷雾中的') && d.title === prior.title) &&
+        !(prior.situation.endsWith('局势将在临近时揭晓。') && d.situation === prior.situation),
+        '首次填活仍含迷雾占位文本');
+    }
     seen.add(d.id);
     Object.assign(board.nodes[d.id], d, { hydrated: true });
     if (near.has(d.id) && board.nodes[d.id].status === 'fog')
@@ -87,6 +96,7 @@ function applyUpdates(board, target, result, allowTarget) {
     );
     used.add(e.id);
     Object.assign(existing, e);
+    delete existing.pendingAction;
   }
   return { near, seen };
 }
@@ -106,8 +116,19 @@ function hydrate(board, target, result) {
   }
 }
 function insertWildcard(b, r) {
-  const n = r.node,
-    current = b.nodes[b.currentNodeId];
+  const current = b.nodes[b.currentNodeId];
+  const layer = current.layer + 1;
+  const used = new Set(Object.values(b.nodes).filter((n) => n.layer === layer).map((n) => n.col));
+  const free = Array.from({ length: MAX_NODES_PER_LAYER }, (_, col) => col)
+    .filter((col) => !used.has(col));
+  check(free.length, '第 ' + (layer + 1) + ' 层达到单层上限 ' + MAX_NODES_PER_LAYER);
+  // Keep ties on the left; spill beyond the regular width only if its tracks are full.
+  const regular = free.filter((col) => col < b.maxPerLayer);
+  const candidates = regular.length ? regular : free;
+  const col = candidates.reduce((best, next) =>
+    Math.abs(next - current.col) < Math.abs(best - current.col) ? next : best);
+  fields(r.node, ['id', 'layer', 'type', 'title', 'situation'], ['script', 'goal', 'foreshadowHook', 'col']);
+  const n = { ...r.node, col };
   nodeSchema(n);
   check(
     !Object.hasOwn(b.nodes, n.id) &&
@@ -133,12 +154,10 @@ function insertWildcard(b, r) {
 }
 function replaceFuture(b, r) {
   const part = r.replacement;
-  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds', 'entry']);
+  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds']);
   anchors(part.anchors);
-  check(
-    Array.isArray(part.nodes) && part.nodes.length && Array.isArray(part.edges) && id(part.entry),
-    '重绘片段无效',
-  );
+  check(Array.isArray(part.nodes) && part.nodes.length && Array.isArray(part.edges), '重绘片段无效');
+  check(!r.details.length && !r.choices.length, '重绘内容应写入新的分岔');
   const current = b.nodes[b.currentNodeId];
   const history = new Set(
     Object.values(b.nodes)
@@ -155,38 +174,38 @@ function replaceFuture(b, r) {
   });
   b.nodes = Object.fromEntries([...history].map((k) => [k, previous[k]]));
   b.edges = b.edges.filter((e) => history.has(e.from) && history.has(e.to));
+  const near = new Set(part.edges.filter((e) => e.from === current.id).map((e) => e.to));
   for (const n of part.nodes) {
     nodeSchema(n);
     check(
-      !Object.hasOwn(previous, n.id) &&
-        !Object.hasOwn(b.nodes, n.id) &&
-        n.layer > current.layer &&
-        n.layer <= current.layer + 4,
+      !Object.hasOwn(previous, n.id) && !Object.hasOwn(b.nodes, n.id) &&
+        n.layer > current.layer && n.layer <= current.layer + 5,
       '重绘层数或格子编号无效',
     );
-    const skeleton = { ...n, status: 'fog', hydrated: false, origin: 'replanned' };
-    for (const k of ['script', 'goal', 'foreshadowHook', 'recap', 'entryModifier', 'revealed'])
-      delete skeleton[k];
-    b.nodes[n.id] = skeleton;
+    const visible = near.has(n.id);
+    if (visible) check(n.layer === current.layer + 1 && [n.script, n.goal, n.foreshadowHook].every(string),
+      '重绘的新分岔需要完整剧本');
+    b.nodes[n.id] = { ...n, status: visible ? 'available' : 'fog', hydrated: visible, origin: 'replanned' };
   }
-  if (b.maxPerLayer !== undefined)
-    checkLayerWidth(part.nodes, b.maxPerLayer, '自动生成每层上限');
-  check(
-    b.nodes[part.entry]?.layer === current.layer + 1 &&
-      Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 2,
-    '重绘需要 2–4 个新层',
-  );
+  check(near.size >= 2 && near.size <= 3 &&
+    Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 3, '重绘需要 3–5 新层及 2–3 个新分岔');
   for (const e of part.edges) {
     edgeSchema(e);
-    check(!history.has(e.from) && !history.has(e.to), '重绘不能修改历史路线');
+    check((e.from === current.id || !history.has(e.from)) && !history.has(e.to),
+      '重绘不能修改历史路线');
     b.edges.push(e);
   }
-  b.edges.push(travelEdge(b, part.entry));
   b.anchors = part.anchors;
   b.endingNodeIds = part.endingNodeIds;
-  delete b.legacyDeadEnds;
   b.replanCount++;
-  return part.entry;
+  const anchorText = (key) => b.anchors.find((a) => a.id === key).description;
+  Object.assign(current, {
+    recap: r.recap, situation: r.recap, script: anchorText('stage'),
+    goal: anchorText('goal'), foreshadowHook: anchorText('bottleneck'),
+  });
+  delete current.entryModifier;
+  if (r.entryModifier) current.entryModifier = r.entryModifier;
+
 }
 function settle(b, old, target, selected, r) {
   old.recap ??= r.recap;
@@ -243,7 +262,7 @@ export function settleBoard(before, result) {
   current.recap = r.recap;
   return b;
 }
-export function transition(before, decision, { legacy = false } = {}) {
+export function transition(before, decision) {
   check(before?.status === 'active', '本章已结束');
   const r = cleanDecision(decision);
   const extras = {
@@ -305,14 +324,18 @@ export function transition(before, decision, { legacy = false } = {}) {
       b.edges.push(travelEdge(b, key));
     }
     if (r.route === 'wildcard') key = insertWildcard(b, r);
-    if (r.route === 'replan') key = replaceFuture(b, r);
+    if (r.route === 'replan') {
+      replaceFuture(b, r);
+      validateBoardGraph(b);
+      check(routes(b).length, '重绘后没有可选出口');
+      return b;
+    }
     b.walkedEdges ??= [];
     const traversed = selected ?? outgoing(b, old.id).findLast((e) => e.to === key);
     if (traversed) b.walkedEdges.push(traversed.id);
     settle(b, old, b.nodes[key], selected, r);
   }
   hydrate(b, b.nodes[key], r);
-  if (legacy) rememberLegacyExits(b);
   validateBoardGraph(b);
   check(b.status === 'completed' || routes(b).length, '当前格没有可选出口');
   return b;

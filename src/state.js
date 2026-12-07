@@ -12,33 +12,30 @@ export function metadata(message) {
   if (!message) return {};
   const i = message.swipe_id;
   if (Number.isInteger(i)) {
-    const slot = message.swipe_info?.[i];
-    const stored = slot?.extra?.storyGrid;
-    if (stored && (stored.swipe == null || stored.swipe === i)) return stored;
-    const fallback = message.extra?.storyGrid;
-    if (fallback?.swipe === i || (fallback?.swipe == null && (i === 0 || !message.swipe_info)))
-      return fallback ?? {};
-    return {};
+    const selected = message.swipe_info?.[i]?.extra?.storyGridMap;
+    if (selected?.swipe === i) return selected;
+    const active = message.extra?.storyGridMap;
+    return active?.swipe === i ? active : {};
   }
-  return message.extra?.storyGrid ?? {};
+  return message.extra?.storyGridMap ?? {};
 }
 export function writeMetadata(message, patch) {
   const value = structuredClone({ ...metadata(message), ...patch, swipe: message.swipe_id ?? 0 });
-  message.extra = { ...message.extra, storyGrid: value };
+  message.extra = { ...message.extra, storyGridMap: value };
   if (Number.isInteger(message.swipe_id)) {
     message.swipe_info ??= [];
     const i = message.swipe_id,
       info = message.swipe_info[i] ?? {};
     message.swipe_info[i] = {
       ...info,
-      extra: { ...info.extra, storyGrid: structuredClone(value) },
+      extra: { ...info.extra, storyGridMap: structuredClone(value) },
     };
   }
 }
 export function append(message, record) {
   if (!(metadata(message).ops ?? []).some((op) => op.id === record.id))
     writeMetadata(message, {
-      ops: [...(metadata(message).ops ?? []), { schemaVersion: 1, ...record }],
+      ops: [...(metadata(message).ops ?? []), record],
     });
 }
 // until is an inclusive message index. Receipts on user messages never advance the board.
@@ -51,7 +48,7 @@ export function replay(chat, until = chat.length - 1) {
     for (const op of metadata(msg).ops ?? []) {
       if (op.kind === 'start') {
         if (Object.hasOwn(op, 'base') && op.base !== revision) continue;
-        board = prepareBoard(op.board, { legacy: !op.schemaVersion });
+        board = prepareBoard(op.board);
         moves = [];
         lastReview = null;
       } else {
@@ -60,8 +57,8 @@ export function replay(chat, until = chat.length - 1) {
           if (!moves.length) continue;
           ({ board, lastReview } = moves.pop());
         } else if (op.kind === 'turn') {
-          const next = transition(board, op.decision, { legacy: !op.schemaVersion });
-          if (board.currentNodeId !== next.currentNodeId) moves.push({ board, lastReview });
+          const next = transition(board, op.decision);
+          if (board.currentNodeId !== next.currentNodeId || op.decision.route === 'replan') moves.push({ board, lastReview });
           if (op.decision.route !== 'refresh') {
             lastReview = {
               route: op.decision.route,

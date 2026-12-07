@@ -152,7 +152,7 @@ export function createEngine({
           const decision = await director.decide(board, input, edge, false, signal);
           const next = transition(board, decision);
           prompt = buildPrompt(next, settings());
-          op = { kind: 'turn', schemaVersion: 1, id: uid(), base: revision, decision };
+          op = { kind: 'turn', id: uid(), base: revision, decision };
           break;
         } catch (error) {
           if (!current() || (await onError(error, signal)) !== 'retry') break;
@@ -249,7 +249,7 @@ export function createEngine({
     const entry = task.entry;
     if (replay(ctx.chat, index - 1).revision !== entry.base) return;
     pending = null;
-    if (entry.op) append(reply, { schemaVersion: 0, ...entry.op });
+    if (entry.op) append(reply, entry.op);
     writeMetadata(reply, { turn: entry });
     changed(entry.op?.decision.route);
     // Start while the reply and its selected swipe are still the ones received.

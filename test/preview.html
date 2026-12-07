@@ -89,6 +89,14 @@
         align-items: center;
         gap: 8px;
       }
+      body[data-dark='true'] {
+        color: #e4e6df;
+        background: #1d2721;
+      }
+      body[data-dark='true'] :is(.mes,main button,main select,main textarea) {
+        background: #27362e;
+        border-color: #55695a;
+      }
       #sg-action-status {
         min-height: 1.5em;
       }
@@ -98,9 +106,14 @@
     <main>
       <header>
         <h1>雾港来信</h1>
-        <p>剧情棋盘 · 离线裁判演练</p>
-        <p>依次点「随雾登舟」「投宿驿站」。正文拿到铜钥匙后，「开启暗舱」会出现在本楼下方。</p>
+        <p>打开路线图，从码头沿潮道北上。选择列宽和终点数后，点「重置演练」可重新铺设地图。</p>
       </header>
+      <section class="sg-preview-controls" aria-label="示例地图">
+        <button id="sg-open-map">打开路线图</button>
+        <label>地图列宽 <select id="sg-width"><option>5</option><option>6</option><option>7</option></select></label>
+        <label>终点数 <select id="sg-endings"><option>2</option><option selected>3</option></select></label>
+        <button id="sg-reset">重置演练</button>
+      </section>
       <section class="sg-preview-controls" aria-label="预览控制">
         <label
           >自由行动模拟
@@ -112,10 +125,11 @@
             <option value="replan">重绘下游</option>
             <option value="error">模拟裁判失败</option>
           </select></label
-        ><button id="sg-reset">重置演练</button><button id="sg-swipe">生成新 Swipe</button
+        ><button id="sg-swipe">生成新 Swipe</button
         ><button id="sg-delete">删除末楼</button><button id="sg-regen">重生成末楼</button
         ><button id="sg-theme">切换深浅色</button>
       </section>
+      <p>输入自选行动可演练奇招或重绘。首轮回复的铜钥匙可在新 Swipe 中失去。</p>
       <div id="sg-action-status" role="status"></div>
       <div id="chat"></div>
       <form>
