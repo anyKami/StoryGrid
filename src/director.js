@@ -1,6 +1,9 @@
 import { prepareBoard, outgoing } from './board.js';
 import { requestJSON, withDeadline } from './llm.js';
-import { check } from './types.js';
+import {
+  check, DEFAULTS, FLAVORS, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
+  genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
+} from './types.js';
 import { metadata } from './state.js';
 import { cleanDecision, cleanSettlement, transition } from './transitions.js';
 
@@ -11,6 +14,16 @@ const formats = [
   '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。标记数组 {id,text,kind}，kind=state/cost/clue/hidden_key。',
   '未知格的入口行动与代价只能写可观察到的外部迹象，禁止提前揭底。局势是客观事实，不预设玩家已做特定动作。',
 ].join('\n');
+function chapterInstructions({ genre, genreRule }) {
+  return [
+    '【故事题材与风格红线】',
+    genreGuidance(genre, genreRule),
+    '本章终点：' + getGenre(genre).ending,
+    'type 和 flavor 保留英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
+    '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, genre)[1]).join('、'),
+    '路线风格：' + Object.keys(FLAVORS).map((key) => key + '=' + getFlavorMeta(key, genre)).join('、'),
+  ].join('\n');
+}
 export async function storyContext(ctx, s) {
   const lines = ctx.chat
     .filter((m) => !m.is_system && typeof m.mes === 'string')
@@ -84,26 +97,35 @@ export function createDirector(getContext, settings, request = requestJSON) {
   return {
     async start(options = {}, signal) {
       const s = settings();
-      const preference = (value, fallback) =>
-        Number((value === '' ? undefined : value) ?? fallback);
-      const layers = preference(options.layers, s.layers),
-        ends = preference(options.endings, s.endings);
+      const preference = (value, fallback) => (value === '' ? undefined : value) ?? fallback;
+      const layers = normalizeLayers(preference(options.layers, s.layers));
+      const [minLayers, maxLayers] = typeof layers === 'number' ? [layers, layers] : LAYER_RANGES[layers];
+      const ends = Number(preference(options.endings, s.endings) ?? 0);
+      const maxPerLayer = Number(preference(options.maxPerLayer, s.maxPerLayer) ?? DEFAULTS.maxPerLayer);
+      check(Number.isInteger(maxPerLayer) && maxPerLayer >= 1 && maxPerLayer <= 6, '每层格子上限应为 1–6');
+      const maxEnds = Math.min(3, maxPerLayer);
+      check(Number.isInteger(ends) && ends >= 0 && ends <= maxEnds, '终点数量须符合每层格子上限');
+      const genre = getGenre(preference(options.genre, s.genre)).id;
+      const genreRule = genre === 'custom' ? (options.genreRule ?? s.customGenreRule ?? '').trim() : '';
       const raw = await ask(
         [
+          chapterInstructions({ genre, genreRule }),
           '生成完整的分层 DAG 副本骨架 {id,title,premise,anchors,flags,nodes,edges,currentNodeId,endingNodeIds}。nodes 是以 id 为键的字典。',
           '共 ' +
-            (layers || '5–8') +
+            (minLayers === maxLayers ? minLayers : minLayers + '–' + maxLayers) +
             ' 层（包含起点和终点），从 layer=0 开始逐层连接。终点 ' +
-            (ends || '1–3') +
-            ' 个，同在末层，最多一个隐藏终点。尽量为当前格提供 2–3 条有取舍的出路，并始终保留可用出口。',
+            (ends || (maxEnds === 1 ? 1 : '1–' + maxEnds)) +
+            ' 个，同在末层，至少一个公开终点，最多一个隐藏终点。',
+          '每层最多 ' + maxPerLayer + ' 个格子。根据剧情安排出路，可连至下一层的全部候选，让每条路线各有取舍，并始终保留可用出口。',
           '立刻填活起点与全部直连候选格，三项 script/goal/foreshadowHook 齐备。远层只给骨架。所有边写简短路线行动和取舍。主题偏好：' +
             (options.theme || '自由推演'),
         ].join('\n'),
         signal,
       );
-      const board = prepareBoard(raw),
-        count = Math.max(...Object.values(board.nodes).map((n) => n.layer)) + 1;
-      check(layers ? count === layers : count >= 5 && count <= 8, '生成层数不符合要求');
+      const board = prepareBoard({ ...raw, genre, genreRule, maxPerLayer });
+      const populated = new Set(Object.values(board.nodes).map((n) => n.layer));
+      const count = Math.max(...populated) + 1;
+      check(populated.size === count && count >= minLayers && count <= maxLayers, '生成层数不符合要求');
       check(!ends || board.endingNodeIds.length === ends, '终点数量不符合要求');
       return board;
     },
@@ -111,9 +133,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const current = board.nodes[board.currentNodeId];
       const exits = outgoing(board).map((edge) => ({ edge, node: board.nodes[edge.to] }));
       const prompt = [
+        chapterInstructions(board),
         '只结算这段已写完的正文。只返回单个 JSON 对象 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
-        '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。若正文获得某条路线所需的钥匙，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
+        '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
         '确需补写新解锁的直连下格时，可加 details:[{id,script,goal,foreshadowHook}] 或 choices:[{id,actionTitle,actionPrompt,opportunityCost?}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags }),
         '以下是待提取事实的正文：' + replyText,
@@ -151,10 +174,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const r = cleanDecision(
         await ask(
           [
+            chapterInstructions(b),
             '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
             '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
             'replan 提供 replacement:{entry,nodes:[新格],edges:[新格之间的边],anchors:[3个],endingNodeIds:[新终点]}；使用全新 id，当前层之后重绘连续 2–4 层，首层只有 entry，其余均从它可达。',
-            '移动必写 recap（旧格 1–2 句战报）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。奖惩与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
+            b.maxPerLayer && 'replan 重绘时每层最多生成 ' + b.maxPerLayer + ' 个新格子。',
+            'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
+            '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
             'wildcard 的 links、replan 的 replacement.edges 已含出发行动，choices 可省略或只提供实际需要覆盖的项。不要补写 reasoning 等解释字段。',
             refresh
               ? '强制 route=refresh，flags 为空，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'
@@ -165,7 +191,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
                 : '根据玩家实际输入给出五选一裁决。',
             '棋盘：' + JSON.stringify(plan),
             '玩家输入：' + input,
-          ].join('\n'),
+          ].filter(Boolean).join('\n'),
           signal,
         ),
       );

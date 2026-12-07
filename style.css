@@ -474,8 +474,11 @@
 .sg-check input {
   width: auto;
 }
+.sg-form-row {
+  flex-wrap: wrap;
+}
 .sg-form-row .sg-field {
-  flex: 1;
+  flex: 1 1 130px;
 }
 .sg-notice,
 .sg-recovery {
@@ -546,7 +549,7 @@
     min-height: 78px;
   }
   .sg-route-go strong {
-    padding-right: 36px;
+    padding-right: 84px;
   }
   .sg-pill {
     right: 8px;

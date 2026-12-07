@@ -1,9 +1,9 @@
-import { LENGTHS, TYPES } from './types.js';
+import { LENGTHS, genreGuidance, getNodeMeta, resolveTemplate } from './types.js';
 import { routes, visibleEnding } from './board.js';
 
 export function buildPrompt(b, settings = {}) {
   const n = b.nodes[b.currentNodeId],
-    type = TYPES[n.type];
+    type = getNodeMeta(n.type, b.genre);
   const next = routes(b)
     .map((e) => b.nodes[e.to])
     .filter((n) => n.hydrated && visibleEnding(b, n));
@@ -14,6 +14,8 @@ export function buildPrompt(b, settings = {}) {
   );
   const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => visibleEnding(b, n));
   return [
+    '【故事题材与风格红线】',
+    genreGuidance(b.genre, b.genreRule),
     '【本楼单元剧结构与篇幅要求】',
     (LENGTHS[settings.length] ?? LENGTHS.full) + ' 字。' + (settings.notes ?? ''),
     '写成完整单元剧。① 承接入场定调。② 充分展开本格冲突或事件，禁止一笔带过。③ 写至阶段性落点。④ ' +
@@ -23,7 +25,7 @@ export function buildPrompt(b, settings = {}) {
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
     '【当前格剧本与类型导演指令】',
     type[1] + ' · ' + n.title,
-    settings.templates?.[n.type] || type[3],
+    resolveTemplate(settings, n.type, b.genre),
     n.situation,
     n.script,
     '收束条件：' + n.goal,
@@ -32,8 +34,8 @@ export function buildPrompt(b, settings = {}) {
     '【下游直连路线伏笔预告（仅埋线、严禁提前进入）】',
     ...hooks,
     !hooks.length && '本楼收束，无需铺新路线。',
-    '【远方终局灯塔】',
-    ends.map((n) => n.title).join(' / ') || '前方终局仍未揭晓。',
+    '【本章可能的结局】',
+    ends.map((n) => n.title).join(' / ') || '本章结局仍未揭晓。',
   ]
     .filter(Boolean)
     .join('\n');

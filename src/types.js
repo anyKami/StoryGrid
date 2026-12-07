@@ -20,13 +20,126 @@ export const FLAVORS = {
   story: '剧情',
   hidden: '隐藏',
 };
+const chapterEnding = '👑 终点格只承接当前章节的阶段高潮与阶段收束，不是整部故事的大结局，须自然保留后续新章节的延展空间。';
+
+// Dynamic nodes supply an icon, a name and a director instruction. Colors and
+// the three shared landmarks always come from the stable protocol in TYPES.
+export const GENRES = {
+  adventure: {
+    id: 'adventure', name: '🗡️ 冒险奇幻',
+    rule: '围绕冒险探索、潜行侦查与险境对抗展开，让发现与抉择带来真实后果。',
+    nodes: {}, flavors: FLAVORS, ending: TYPES.ending[3],
+  },
+  romance: {
+    id: 'romance', name: '💕 现代恋爱',
+    rule: '聚焦暧昧拉扯、误会、吃醋、观念分歧、现实小阻力与真诚和解。严禁无端加入暴力战斗、枪战绑架或超自然超能力事件。',
+    nodes: {
+      story: ['💞', '升温格', '写一次关键交心、关系推进或态度转变，让两人的距离产生实质变化。'],
+      crisis: ['💔', '摩擦格', '展开误会、吃醋、观念碰撞、冷战或现实阻力，写足情绪拉扯。缓和须有真诚回应，严禁无端暴力冲突。'],
+      explore: ['💌', '试探格', '借生活细节、闲聊或旧物摸清对方心意与顾虑，至少揭示一项新的情感信息。'],
+      boon: ['✨', '心动格', '写意外独处、浪漫偶遇或贴心惊喜，让好感升温有迹可循。'],
+      rest: ['☕', '甜蜜格', '放慢节奏，展开轻松约会、日常拌嘴、温柔陪伴或情绪安抚，禁止空降狗血矛盾。'],
+    },
+    flavors: { aggressive: '直球', stealth: '婉转', safe: '温柔', story: '顺势', hidden: '隐藏' },
+    ending: '回收情感伏笔和小误会，让关系前进一小步或留下一段难忘回忆。玩家未主动推进时，严禁强行告白、定终生或完结整部故事。',
+  },
+  mystery: {
+    id: 'mystery', name: '🔎 悬疑推理',
+    rule: '围绕搜集线索、比对证言、心理博弈与疑点反转营造悬疑压迫感，避免沦为无脑正面肉搏。',
+    nodes: {
+      story: ['💬', '进展格', '让证言或关键事实推动案情，指出一处可供核对的矛盾。'],
+      crisis: ['⚠️', '险情格', '以证据流失、证人动摇或时间压力制造险情，给出可信的应对代价。'],
+      explore: ['🔍', '勘查格', '勘查现场或核对证词，交付一条玩家能自行验证的线索。'],
+      boon: ['🗂️', '突破格', '让已有线索相互印证，形成能推进调查的新突破。'],
+      rest: ['🕯️', '复盘格', '整理时间线，区分证实的事实、仍待验证的推断和下一步疑问。'],
+    },
+    flavors: { aggressive: '质询', stealth: '暗查', safe: '慎行', story: '顺势', hidden: '隐藏' },
+    ending: '用已铺设的证据解释本章核心疑点，留下值得追问的线索。',
+  },
+  daily: {
+    id: 'daily', name: '🌿 轻松日常',
+    rule: '主打校园、职场或居家的生活趣事、小麻烦和乌龙插曲，保持轻松治愈。严禁血腥暴力、恶意黑化与沉重死斗。',
+    nodes: {
+      story: ['💬', '互动格', '用一次具体的生活互动推进人物相处，给小事一个新变化。'],
+      crisis: ['🌀', '乌龙格', '写一个有来由的小误会或忙中出错，让人物能一起收拾局面。'],
+      explore: ['🔎', '闲逛格', '从熟悉街角或生活细节中发现新去处、小爱好或新话题。'],
+      boon: ['🎁', '小确幸格', '给出贴近日常的小幸运，让人物享受一份具体可感的收获。'],
+      rest: ['☕', '惬意格', '描写闲坐、做饭或片刻陪伴，让人物自然放松下来。'],
+    },
+    flavors: { aggressive: '热络', stealth: '机灵', safe: '佛系', story: '顺势', hidden: '隐藏' },
+    ending: '让本章的小事得到温暖的回应，给往后的普通日子留下期待。',
+  },
+  intrigue: {
+    id: 'intrigue', name: '🏛️ 权谋商战',
+    rule: '侧重利益交换、舆论攻防、派系周旋、借力打力与局势洗牌，减少脱离现实逻辑的纯武力硬刚。',
+    nodes: {
+      story: ['💬', '交锋格', '让谈判双方亮出部分立场或筹码，推动利益关系发生变化。'],
+      crisis: ['⚖️', '博弈格', '制造资源、声誉或派系压力，让各方在可见代价间取舍。'],
+      explore: ['🕵️', '打探格', '通过人脉与消息比对摸清对手动机，交付可利用的情报。'],
+      boon: ['🤝', '结盟格', '以具体利益交换达成协作，说明盟友承诺与附带条件。'],
+      rest: ['🍵', '筹谋格', '清点筹码、梳理派系与各自底线，为下一轮周旋留出余地。'],
+    },
+    flavors: { aggressive: '施压', stealth: '暗度', safe: '观望', story: '顺势', hidden: '隐藏' },
+    ending: '兑现本章谈判与布局的后果，交代新的利益格局和后续变数。',
+  },
+  custom: {
+    id: 'custom', name: '✍️ 自定义题材',
+    rule: '按当前角色卡与世界观自然发挥。',
+    nodes: {
+      story: ['💬', '剧情格', '按本章题材推动人物关系或局势，给出一个明确变化。'],
+      crisis: ['⚠️', '冲突格', '从角色目标与现实阻力中展开符合题材的冲突，说明解决它的代价。'],
+      explore: ['🔍', '探索格', '通过观察与尝试揭示符合世界观的新信息。'],
+      boon: ['🎁', '契机格', '给出符合题材的新机会，明确可得到的回报与取舍。'],
+      rest: ['☕', '休整格', '让人物整理经历、平复情绪或为下一步做准备。'],
+    },
+    flavors: { aggressive: '主动', stealth: '迂回', safe: '稳妥', story: '顺势', hidden: '隐藏' },
+    ending: '依据本章题材回应已铺设的伏笔和玩家选择。',
+  },
+};
+export function getGenre(id) {
+  return Object.hasOwn(GENRES, id) ? GENRES[id] : GENRES.adventure;
+}
+export function getNodeMeta(type, genreId) {
+  const base = TYPES[type], preset = getGenre(genreId);
+  if (type === 'ending') return [base[0], base[1], base[2], preset.ending + chapterEnding];
+  const node = preset.nodes[type];
+  return node ? [node[0], node[1], base[2], node[2]] : base;
+}
+export function getFlavorMeta(flavor, genreId) {
+  return getGenre(genreId).flavors[flavor];
+}
+export function getDefaultTemplate(type, genreId) {
+  return getNodeMeta(type, genreId)[3];
+}
+export function resolveTemplate(settings, type, genreId) {
+  const { id } = getGenre(genreId);
+  const override = settings.genreTemplates?.[id]?.[type];
+  if (string(override)) return override.trim();
+  const legacy = id === 'adventure' && settings.templates?.[type];
+  return string(legacy) ? legacy.trim() : getDefaultTemplate(type, id);
+}
+export function genreGuidance(id, rule) {
+  const preset = getGenre(id);
+  const tone = preset.id === 'custom' && string(rule) ? rule.trim() : preset.rule;
+  return preset.name + '：' + tone + '\n' + chapterEnding;
+}
 export const LENGTHS = {
   brief: '精炼 800+',
   full: '饱满 1500+',
   epic: '史诗 2500+',
   custom: '按自定义篇幅说明',
 };
-export const LAYER_OPTIONS = { 0: 'AI 决定（5–8 层）', 4: '4 层', 5: '5 层', 6: '6 层', 7: '7 层', 8: '8 层' };
+export const MAX_NODES_PER_LAYER = 10;
+export const LAYER_RANGES = { short: [4, 7], medium: [7, 10], long: [10, 20] };
+export const LAYER_OPTIONS = {
+  short: 'AI 短篇（4–7 层）', medium: 'AI 中篇（7–10 层）', long: 'AI 长篇（10–20 层）',
+  ...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [i + 4, (i + 4) + ' 层'])),
+};
+export function normalizeLayers(value) {
+  if (Object.hasOwn(LAYER_RANGES, value)) return value;
+  const count = Number(value);
+  return Number.isInteger(count) && count >= 4 && count <= 20 ? count : 'medium';
+}
 export const DEFAULTS = {
   enabled: true,
   floatingMap: true,
@@ -43,7 +156,11 @@ export const DEFAULTS = {
   length: 'full',
   notes: '',
   templates: {},
-  layers: 0,
+  genre: 'adventure',
+  customGenreRule: '',
+  genreTemplates: {},
+  layers: 'medium',
+  maxPerLayer: 3,
   endings: 0,
   character: true,
   lore: true,

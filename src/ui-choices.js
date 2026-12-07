@@ -1,4 +1,4 @@
-import { FLAVORS, TYPES } from './types.js';
+import { getFlavorMeta, getNodeMeta } from './types.js';
 import { routes } from './board.js';
 import { el, button } from './dom.js';
 
@@ -30,7 +30,7 @@ export function renderChoices(anchor, b, actions) {
   }
   if (b.status === 'completed') {
     bar.append(
-      el('strong', 'route-heading', '👑 本章结局结算'),
+      el('strong', 'route-heading', getNodeMeta('ending', b.genre)[0] + ' 本章结局结算'),
       el('p', null, b.nodes[b.currentNodeId].title),
       ...b.flags.map((f) => el('small', 'summary-flag', f.text)),
       button('开启下一章新副本', actions.start),
@@ -43,7 +43,7 @@ export function renderChoices(anchor, b, actions) {
         el(
           'span',
           null,
-          '已锁定路线：' + TYPES[b.nodes[selected.to].type][0] + ' ' + selected.actionTitle,
+          '已锁定路线：' + getNodeMeta(b.nodes[selected.to].type, b.genre)[0] + ' ' + selected.actionTitle,
         ),
         button('取消锁定', actions.clearSelection),
       );
@@ -56,14 +56,15 @@ export function renderChoices(anchor, b, actions) {
         card = el('div', 'route-card');
       card.dataset.flavor = edge.flavor;
       const go = button('', () => actions.choose(edge), 'route-go');
-      const flavor = el('small', 'route-flavor', FLAVORS[edge.flavor] + '路线');
+      const flavorName = getFlavorMeta(edge.flavor, b.genre);
+      const flavor = el('small', 'route-flavor', flavorName + '路线');
       go.append(
         flavor,
-        el('strong', null, TYPES[n.type][0] + ' ' + edge.actionTitle),
+        el('strong', null, getNodeMeta(n.type, b.genre)[0] + ' ' + edge.actionTitle),
         el('span', 'action-copy', edge.actionPrompt),
       );
       if (edge.opportunityCost) go.append(el('small', 'cost', '⚠ ' + edge.opportunityCost));
-      if (edge.flavor === 'hidden') go.append(el('small', 'hidden-badge', '✨ 隐藏路线'));
+      if (edge.flavor === 'hidden') go.append(el('small', 'hidden-badge', '✨ ' + flavorName + '路线'));
       const shortcut = button(
         draft ? '↗ 直接发送' : '✏ 编辑',
         () => actions.choose(edge, draft ? 'send' : 'edit'),

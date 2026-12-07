@@ -1,7 +1,8 @@
 import { mount } from '../index.js';
 import { append, foldBoardState } from '../src/state.js';
 import { routes, outgoing, reachable } from '../src/board.js';
-import { isFastRoute } from '../src/director.js';
+import { createDirector, isFastRoute } from '../src/director.js';
+import { getNodeMeta, normalizeLayers, LAYER_RANGES } from '../src/types.js';
 import { fixture, verdict, detail, edge, node } from './fixture.js';
 
 const $ = (s) => document.querySelector(s);
@@ -183,10 +184,48 @@ async function settleReply(board, replyText, signal) {
       : [];
   return { flags, recap: replyText };
 }
+// Newly opened chapters exercise the real start validator against an offline
+// model response. Keep the original harbor fixture for the key/Swipe rehearsal.
+async function startChapter(options, signal) {
+  const settings = () => ctx.extensionSettings.storyGrid;
+  const length = normalizeLayers(options.layers);
+  const count = LAYER_RANGES[length]?.[0] ?? length;
+  const width = Number(options.maxPerLayer ?? settings().maxPerLayer);
+  const ends = Number(options.endings) || 1;
+  const types = ['story', 'crisis', 'explore', 'boon', 'rest', 'mystery'];
+  const flavors = ['story', 'aggressive', 'stealth', 'safe'];
+  const board = {
+    ...fixture(), title: options.theme?.trim() || '本章演练',
+    nodes: {}, edges: [], currentNodeId: 'step0_0', endingNodeIds: [],
+  };
+  let previous = [];
+  for (let layer = 0; layer < count; layer++) {
+    const last = layer === count - 1;
+    const size = layer === 0 ? 1 : last ? ends : width;
+    const row = [];
+    for (let col = 0; col < size; col++) {
+      const id = 'step' + layer + '_' + col;
+      const type = last ? 'ending' : types[col];
+      const title = getNodeMeta(type, options.genre)[1] + ' · 第' + (layer + 1) + '层';
+      row.push(id);
+      board.nodes[id] = node(id, layer, type, title);
+      if (last) board.endingNodeIds.push(id);
+    }
+    for (const from of previous) {
+      row.forEach((to, col) => board.edges.push({
+        ...edge(from, to, flavors[col % flavors.length]),
+        actionTitle: board.nodes[to].title,
+        actionPrompt: '我想去看看' + board.nodes[to].title + '。',
+      }));
+    }
+    previous = row;
+  }
+  return createDirector(() => ctx, settings, async () => board).start(options, signal);
+}
 drawChat();
 const app = mount({
   context: () => ctx,
-  director: { start: async () => demoBoard(), decide, settleReply },
+  director: { start: startChapter, decide, settleReply },
   connectionTest: async () => {},
   loadModels: async () => ['demo-chat', 'demo-reasoning'],
 });

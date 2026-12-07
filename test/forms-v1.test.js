@@ -7,14 +7,14 @@ import { judgeError, notice } from '../src/dom.js';
 import { mount } from '../index.js';
 import { append, replay } from '../src/state.js';
 import { prepareBoard } from '../src/board.js';
-import { DEFAULTS } from '../src/types.js';
+import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
 import { fixture } from './fixture.js';
 
 // A small DOM double for event handlers, node identity and attachment checks.
 class Element extends EventTarget {
   children = [];
   dataset = {};
-  style = { setProperty() {} };
+  style = { setProperty(name, value) { this[name] = value; } };
   classList = {
     add: (name) => {
       this.className += ' ' + name;
@@ -74,7 +74,7 @@ class Element extends EventTarget {
     }
   }
 }
-function setup(t, loadModels) {
+function setup(t, loadModels, actions = {}) {
   const body = new Element('body');
   const find = (predicate) => [...body.descendants()].find(predicate);
   globalThis.document = {
@@ -95,10 +95,17 @@ function setup(t, loadModels) {
   const map = createMap({
     settings: () => settings,
     state: () => state,
-    actions: { undo() {} },
+    actions: { undo() {}, ...actions },
     settingsView: (c) => renderSettings(c, settings, { save: () => map.render(), loadModels }),
   });
-  return { body, find, byText: (s) => find((e) => e.textContent === s), settings, state, map };
+  const byText = (value) => find((e) => e.textContent === value);
+  const control = (label) => byText(label)?.parentNode.children[1];
+  return { body, find, byText, control, settings, state, map };
+}
+
+function change(control, value) {
+  control.value = String(value);
+  control.dispatchEvent(new Event('change'));
 }
 
 test('挂载后一并验证魔棒设置入口和生成锁恢复', async (t) => {
@@ -314,17 +321,182 @@ test('隐藏终点未解锁时，地图卡片、图标标签和详情状态一�
   assert.equal(intel().children[0].textContent, '可前往');
 });
 
-test('新默认值和层数选项在设置与开局表单一致', (t) => {
-  const { map, byText, settings } = setup(t);
+test('新旧设置显示相同的分档和精确层数，开局继承默认尺寸，终点数随宽度收窄', (t) => {
+  const { map, control, settings } = setup(t);
+  settings.layers = 0;
   map.open('settings');
   assert.equal(settings.tokens, 0);
   assert.equal(settings.chars, 30000);
-  const options = (label) => byText(label).parentNode.children[1].children.map((e) => e.textContent);
-  const layers = options('默认总层数（含起点）');
-  assert.match(layers[0], /5–8/);
-  assert.ok(layers.includes('8 层'));
+  const values = (label) => control(label).children.map((option) => option.value);
+  const layers = ['short', 'medium', 'long', ...Array.from({ length: 17 }, (_, i) => String(i + 4))];
+  const layerSetting = control('默认总层数（含起点）');
+  assert.equal(layerSetting.value, 'medium');
+  assert.deepEqual(values('默认总层数（含起点）'), layers);
+  assert.deepEqual(layerSetting.children.slice(0, 3).map((e) => e.textContent), [
+    'AI 短篇（4–7 层）', 'AI 中篇（7–10 层）', 'AI 长篇（10–20 层）',
+  ]);
+  assert.deepEqual(values('默认自动生成每层上限'), ['1', '2', '3', '4', '5', '6']);
+  assert.equal(Number(control('默认自动生成每层上限').value), 3);
+  change(layerSetting, 'long');
+  assert.equal(settings.layers, 'long');
+  change(layerSetting, 20);
+  assert.equal(settings.layers, 20);
+  change(control('默认终点数'), 3);
+  change(control('默认自动生成每层上限'), 2);
+  assert.equal(settings.maxPerLayer, 2);
+  assert.equal(settings.endings, 0);
+  assert.deepEqual(values('默认终点数'), ['0', '1', '2']);
   map.start();
-  assert.deepEqual(options('副本层数'), layers);
+  assert.deepEqual(values('副本层数'), layers);
+  assert.equal(Number(control('副本层数').value), 20);
+  assert.equal(Number(control('自动生成每层上限').value), 2);
+  change(control('终点数量'), 2);
+  change(control('自动生成每层上限'), 1);
+  assert.deepEqual(values('终点数量'), ['0', '1']);
+  assert.equal(control('终点数量').value, '0');
+});
+
+test('六种题材可选，自定义规则随题材显示并保留，格子提示词按题材编辑和恢复', (t) => {
+  const { map, control, byText, settings } = setup(t);
+  settings.templates = { story: '旧设置的剧情词', crisis: '旧设置的危机词' };
+  map.open('settings');
+  const genre = control('默认故事类型'), type = control('格子类型'), editor = control('类型导演提示词');
+  assert.deepEqual(genre.children.map((e) => e.value), [
+    'adventure', 'romance', 'mystery', 'daily', 'intrigue', 'custom',
+  ]);
+  assert.equal(genre.value, 'adventure');
+  assert.equal(editor.value, settings.templates.story);
+  assert.equal(control('自定义题材说明与禁忌'), undefined);
+  change(genre, 'custom');
+  change(control('自定义题材说明与禁忌'), '仅用舞台排练推进');
+  change(genre, 'romance');
+  assert.equal(control('自定义题材说明与禁忌'), undefined);
+  assert.equal(type.children.length, 8);
+  assert.equal(type.children.find((e) => e.value === 'crisis').textContent, '💔 摩擦格');
+  assert.equal(editor.value, getDefaultTemplate('story', 'romance'));
+  change(editor, '恋爱升温词');
+  change(type, 'crisis');
+  change(editor, '恋爱摩擦词');
+  assert.deepEqual(settings.genreTemplates.romance, { story: '恋爱升温词', crisis: '恋爱摩擦词' });
+  byText('恢复此类型默认词').click();
+  assert.equal(editor.value, getDefaultTemplate('crisis', 'romance'));
+  assert.equal(settings.genreTemplates.romance.story, '恋爱升温词');
+  change(genre, 'adventure');
+  assert.equal(editor.value, '旧设置的危机词');
+  change(editor, '新冒险危机词');
+  byText('恢复此类型默认词').click();
+  assert.equal(editor.value, getDefaultTemplate('crisis', 'adventure'));
+  assert.equal(settings.templates.story, '旧设置的剧情词');
+  change(genre, 'romance');
+  byText('恢复此题材全部八种默认词').click();
+  change(type, 'story');
+  assert.equal(editor.value, getDefaultTemplate('story', 'romance'));
+  change(genre, 'adventure');
+  assert.equal(editor.value, '旧设置的剧情词');
+  change(genre, 'custom');
+  assert.equal(control('自定义题材说明与禁忌').value, '仅用舞台排练推进');
+});
+
+test('导演词删空或只留空白立即恢复所选题材默认词', (t) => {
+  const { map, control, settings } = setup(t);
+  settings.templates = { story: '旧冒险词' };
+  map.open('settings');
+  const genre = control('默认故事类型'), editor = control('类型导演提示词');
+  change(genre, 'romance');
+  change(editor, '  新词  ');
+  assert.equal(settings.genreTemplates.romance.story, '新词');
+  assert.equal(editor.value, '新词');
+  change(editor, '  \n  ');
+  assert.equal(Object.hasOwn(settings.genreTemplates.romance, 'story'), false);
+  assert.equal(editor.value, getDefaultTemplate('story', 'romance'));
+  assert.equal(settings.templates.story, '旧冒险词');
+  change(genre, 'adventure');
+  change(editor, '新冒险词');
+  change(editor, '');
+  assert.equal(Object.hasOwn(settings.genreTemplates.adventure, 'story'), false);
+  assert.equal(Object.hasOwn(settings.templates, 'story'), false);
+  assert.equal(editor.value, getDefaultTemplate('story', 'adventure'));
+});
+
+test('棋盘标出本章题材，自定义说明只展示在本章世界记录中', (t) => {
+  const { map, find, state, settings, byText } = setup(t);
+  settings.genre = 'romance';
+  state.board.genre = 'custom';
+  state.board.genreRule = '只描写园艺';
+  const label = () => find(e => e.className === 'sg-header').children[0].children[0].textContent;
+  map.open('map');
+  assert.equal(label(), '剧情棋盘 · ✍️ 自定义题材');
+  assert.equal(byText('自定义题材 · 只描写园艺').parentNode.tagName, 'DETAILS');
+  map.open('settings');
+  assert.equal(label(), '剧情棋盘');
+  delete state.board.genre;
+  map.open('map');
+  assert.equal(label(), '剧情棋盘 · 🗡️ 冒险奇幻');
+  assert.equal(byText('自定义题材 · 只描写园艺'), undefined);
+});
+
+test('新章节继承全局题材，临时题材、自定义规则和尺寸只提交到本次开局', async (t) => {
+  const started = [];
+  const { map, control, byText, settings } = setup(t, undefined, {
+    start: async (options) => started.push(options),
+  });
+  Object.assign(settings, { genre: 'daily', customGenreRule: '旧时的舞台剧', layers: 'short' });
+  map.start();
+  assert.equal(control('故事类型').value, 'daily');
+  assert.equal(control('自定义题材说明与禁忌'), undefined);
+  change(control('故事类型'), 'custom');
+  assert.equal(control('自定义题材说明与禁忌').value, '旧时的舞台剧');
+  change(control('自定义题材说明与禁忌'), '  排练侦探剧  ');
+  change(control('主题偏好（可留空）'), '演员休息室');
+  change(control('副本层数'), 17);
+  change(control('自动生成每层上限'), 6);
+  change(control('终点数量'), 3);
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(started[0], {
+    genre: 'custom', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '3',
+  });
+  map.start();
+  assert.equal(control('故事类型').value, 'daily');
+  assert.equal(control('副本层数').value, 'short');
+  change(control('故事类型'), 'custom');
+  assert.equal(control('自定义题材说明与禁忌').value, '旧时的舞台剧');
+  change(control('故事类型'), 'mystery');
+  assert.equal(control('自定义题材说明与禁忌'), undefined);
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.equal(started[1].genreRule, GENRES.mystery.rule);
+  assert.equal(started[1].layers, 'short');
+  assert.equal(started[1].maxPerLayer, 3);
+});
+
+test('切换聊天时按各自棋盘刷新大图、小图、药丸和行动栏，旧棋盘采用冒险题材', (t) => {
+  const { map, find, byText, state, body, settings } = setup(t);
+  const legacy = state.board;
+  delete legacy.genre;
+  const love = structuredClone(legacy);
+  love.genre = 'romance';
+  settings.genre = 'intrigue';
+  for (const board of [love, legacy, love]) {
+    state.board = board;
+    const [storyIcon] = getNodeMeta('story', board.genre);
+    const [icon, name, color] = getNodeMeta('crisis', board.genre);
+    map.render();
+    const compact = find((e) => e['aria-label'] === name + ' · 可前往');
+    assert.equal(compact.children[0].textContent, icon);
+    assert.equal(compact.style['--sg-type'], color);
+    assert.ok(find((e) => e.id === 'sg-floating-pill').textContent.endsWith(storyIcon + ' 雾港来信'));
+    map.open();
+    assert.equal(byText(icon + ' 钟楼守卫').parentNode.style['--sg-type'], color);
+    map.close();
+    renderChoices({ after: (bar) => body.append(bar) }, board, {
+      selection: board.edges[0], clearSelection() {}, refresh() {},
+    });
+    assert.ok(byText(icon + ' 叩响钟楼'));
+    assert.ok(byText('已锁定路线：' + icon + ' 叩响钟楼'));
+    assert.ok(byText(getFlavorMeta('aggressive', board.genre) + '路线'));
+    assert.equal(byText(board === love ? '强攻路线' : '直球路线'), undefined);
+  }
 });
 
 test('悬浮路线图同步棋盘、可在设置中关闭并可重新开启', (t) => {

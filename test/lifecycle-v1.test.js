@@ -7,7 +7,7 @@ import { createEngine } from '../src/interceptor.js';
 import { append, metadata, replay } from '../src/state.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS } from '../src/types.js';
-import { fixture, edge, detail, replan, wild, verdict, advance } from './fixture.js';
+import { fixture, node, edge, detail, replan, wild, verdict, advance } from './fixture.js';
 
 test('提取推理块后的对象、说明中的代码块，保留正文内括号、引号和标签', () => {
   const expected = { recap: '交出 "{信}" 和 <think>原文</think>。' };
@@ -65,18 +65,20 @@ test('导演允许新建边省略 choices 或只提供覆盖，普通路线仍�
   await assert.rejects(d.decide(board, '上楼', board.edges[0]), /路线行动/);
 });
 
-test('数字和字符串 0 允许 AI 自选，空字符串和缺省使用设置', async () => {
+function linearBoard(count) {
+  const b = { ...fixture(), nodes: {}, edges: [], currentNodeId: 'n0', endingNodeIds: ['n' + (count - 1)] };
+  for (let layer = 0; layer < count; layer++) {
+    const id = 'n' + layer;
+    b.nodes[id] = node(id, layer, layer === count - 1 ? 'ending' : 'story', '本层剧情');
+    if (layer) b.edges.push(edge('n' + (layer - 1), id));
+  }
+  return b;
+}
+test('数字和字符串 0 采用中篇范围，空字符串和缺省使用设置', async () => {
   const d = createDirector(
     () => ({ chat: [] }),
     () => ({ ...DEFAULTS, layers: 7, endings: 3 }),
-    async () => {
-      const board = fixture();
-      board.nodes.port = { ...board.nodes.dock, id: 'port' };
-      for (const n of Object.values(board.nodes)) if (n.id !== 'port') n.layer++;
-      board.currentNodeId = 'port';
-      board.edges.push(edge('port', 'dock'));
-      return board;
-    },
+    async () => linearBoard(8),
   );
   for (const value of [0, '0'])
     assert.equal((await d.start({ layers: value, endings: value })).id, 'harbor');
@@ -84,26 +86,22 @@ test('数字和字符串 0 允许 AI 自选，空字符串和缺省使用设置'
     await assert.rejects(d.start({ layers: value, endings: value }), /层数/);
 });
 
-test('自动层数接受 5 至 8 层，手动仍可选 4 或 8 层', async () => {
+test('短中长篇校验实际层数上下限，手动 4–20 层按选定层数生成', async () => {
   let count, prompt;
   const director = createDirector(() => ({ chat: [] }), () => DEFAULTS, async (_ctx, _prefs, text) => {
     prompt = text;
-    const b = fixture();
-    b.nodes = {};
-    b.edges = [];
-    for (let layer = 0; layer < count; layer++) {
-      const id = 'n' + layer;
-      b.nodes[id] = { ...fixture().nodes.dock, id, layer, type: layer === count - 1 ? 'ending' : 'story' };
-      if (layer) b.edges.push(edge('n' + (layer - 1), id));
-    }
-    return { ...b, currentNodeId: 'n0', endingNodeIds: ['n' + (count - 1)] };
+    return linearBoard(count);
   });
-  for (count of [5, 8]) {
-    await director.start();
-    assert.match(prompt, /5–8/);
+  for (const [layers, min, max] of [[undefined, 7, 10], [0, 7, 10], ['0', 7, 10], ['short', 4, 7], ['medium', 7, 10], ['long', 10, 20]]) {
+    for (count of [min, max]) {
+      await director.start({ layers });
+      assert.ok(prompt.includes(min + '–' + max));
+    }
+    for (count of [min - 1, max + 1]) await assert.rejects(director.start({ layers }), /层数/);
   }
-  for (count of [4, 9]) await assert.rejects(director.start(), /层数/);
-  for (count of [4, 8]) await director.start({ layers: count });
+  for (count of [4, 8, 13, 20]) await director.start({ layers: String(count) });
+  count = 19;
+  await assert.rejects(director.start({ layers: 20 }), /层数/);
 });
 
 function runGame({ postTurn = true } = {}) {

@@ -20,6 +20,13 @@ test('入口清单、版本、零依赖与移动端断点', async () => {
   assert.match(css, /prefers-reduced-motion/);
   assert.match(css, /\.sg-float-map :focus-visible,[^{}]*\{[^}]*outline:/);
 });
+test('窄屏表单按字段宽度换行，草稿按钮与标题留有间距', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sg-form-row\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.match(css, /\.sg-form-row\s+\.sg-field\s*\{[^}]*flex:\s*1 1 130px;/);
+  const mobile = css.match(/@media\s*\(max-width:\s*600px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(mobile, /\.sg-route-go strong\s*\{[^}]*padding-right:\s*84px;/);
+});
 test('魔棒菜单按钮重置原生背景和边框，并提供悬停反馈', async () => {
   const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
   const entry = css.match(/\.sg-wand-entry\s*\{([^}]+)\}/)?.[1] ?? '';

@@ -1,4 +1,4 @@
-import { DEFAULTS, check } from './src/types.js';
+import { DEFAULTS, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
 import { createEngine } from './src/interceptor.js';
 import { append, operationId, replay } from './src/state.js';
@@ -16,6 +16,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     ...structuredClone(DEFAULTS),
     ...hostSettings.storyGrid,
     templates: { ...hostSettings.storyGrid?.templates },
+    genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },
+    layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };
   const settings = () => hostSettings.storyGrid;
   const state = () => replay(context().chat);

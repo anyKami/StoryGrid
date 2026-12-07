@@ -1,7 +1,7 @@
-import { TYPES, LAYER_OPTIONS } from './types.js';
+import { getGenre, getNodeMeta, normalizeLayers } from './types.js';
 import { outgoing, routes, visibleEnding } from './board.js';
 import { el, button, notice } from './dom.js';
-import { field } from './ui-settings.js';
+import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
 const states = {
   fog: '迷雾',
@@ -18,15 +18,18 @@ export function presentation(b, n) {
   const unknown = n.type === 'mystery' && !n.revealed;
   const hidden = n.hiddenEnding && !visibleEnding(b, n);
   const clear = !unknown && !hidden && (n.hydrated || ['completed', 'current'].includes(n.status));
+  const [icon, name, color] = getNodeMeta(n.type, b.genre);
   return {
-    icon: hidden ? '◇' : TYPES[n.type][0],
+    icon: hidden ? '◇' : icon,
+    typeName: hidden ? '隐藏格' : name,
+    color,
     title: hidden
       ? '未揭晓的终局'
       : unknown
         ? '???'
         : clear || n.type === 'ending'
           ? n.title
-          : '迷雾中的' + TYPES[n.type][1],
+          : '迷雾中的' + name,
     clear,
     text: clear
       ? n.situation
@@ -167,14 +170,11 @@ export function createMap({ state, actions, settings, settingsView }) {
       theme = field('主题偏好（可留空）', 'textarea', '', {
         placeholder: '例如：围城前夜，寻找最后一条出港航线',
       });
-    const layers = field('副本层数', 'select', s.layers, {
-      items: LAYER_OPTIONS,
-    });
-    const ends = field('终点数量', 'select', s.endings, {
-      items: { 0: 'AI 决定', 1: '1 个', 2: '2 个', 3: '3 个' },
-    });
+    const { wrap: genreWrap, genre, rule } = genreFields('故事类型', s);
+    const layers = field('副本层数', 'select', normalizeLayers(s.layers), { items: layerItems });
+    const { width, ends } = sizeFields(s);
     const row = el('div', 'form-row');
-    row.append(layers.wrap, ends.wrap);
+    row.append(layers.wrap, width.wrap, ends.wrap);
     const submit = button(
       '生成棋盘',
       async () => {
@@ -183,7 +183,10 @@ export function createMap({ state, actions, settings, settingsView }) {
         try {
           await actions.start({
             theme: theme.control.value,
-            layers: layers.control.value,
+            genre: genre.value,
+            genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
+            layers: normalizeLayers(layers.control.value),
+            maxPerLayer: Number(width.control.value),
             endings: ends.control.value,
           });
           if (modal.open && body.parentNode === content) {
@@ -202,7 +205,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     const controls = el('div', 'form-row');
     controls.append(submit);
     if (state().board) controls.append(button('取消并返回路线图', () => open('map')));
-    body.append(theme.wrap, row, controls);
+    body.append(genreWrap, theme.wrap, row, controls);
   }
   function chart(body, b, overview = false) {
     const scroller = el('div', 'map-scroll'),
@@ -259,7 +262,7 @@ export function createMap({ state, actions, settings, settingsView }) {
         card.dataset.status = n.status;
         card.dataset.selected = String(!overview && selected === n.id);
         card.dataset.compact = String(!full);
-        card.style.setProperty('--sg-type', TYPES[n.type][2]);
+        card.style.setProperty('--sg-type', p.color);
         Object.assign(card.style, {
           left: (x / viewWidth) * 100 + '%',
           top: y - height / 2 + 'px',
@@ -274,8 +277,7 @@ export function createMap({ state, actions, settings, settingsView }) {
             el('span', 'node-sub', p.clear && cost ? '⚠ ' + cost : p.text),
           );
         } else {
-          const type = p.icon === '◇' ? '隐藏格' : TYPES[n.type][1];
-          card.setAttribute('aria-label', type + ' · ' + status);
+          card.setAttribute('aria-label', p.typeName + ' · ' + status);
           card.append(el('span', 'node-icon', p.icon));
         }
         plane.append(card);
@@ -344,6 +346,8 @@ export function createMap({ state, actions, settings, settingsView }) {
     const log = el('details', 'log'),
       sum = el('summary', null, '世界标记 ' + b.flags.length + ' · 世界锚点 ' + b.anchors.length);
     log.append(sum);
+    if (b.genre === 'custom' && b.genreRule)
+      log.append(el('p', null, '自定义题材 · ' + b.genreRule));
     for (const f of b.flags)
       log.append(
         el(
@@ -395,7 +399,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
       : n
-        ? '🗺️ ' + progress + ' · ' + TYPES[n.type][0] + ' ' + n.title
+        ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
         : '🗺️ 剧情棋盘';
     floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
     overviewBody.replaceChildren();
@@ -421,7 +425,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     const header = el('header', 'header'),
       heading = el('div');
     heading.append(
-      el('small', 'section-label', '剧情棋盘'),
+      el('small', 'section-label', tab === 'map' && b ? '剧情棋盘 · ' + getGenre(b.genre).name : '剧情棋盘'),
       el('h2', null, tab === 'settings' ? '扩展设置' : b?.title || '剧情棋盘'),
     );
     header.append(heading, button('关闭', close, 'close'));
@@ -455,7 +459,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     if (b.status === 'completed') {
       const summary = el('section', 'settled');
       summary.append(
-        el('strong', null, '👑 本章结局结算 · ' + n.title),
+        el('strong', null, getNodeMeta('ending', b.genre)[0] + ' 本章结局结算 · ' + n.title),
         el('p', null, n.goal),
         button('开启下一章新副本', start),
       );
@@ -472,7 +476,8 @@ export function createMap({ state, actions, settings, settingsView }) {
     signal(route) {
       if (route === 'wildcard')
         notice(
-          '⚡ 你的行动开辟了新路径：' + state().board.nodes[state().board.currentNodeId].title,
+          getNodeMeta('wildcard', state().board.genre)[0] +
+            ' 你的行动开辟了新路径：' + state().board.nodes[state().board.currentNodeId].title,
         );
       if (route === 'replan') notice('🔥 局势剧变，前方路线已重新推演');
     },

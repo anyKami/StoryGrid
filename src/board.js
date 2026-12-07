@@ -1,6 +1,8 @@
 import {
   TYPES,
   FLAVORS,
+  MAX_NODES_PER_LAYER,
+  getGenre,
   check,
   id,
   object,
@@ -89,6 +91,15 @@ export function reachable(b, start, availableOnly = false) {
         found.add(e.to);
   return found;
 }
+export function checkLayerWidth(nodes, limit, label) {
+  const counts = new Map();
+  for (const { layer } of nodes) {
+    const count = (counts.get(layer) ?? 0) + 1;
+    check(count <= limit, '第 ' + (layer + 1) + ' 层超过' + label + ' ' + limit);
+    counts.set(layer, count);
+  }
+}
+
 function structure(b) {
   check(object(b.nodes) && Array.isArray(b.edges), '缺少格子或路线');
   const ns = Object.values(b.nodes);
@@ -97,6 +108,10 @@ function structure(b) {
     nodeSchema(n);
     check(k === n.id, '格子编号不一致');
   }
+  if (b.maxPerLayer !== undefined) {
+    check(Number.isInteger(b.maxPerLayer) && b.maxPerLayer >= 1 && b.maxPerLayer <= 6, '每层格子上限应为 1–6');
+  }
+  checkLayerWidth(ns, MAX_NODES_PER_LAYER, '单层上限');
   check(new Set(b.edges.map((e) => e.id)).size === b.edges.length, '路线编号重复');
   const starts = ns.filter((n) => n.layer === 0);
   const ends = ns.filter((n) => n.type === 'ending');
@@ -253,14 +268,19 @@ export function prepareBoard(input, { legacy = false } = {}) {
       'currentNodeId',
       'endingNodeIds',
     ],
-    ['status', 'replanCount'],
+    ['status', 'replanCount', 'genre', 'genreRule', 'maxPerLayer'],
   );
+  raw.genre = getGenre(raw.genre).id;
+  if (raw.genre !== 'custom') delete raw.genreRule;
+  else if ('genreRule' in raw) check(typeof raw.genreRule === 'string', '自定义题材规则应为文本');
   check(id(raw.id) && string(raw.title) && string(raw.premise), '副本缺少基本信息');
   if ('status' in raw) check(raw.status === 'active', '新副本状态应为 active');
   if ('replanCount' in raw) check(raw.replanCount === 0, '新副本重绘次数应为零');
   anchors(raw.anchors);
   flags(raw.flags);
   const b = repairGraph(raw, { legacy });
+  if (raw.maxPerLayer !== undefined)
+    checkLayerWidth(Object.values(raw.nodes), raw.maxPerLayer, '自动生成每层上限');
   check(b.nodes[b.currentNodeId]?.layer === 0, '开局必须在起点');
   const near = new Set(outgoing(b).map((e) => e.to));
   for (const n of Object.values(b.nodes)) {

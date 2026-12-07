@@ -1,5 +1,16 @@
-import { TYPES, LENGTHS, LAYER_OPTIONS } from './types.js';
+import {
+  TYPES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
+} from './types.js';
 import { el, button, notice } from './dom.js';
+
+function setOptions(select, entries) {
+  const options = entries.map(([value, name]) => {
+    const option = el('option', null, name);
+    option.value = String(value);
+    return option;
+  });
+  select.replaceChildren(...options);
+}
 
 export function field(label, kind, value, options = {}) {
   const wrap = el('label', 'field'),
@@ -7,11 +18,7 @@ export function field(label, kind, value, options = {}) {
   const control = el(kind === 'select' ? 'select' : kind === 'textarea' ? 'textarea' : 'input');
   if (control.tagName === 'INPUT') control.type = kind;
   if (kind === 'select')
-    for (const [key, name] of Object.entries(options.items)) {
-      const option = el('option', null, name);
-      option.value = key;
-      control.append(option);
-    }
+    setOptions(control, Array.isArray(options.items) ? options.items : Object.entries(options.items));
   if (kind === 'checkbox') {
     control.checked = !!value;
     wrap.classList.add('sg-check');
@@ -20,6 +27,49 @@ export function field(label, kind, value, options = {}) {
     if (key in options) control[key] = options[key];
   wrap.append(title, control);
   return { wrap, control };
+}
+
+// JavaScript enumerates numeric object keys first. Keep the three named ranges above exact counts.
+export const layerItems = [
+  ...['short', 'medium', 'long'].map((key) => [key, LAYER_OPTIONS[key]]),
+  ...Object.entries(LAYER_OPTIONS).filter(([key]) => /^\d+$/.test(key)),
+];
+const widthItems = Object.fromEntries(
+  [1, 2, 3, 4, 5, 6].map((width) => [width, width + ' 格']),
+);
+
+export function sizeFields(s, defaults = false) {
+  const width = field(defaults ? '默认自动生成每层上限' : '自动生成每层上限', 'select', s.maxPerLayer ?? 3, {
+    items: widthItems,
+  });
+  const ends = field(defaults ? '默认终点数' : '终点数量', 'select', '', { items: {} });
+  function updateEnds(value) {
+    const max = Math.min(3, Number(width.control.value));
+    const automatic = max === 1 ? 'AI 决定（1 个）' : 'AI 决定（1–' + max + '）';
+    setOptions(ends.control, Array.from({ length: max + 1 }, (_, i) => [i, i ? i + ' 个' : automatic]));
+    ends.control.value = String(value > 0 && value <= max ? value : 0);
+  }
+  updateEnds(s.endings);
+  width.control.addEventListener('change', () => updateEnds(ends.control.value));
+  return { width, ends };
+}
+
+export function genreFields(label, s) {
+  const genre = field(label, 'select', getGenre(s.genre).id, {
+    items: Object.fromEntries(Object.values(GENRES).map((preset) => [preset.id, preset.name])),
+  });
+  const rule = field('自定义题材说明与禁忌', 'textarea', s.customGenreRule ?? '', {
+    placeholder: '描述本题材的世界规则、常见冲突和叙事风格',
+  });
+  const wrap = el('div');
+  wrap.append(genre.wrap);
+  function showRule() {
+    if (genre.control.value === 'custom') wrap.append(rule.wrap);
+    else rule.wrap.remove();
+  }
+  genre.control.addEventListener('change', showRule);
+  showRule();
+  return { wrap, genre: genre.control, rule: rule.control };
 }
 export function renderSettings(container, s, { save, profiles, test, loadModels }) {
   container.replaceChildren();
@@ -31,7 +81,8 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
     return g;
   }
   function add(g, key, label, kind, options = {}) {
-    const { wrap, control } = field(label, kind, s[key], options);
+    const value = key === 'layers' ? normalizeLayers(s.layers) : s[key];
+    const { wrap, control } = field(label, kind, value, options);
     g.append(wrap);
     control.addEventListener('change', () => {
       if (key === 'url' || key === 'key') control.value = control.value.trim();
@@ -45,12 +96,10 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
         if (belowMinimum) control.setCustomValidity('');
         return;
       }
-      s[key] =
-        kind === 'checkbox'
-          ? control.checked
-          : kind === 'number'
-            ? Number(control.value)
-            : control.value;
+      if (kind === 'checkbox') s[key] = control.checked;
+      else if (kind === 'number') s[key] = Number(control.value);
+      else if (key === 'layers') s[key] = normalizeLayers(control.value);
+      else s[key] = control.value;
       if (key === 'mode') request?.abort();
       save();
       if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels });
@@ -160,32 +209,64 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
   });
   link.append(probe);
   const writing = group('单元剧篇幅与导演规则');
+  const { wrap: genreWrap, genre, rule } = genreFields('默认故事类型', s);
+  writing.append(genreWrap);
+  rule.addEventListener('change', () => {
+    s.customGenreRule = rule.value;
+    save();
+  });
   add(writing, 'length', '目标字数', 'select', { items: LENGTHS });
   add(writing, 'notes', '结构与风格补充', 'textarea', {
     placeholder: '例如：使用有限第三人称，保留对话留白。',
   });
-  const picker = field('格子类型', 'select', 'story', {
-    items: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, t[0] + ' ' + t[1]])),
-  });
+  const picker = field('格子类型', 'select', 'story', { items: {} });
   const editor = field('类型导演提示词', 'textarea', '');
   const populate = () =>
-    (editor.control.value = s.templates[picker.control.value] || TYPES[picker.control.value][3]);
-  populate();
+    (editor.control.value = resolveTemplate(s, picker.control.value, genre.value));
+  function updateTypes() {
+    const selected = picker.control.value || 'story';
+    const items = Object.keys(TYPES).map((type) => {
+      const [icon, name] = getNodeMeta(type, genre.value);
+      return [type, icon + ' ' + name];
+    });
+    setOptions(picker.control, items);
+    picker.control.value = selected;
+    populate();
+  }
+  updateTypes();
+  genre.addEventListener('change', () => {
+    s.genre = genre.value;
+    updateTypes();
+    save();
+  });
   picker.control.addEventListener('change', populate);
+  function clearTemplate() {
+    delete s.genreTemplates?.[genre.value]?.[picker.control.value];
+    if (genre.value === 'adventure') delete s.templates?.[picker.control.value];
+  }
   editor.control.addEventListener('change', () => {
-    s.templates = { ...s.templates, [picker.control.value]: editor.control.value };
+    const text = editor.control.value.trim();
+    if (text) {
+      s.genreTemplates ??= {};
+      s.genreTemplates[genre.value] ??= {};
+      s.genreTemplates[genre.value][picker.control.value] = text;
+    } else {
+      clearTemplate();
+    }
+    populate();
     save();
   });
   writing.append(
     picker.wrap,
     editor.wrap,
     button('恢复此类型默认词', () => {
-      delete s.templates[picker.control.value];
+      clearTemplate();
       populate();
       save();
     }),
-    button('恢复全部八种默认词', () => {
-      s.templates = {};
+    button('恢复此题材全部八种默认词', () => {
+      delete s.genreTemplates?.[genre.value];
+      if (genre.value === 'adventure') s.templates = {};
       populate();
       save();
     }),
@@ -196,11 +277,17 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
     items: { send: '直接发送', draft: '填入输入框，手动发送' },
   });
   add(chapter, 'layers', '默认总层数（含起点）', 'select', {
-    items: LAYER_OPTIONS,
+    items: layerItems,
   });
-  add(chapter, 'endings', '默认终点数', 'select', {
-    items: { 0: 'AI 决定（1–3）', 1: '1 个', 2: '2 个', 3: '3 个' },
-  });
+  const { width, ends } = sizeFields(s, true);
+  chapter.append(width.wrap, ends.wrap);
+  for (const control of [width.control, ends.control]) {
+    control.addEventListener('change', () => {
+      s.maxPerLayer = Number(width.control.value);
+      s.endings = Number(ends.control.value);
+      save();
+    });
+  }
   add(chapter, 'character', '读取角色卡', 'checkbox');
   add(chapter, 'lore', '读取激活的世界书', 'checkbox');
   add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });

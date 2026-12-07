@@ -10,6 +10,7 @@ import {
   string,
 } from './types.js';
 import {
+  checkLayerWidth,
   cleanEdge,
   cleanNode,
   edgeSchema,
@@ -168,6 +169,8 @@ function replaceFuture(b, r) {
       delete skeleton[k];
     b.nodes[n.id] = skeleton;
   }
+  if (b.maxPerLayer !== undefined)
+    checkLayerWidth(part.nodes, b.maxPerLayer, '自动生成每层上限');
   check(
     b.nodes[part.entry]?.layer === current.layer + 1 &&
       Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 2,
@@ -224,7 +227,7 @@ export function cleanSettlement(result) {
   dropBlank(r, ['choices', 'details']);
   fields(r, ['flags', 'recap'], ['details', 'choices']);
   flags(r.flags);
-  check(string(r.recap), '缺少本格战报');
+  check(string(r.recap), '缺少本格小结');
   r.details ??= [];
   r.choices ??= [];
   cleanUpdates(r);
@@ -287,7 +290,7 @@ export function transition(before, decision, { legacy = false } = {}) {
   let key = old.id,
     selected;
   if (r.route !== 'refresh') {
-    check(string(r.recap), '缺少本格战报');
+    check(string(r.recap), '缺少本格小结');
     if (r.route === 'align') {
       selected = options.find((e) => e.to === r.target && (!r.edgeId || e.id === r.edgeId));
       check(selected, '所选路线不可用');
