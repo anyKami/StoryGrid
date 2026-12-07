@@ -1,0 +1,204 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { DEFAULTS } from '../src/types.js';
+import { prepareBoard, routes } from '../src/board.js';
+import { transition } from '../src/transitions.js';
+import {
+  append,
+  foldBoardState,
+  metadata,
+  operationId,
+  replay,
+  writeMetadata,
+} from '../src/state.js';
+import { requestJSON, testConnection } from '../src/llm.js';
+import { createDirector } from '../src/director.js';
+import { createEngine } from '../src/interceptor.js';
+import { fixture, detail, advance, wild, verdict, replan, node, edge } from './fixture.js';
+
+test('HTTP 局域网浏览器缺少 randomUUID 时仍能创建操作编号', () => {
+  const random = { getRandomValues: (buffer) => buffer.fill(171) };
+  assert.equal(operationId(random), 'ab'.repeat(16));
+});
+test('锚点判定随重绘和撤销一同回滚', () => {
+  const msg = {};
+  append(msg, { id: 'start', kind: 'start', board: fixture() });
+  append(msg, { id: 'change', base: 'start', kind: 'turn', decision: replan() });
+  assert.equal(replay([msg]).lastReview.audit.stage, false);
+  assert.deepEqual(replay([msg]).lastReview.anchors, fixture().anchors);
+  append(msg, { id: 'undo', base: 'change', kind: 'undo' });
+  assert.equal(replay([msg]).lastReview, null);
+});
+test('填活奇招和重绘出边均不会改写传入 op 或 board', () => {
+  for (const d of [wild(), replan()]) {
+    const b = prepareBoard(fixture());
+    const e = d.links?.[0] ?? d.replacement.edges[0];
+    d.choices = [{ id: e.id, actionTitle: '新路线', actionPrompt: '我重新寻找线索。' }];
+    const originals = structuredClone([b, d]);
+    const first = transition(b, d);
+    first.edges.at(-1).actionTitle = '测试读取结果的隔离';
+    assert.deepEqual([b, d], originals);
+    assert.deepEqual(transition(b, d), transition(...originals));
+  }
+});
+test('重绘在第二层发生时保留此前战报与行动路径，封存旧下游', () => {
+  const first = transition(prepareBoard(fixture()), advance()),
+    r = replan();
+  r.replacement.nodes.forEach((n) => n.layer++);
+  const next = transition(first, r);
+  assert.deepEqual(next.nodes.dock, first.nodes.dock);
+  assert.equal(next.nodes.watch.status, 'completed');
+  assert.equal(next.currentNodeId, 'sea');
+  assert.deepEqual(next.endingNodeIds, ['isle']);
+  assert.ok(next.archive[0].nodes.some((n) => n.id === 'beacon'));
+  assert.equal(next.nodes.beacon, undefined);
+});
+test('同一 AI 楼两个 swipe 可以有不同的撤销历史，切换后续旧增量不会串支', () => {
+  const chat = [{}, { swipe_id: 0, swipe_info: [{}, {}] }, {}],
+    reply = chat[1];
+  append(chat[0], { id: 'a', kind: 'start', board: fixture() });
+  append(reply, { id: 'b', kind: 'turn', base: 'a', decision: advance() });
+  append(chat[2], { id: 'c', kind: 'start', base: 'b', board: fixture() });
+  reply.swipe_id = 1;
+  append(reply, { id: 'w', kind: 'turn', base: 'a', decision: wild() });
+  assert.equal(foldBoardState(chat).currentNodeId, 'cart');
+  append(reply, { id: 'u', kind: 'undo', base: 'w' });
+  assert.equal(foldBoardState(chat).currentNodeId, 'dock');
+  reply.swipe_id = 0;
+  assert.equal(foldBoardState(chat, 1).currentNodeId, 'watch');
+  assert.equal(foldBoardState(chat).currentNodeId, 'dock');
+});
+test('旧 message.extra、缺失 swipe_info、选择未写过的 swipe', () => {
+  const m = { swipe_id: 3, extra: { storyGrid: { legacy: 1 }, other: 1 } };
+  assert.equal(metadata(m).legacy, 1);
+  writeMetadata(m, { test: true });
+  assert.equal(m.extra.other, 1);
+  assert.equal(m.swipe_info[3].extra.storyGrid.test, true);
+  m.swipe_id = 2;
+  assert.deepEqual(metadata(m), {});
+  delete m.swipe_info;
+  assert.deepEqual(metadata(m), {});
+});
+test('未知格在入场时翻牌，条件标记点亮隐藏终点，结算后可撤销', () => {
+  let b = prepareBoard(fixture());
+  const action = verdict('align', {
+    target: 'ferry',
+    recap: '登舟',
+    details: ['gate', 'inn'].map(detail),
+  });
+  assert.throws(() => transition(b, action), /翻牌/);
+  action.details.push({ ...detail('ferry'), title: '渡船上的旧友' });
+  b = transition(b, action);
+  assert.equal(b.nodes.ferry.revealed, true);
+  b = transition(
+    b,
+    verdict('align', { target: 'inn', recap: '抵达驿站', details: ['beacon', 'cove'].map(detail) }),
+  );
+  assert.deepEqual(
+    routes(b).map((e) => e.to),
+    ['beacon'],
+  );
+  b = transition(
+    b,
+    verdict('stay', { flags: [{ id: 'key', kind: 'hidden_key', text: '旧船长的信物' }] }),
+  );
+  assert.deepEqual(
+    routes(b).map((e) => e.to),
+    ['beacon', 'cove'],
+  );
+  assert.equal(
+    transition(b, verdict('align', { target: 'cove', recap: '重订密约' })).status,
+    'completed',
+  );
+});
+test('Schema 拒绝跨视野填活、错误 stay 字段、主键碰撞和无出口重绘', () => {
+  const b = prepareBoard(fixture()),
+    far = advance();
+  far.details.push(detail('cove'));
+  assert.throws(() => transition(b, far), /视野/);
+  assert.throws(() => transition(b, verdict('stay', { target: 'watch' })));
+  const w = wild();
+  w.links[0].id = 'dock_watch';
+  assert.throws(() => transition(b, w), /重复/);
+  const r = replan();
+  r.replacement.nodes.push(node('lost', 2, 'rest', '断线'));
+  assert.throws(() => transition(b, r));
+});
+test('真实本机 HTTP 兼容接口的 Content-Type、地址、模型、JSON 校验与连接测试', async () => {
+  let requests = 0;
+  const api = createServer(async (req, res) => {
+    requests++;
+    let text = '';
+    for await (const c of req) text += c;
+    const body = JSON.parse(text);
+    assert.equal(req.headers['content-type'], 'application/json');
+    assert.equal(req.url, '/v1/chat/completions');
+    assert.equal(body.model, 'fixture');
+    assert.equal(body.stream, false);
+    res
+      .writeHead(200, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }));
+  });
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  try {
+    await testConnection(
+      {},
+      {
+        ...DEFAULTS,
+        mode: 'custom',
+        model: 'fixture',
+        url: 'http://127.0.0.1:' + api.address().port + '/v1',
+      },
+    );
+    assert.equal(requests, 1);
+  } finally {
+    api.close();
+    await once(api, 'close');
+  }
+});
+test('主连接超时放行，世界书读取超时不会发起迟到的裁判请求', async () => {
+  const forever = new Promise(() => {}),
+    s = { ...DEFAULTS, timeout: 1 };
+  let calls = 0;
+  const director = createDirector(
+    () => ({ chat: [], getWorldInfoPrompt: () => forever }),
+    () => s,
+    () => {
+      calls++;
+      return {};
+    },
+  );
+  await Promise.all([
+    assert.rejects(requestJSON({ generateRaw: () => forever }, s, 'test'), /超时/),
+    assert.rejects(director.start(), /上下文超时/),
+  ]);
+  assert.equal(calls, 0);
+});
+test('裁判快照临时保存失败时正文仍取得同一个剧本，回复收到后补写', async () => {
+  const ctx = { chat: [{}, { is_user: true, mes: '向守卫问路' }], chatId: 'a' };
+  append(ctx.chat[0], { kind: 'start', id: 'a', board: fixture() });
+  let tries = 0,
+    error,
+    prompt;
+  const e = createEngine({
+    context: () => ctx,
+    settings: () => DEFAULTS,
+    director: { decide: async () => advance() },
+    inject: (p) => (prompt = p),
+    save: async () => {
+      if (!tries++) throw Error('暂时离线');
+    },
+    onPersistenceError: (e) => (error = e.message),
+    uid: () => 'b',
+    changed() {},
+  });
+  await e.intercept();
+  assert.equal(error, '暂时离线');
+  assert.match(prompt, /钟楼守卫/);
+  ctx.chat.push({});
+  await e.received(2);
+  assert.equal(foldBoardState(ctx.chat).currentNodeId, 'watch');
+});

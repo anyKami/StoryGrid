@@ -1,0 +1,11 @@
+{
+  "display_name": "剧情棋盘",
+  "loading_order": 55,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "StoryGrid",
+  "version": "1.0.0",
+  "generate_interceptor": "storyGridInterceptor"
+}

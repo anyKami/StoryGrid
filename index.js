@@ -1,0 +1,243 @@
+import { DEFAULTS, check } from './src/types.js';
+import { createDirector } from './src/director.js';
+import { createEngine } from './src/interceptor.js';
+import { append, operationId, replay } from './src/state.js';
+import { routes } from './src/board.js';
+import { createMap } from './src/ui-map.js';
+import { renderChoices, fillRoute } from './src/ui-choices.js';
+import { renderSettings } from './src/ui-settings.js';
+import { testConnection } from './src/llm.js';
+import { button, notice, judgeError } from './src/dom.js';
+
+export function mount({ context, director: substitute, connectionTest }) {
+  const ctx = context();
+  const hostSettings = ctx.extensionSettings;
+  hostSettings.storyGrid = {
+    ...structuredClone(DEFAULTS),
+    ...hostSettings.storyGrid,
+    templates: { ...hostSettings.storyGrid?.templates },
+  };
+  const settings = () => hostSettings.storyGrid;
+  const state = () => replay(context().chat);
+  const save = () => context().saveChat();
+  const inject = (text) =>
+    context().setExtensionPrompt('story_grid_director', text, 1, 0, false, 0);
+  const director = substitute ?? createDirector(context, settings);
+  let map,
+    manualRequest = null,
+    probe = null,
+    generating = false,
+    frame = 0;
+  const engine = createEngine({
+    context,
+    settings,
+    director,
+    inject,
+    save,
+    onError: judgeError,
+    onPersistenceError: report,
+    onSettlementError: (error) => notice('本楼结算未写入：' + error.message),
+    changed(route) {
+      render();
+      map.signal(route);
+    },
+  });
+  function report(error) {
+    notice(error?.message || String(error));
+  }
+  function render() {
+    map.render();
+    scheduleChoices();
+  }
+  function schedule() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      try {
+        render();
+      } catch (e) {
+        report(e);
+      }
+    });
+  }
+  function choose(edge, edit) {
+    try {
+      check(!manualRequest && !generating && settings().enabled, '请等待当前操作完成');
+      check(
+        routes(state().board).some((e) => e.id === edge.id),
+        '这条路线已变化，请重新选择',
+      );
+      fillRoute(edge, edit, {
+        textarea: document.querySelector('#send_textarea'),
+        send: document.querySelector('#send_but'),
+        select: (route, editing) => {
+          engine.select(route, editing);
+          scheduleChoices();
+        },
+        close: map.close,
+      });
+    } catch (e) {
+      report(e);
+    }
+  }
+  async function manual(kind, options) {
+    check(!manualRequest && !generating, '请等待本轮操作结束');
+    check(settings().enabled, '请先在设置中启用剧情棋盘');
+    const initial = context(),
+      chatId = initial.chatId,
+      anchor = initial.chat.at(-1),
+      { board, revision, canUndo } = state();
+    check(anchor && chatId, '请先打开含有消息的角色聊天');
+    if (kind === 'undo') check(canUndo, '没有可撤销的位移');
+    if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
+    engine.cancelSettlement();
+    const controller = new AbortController();
+    manualRequest = controller;
+    try {
+      const op = { id: operationId(), base: revision, kind };
+      if (kind === 'start') op.board = await director.start(options, controller.signal);
+      if (kind === 'refresh') {
+        op.kind = 'turn';
+        op.decision = await director.decide(
+          board,
+          '重推现有下格路线',
+          null,
+          true,
+          controller.signal,
+        );
+      }
+      controller.signal.throwIfAborted();
+      const now = context();
+      check(
+        !generating &&
+          now.chatId === chatId &&
+          now.chat.at(-1) === anchor &&
+          state().revision === revision,
+        '聊天或棋盘已改变，本次结果已放弃',
+      );
+      append(anchor, op);
+      engine.reset();
+      await save();
+      render();
+    } finally {
+      if (manualRequest === controller) manualRequest = null;
+    }
+  }
+  map = createMap({
+    state,
+    settings,
+    actions: { choose, start: (o) => manual('start', o), undo: () => manual('undo').catch(report) },
+    settingsView: (container) =>
+      renderSettings(container, settings(), {
+        save: () => {
+          context().saveSettingsDebounced();
+          if (!settings().enabled) resetHost();
+          if (!settings().postTurn) engine.cancelSettlement();
+          render();
+        },
+        profiles: () => hostSettings.connectionManager?.profiles ?? [],
+        test: async () => {
+          probe?.abort();
+          const controller = new AbortController();
+          probe = controller;
+          try {
+            return await (connectionTest?.() ??
+              testConnection(context(), settings(), controller.signal));
+          } finally {
+            if (probe === controller) probe = null;
+          }
+        },
+      }),
+  });
+  function scheduleChoices() {
+    // Preserve focus and uncommitted edits in the settings tab.
+    const { chat } = context(),
+      idx = chat.findLastIndex((m) => !m.is_user && !m.is_system);
+    const { board, revision } = state();
+    renderChoices(
+      document.querySelector('#chat .mes[mesid="' + idx + '"] .mes_text'),
+      settings().enabled ? board : null,
+      {
+        choose,
+        refresh: () => manual('refresh').catch(report),
+        start: map.start,
+        selection: engine.selectedEdge(board, revision),
+        settling: engine.settling,
+        clearSelection: () => {
+          engine.clearSelection();
+          scheduleChoices();
+        },
+      },
+    );
+  }
+  function entry() {
+    const panel = document.querySelector('#extensions_settings2, #extensions_settings');
+    if (panel && !document.querySelector('#sg-settings-entry')) {
+      const shortcut = button('🗺️ 剧情棋盘设置', () => map.open('settings'));
+      shortcut.id = 'sg-settings-entry';
+      panel.append(shortcut);
+    }
+  }
+  globalThis.storyGridInterceptor = async (_chat, _size, _abort, type, dryRun = false) => {
+    try {
+      if (!dryRun && type !== 'quiet' && type !== 'dryRun') generating = true;
+      await engine.intercept(type, dryRun);
+    } catch (e) {
+      generating = false;
+      engine.reset();
+      report(e);
+    }
+  };
+  const events = ctx.eventTypes,
+    source = ctx.eventSource;
+  const listen = (name, fn) => {
+    if (events?.[name]) source.on(events[name], fn);
+  };
+  listen('MESSAGE_RECEIVED', async (i, type) => {
+    if (type !== 'quiet' && type !== 'dryRun') generating = false;
+    try {
+      await engine.received(Number(i), type);
+    } catch (e) {
+      report(e);
+    }
+    schedule();
+  });
+  function resetHost() {
+    manualRequest?.abort();
+    manualRequest = null;
+    probe?.abort();
+    probe = null;
+    engine.reset();
+    generating = false;
+  }
+  for (const name of ['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED'])
+    listen(name, () => {
+      resetHost();
+      schedule();
+    });
+  document.addEventListener('input', (event) => {
+    // ST clears its textarea programmatically as it sends. Only a player's edit releases the lock.
+    if (
+      event.isTrusted &&
+      event.target.id === 'send_textarea' &&
+      engine.updateDraft(event.target.value)
+    )
+      scheduleChoices();
+  });
+  for (const name of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED'])
+    listen(name, schedule);
+  listen('GENERATION_STOPPED', resetHost);
+  for (const name of ['GENERATION_ENDED', 'GENERATION_STOPPED'])
+    listen(name, () => {
+      generating = false;
+      schedule();
+    });
+  listen('APP_READY', () => {
+    entry();
+    schedule();
+  });
+  entry();
+  schedule();
+  return { map, engine, render, manual, choose };
+}
+if (globalThis.SillyTavern?.getContext)
+  mount({ context: () => globalThis.SillyTavern.getContext() });

@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { prepareBoard, repairGraph, validateBoardGraph, routes } from '../src/board.js';
+import { foldBoardState, append, metadata } from '../src/state.js';
+import { transition } from '../src/transitions.js';
+import { buildPrompt } from '../src/prompt.js';
+import { fixture, advance, verdict, detail, wild, replan, edge } from './fixture.js';
+
+const start = { id: 'one', kind: 'start', board: fixture() };
+function board() {
+  return prepareBoard(fixture());
+}
+test('多终点、隐藏线、两段迷雾与确定性补边', () => {
+  const b = fixture();
+  b.edges = b.edges.filter((e) => e.from !== 'inn' && e.to !== 'gate');
+  assert.throws(() => validateBoardGraph(b));
+  assert.deepEqual(repairGraph(b), repairGraph(b));
+  assert.ok(validateBoardGraph(repairGraph(b)));
+  const s = board();
+  assert.equal(s.nodes.gate.hydrated, false);
+  assert.equal(s.nodes.watch.hydrated, true);
+});
+test('拒绝同层环、倒向边及无终点', () => {
+  const b = fixture();
+  b.edges.push(edge('watch', 'ferry'), edge('ferry', 'watch'));
+  assert.throws(() => repairGraph(b), /环/);
+  b.edges = [edge('watch', 'dock')];
+  assert.throws(() => repairGraph(b));
+  b.endingNodeIds = [];
+  assert.throws(() => validateBoardGraph(b));
+});
+for (const [name, decision, to] of [
+  [
+    'stay',
+    verdict('stay', { flags: [{ id: 'key', text: '潮汐钥匙', kind: 'hidden_key' }] }),
+    'dock',
+  ],
+  ['align', advance(), 'watch'],
+  ['wildcard', wild(), 'cart'],
+  [
+    'skip',
+    verdict('skip', {
+      target: 'gate',
+      details: ['gate', 'beacon'].map(detail),
+      recap: '绕开警戒线。',
+    }),
+    'gate',
+  ],
+  ['replan', replan(), 'sea'],
+]) {
+  test(name + ' 的确定性重放、撤销、删楼与分支', () => {
+    const first = {},
+      reply = { swipe_id: 0, swipe_info: [{}, {}] },
+      chat = [first, reply];
+    append(first, start);
+    append(reply, { id: 'two', base: 'one', kind: 'turn', decision });
+    const s = foldBoardState(chat);
+    assert.equal(s.currentNodeId, to);
+    if (name === 'wildcard') {
+      assert.equal(s.nodes.watch.status, 'missed');
+      assert.ok(s.edges.some((e) => e.from === 'cart' && e.to === 'gate'));
+    }
+    if (name === 'replan') {
+      assert.ok(s.archive[0].nodes.some((n) => n.id === 'watch'));
+      assert.equal(s.nodes.dock.recap, decision.recap);
+      assert.equal(s.replanCount, 1);
+    }
+    if (name === 'align') {
+      assert.equal(s.nodes.ferry.status, 'missed');
+      assert.ok(s.flags.some((f) => f.text.includes('离岸')));
+    }
+    assert.deepEqual(foldBoardState(structuredClone(chat)), s);
+    reply.swipe_id = 1;
+    assert.deepEqual(foldBoardState(chat), board());
+    reply.swipe_id = 0;
+    assert.deepEqual(foldBoardState(chat, 0), board());
+    assert.deepEqual(foldBoardState(chat.slice(0, -1)), board());
+    if (name !== 'stay') {
+      append(reply, { id: 'three', kind: 'undo', base: 'two' });
+      assert.deepEqual(foldBoardState(chat), board());
+    }
+  });
+}
+test('解锁前拒绝跳入隐藏终点，无法伪造锚点断裂或挪用下游节点', () => {
+  assert.throws(
+    () => transition(board(), verdict('skip', { target: 'cove', recap: '跳跃' })),
+    /不可达/,
+  );
+  const w = wild();
+  w.audit.stage = false;
+  assert.throws(() => transition(board(), w));
+  const r = replan();
+  r.replacement.nodes[0].id = 'watch';
+  assert.throws(() => transition(board(), r));
+});
+test('迷雾、未知格、隐藏结局与远方剧本不会进入正文提示', () => {
+  const b = board(),
+    p = buildPrompt(b, { templates: { story: '自订导演' }, length: 'epic', notes: '使用第一人称' });
+  for (const v of ['自订导演', '2500+', '第一人称', '声响watch', '点亮海灯', '严禁替主角决定'])
+    assert.ok(p.includes(v));
+  for (const v of ['蒙面渡客', '声响ferry', '旧闸门', '沉船密约', '声响gate'])
+    assert.ok(!p.includes(v));
+});
+test('走到终点后结算、锁定完成态', () => {
+  const b = transition(board(), advance()),
+    mid = transition(
+      b,
+      verdict('align', { target: 'gate', recap: '通过守卫', details: [detail('beacon')] }),
+    );
+  const end = transition(mid, verdict('align', { target: 'beacon', recap: '灯塔在即' }));
+  assert.equal(end.status, 'completed');
+  assert.deepEqual(routes(end), []);
+  assert.throws(() => transition(end, advance()));
+  assert.equal(metadata({ extra: { storyGrid: { a: 1 } } }).a, 1);
+});

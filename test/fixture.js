@@ -1,0 +1,101 @@
+export const detail = (id) => ({
+  id,
+  script: '剧本：' + id,
+  goal: '局势落定',
+  foreshadowHook: '声响' + id,
+});
+export const node = (id, layer, type, title) => ({
+  ...detail(id),
+  id,
+  layer,
+  type,
+  title,
+  situation: '港口雾气渐浓。',
+});
+export const edge = (from, to, flavor = 'story') => ({
+  id: from + '_' + to,
+  from,
+  to,
+  flavor,
+  actionTitle: '前往' + to,
+  actionPrompt: '我朝' + to + '的方向前进。',
+});
+export const audit = { stage: true, goal: true, bottleneck: true };
+export const verdict = (route, more = {}) => ({
+  route,
+  audit: { ...audit },
+  flags: [],
+  details: [],
+  choices: [],
+  ...more,
+});
+export function fixture() {
+  const ns = [
+    node('dock', 0, 'story', '雾港来信'),
+    node('watch', 1, 'crisis', '钟楼守卫'),
+    node('ferry', 1, 'mystery', '蒙面渡客'),
+    node('gate', 2, 'explore', '旧闸门'),
+    node('inn', 2, 'rest', '潮汐驿站'),
+    node('beacon', 3, 'ending', '点亮海灯'),
+    node('cove', 3, 'ending', '沉船密约'),
+  ];
+  ns.at(-1).hiddenEnding = true;
+  const es = [
+    edge('dock', 'watch', 'aggressive'),
+    edge('dock', 'ferry', 'stealth'),
+    edge('watch', 'gate', 'safe'),
+    edge('ferry', 'gate'),
+    edge('ferry', 'inn', 'safe'),
+    edge('gate', 'beacon'),
+    edge('inn', 'beacon'),
+    { ...edge('inn', 'cove', 'hidden'), conditionFlag: 'key' },
+  ];
+  Object.assign(es[0], {
+    actionTitle: '叩响钟楼',
+    actionPrompt: '我走上石阶，向守卫出示封着火漆的信。',
+    opportunityCost: '渡船会在交涉时离岸。',
+  });
+  Object.assign(es[1], {
+    actionTitle: '随雾登舟',
+    actionPrompt: '我收好信件，踏上隐入雾中的小舟。',
+  });
+  return {
+    id: 'harbor',
+    title: '雾港来信',
+    premise: '最后一班渡船即将离岸。一封无名来信指向熄灭多年的海灯。',
+    anchors: ['stage', 'goal', 'bottleneck'].map((id, i) => ({
+      id,
+      label: ['舞台', '目标', '必经局面'][i],
+      description: ['潮雾封港', '查明海灯熄灭之谜', '穿过港区封锁'][i],
+    })),
+    flags: [],
+    nodes: Object.fromEntries(ns.map((n) => [n.id, n])),
+    edges: es,
+    currentNodeId: 'dock',
+    endingNodeIds: ['beacon', 'cove'],
+  };
+}
+export const advance = () =>
+  verdict('align', { target: 'watch', recap: '在雾港收到密信。', details: [detail('gate')] });
+export function wild() {
+  return verdict('wildcard', {
+    node: node('cart', 1, 'wildcard', '酒车混城'),
+    links: [edge('cart', 'gate')],
+    recap: '借酒车通过封锁。',
+    details: ['cart', 'gate'].map(detail),
+  });
+}
+export function replan() {
+  return verdict('replan', {
+    audit: { ...audit, stage: false },
+    recap: '旧港沉没，众人撤离。',
+    replacement: {
+      nodes: [node('sea', 1, 'crisis', '弃港出海'), node('isle', 2, 'ending', '岛上新居')],
+      edges: [edge('sea', 'isle')],
+      anchors: fixture().anchors.map((a) => ({ ...a, description: '海上局面' + a.label })),
+      endingNodeIds: ['isle'],
+      entry: 'sea',
+    },
+    details: ['sea', 'isle'].map(detail),
+  });
+}

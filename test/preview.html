@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>剧情棋盘 · 隔离预览</title>
+    <link rel="stylesheet" href="../style.css" />
+    <style>
+      body {
+        margin: 0;
+        background: #f3f0e7;
+        color: #283d35;
+        --SmartThemeBodyColor: #283d35;
+        --SmartThemeBlurTintColor: #faf8ef;
+        font:
+          15px/1.7 'DM Sans',
+          'Microsoft YaHei',
+          sans-serif;
+      }
+      main {
+        max-width: 760px;
+        margin: 32px auto;
+        padding: 0 16px 110px;
+      }
+      h1 {
+        margin: 0;
+        font:
+          600 32px/1.5 'Spectral',
+          serif;
+      }
+      header {
+        border-bottom: 1px solid #a9b8a9;
+        padding-bottom: 12px;
+      }
+      header p {
+        margin: 4px 0;
+      }
+      .mes {
+        border: 1px solid #ccd2c3;
+        background: #faf8ef;
+        padding: 16px 20px;
+        border-radius: 10px;
+        margin: 16px 0;
+      }
+      .mes_text {
+        white-space: pre-line;
+      }
+      button,
+      select,
+      textarea {
+        font: inherit;
+      }
+      main > section,
+      form {
+        margin: 12px 0;
+      }
+      form {
+        display: flex;
+        align-items: stretch;
+        gap: 8px;
+      }
+      form textarea {
+        flex: 1;
+        min-width: 0;
+      }
+      main button,
+      select,
+      textarea {
+        border: 1px solid #aeb8a9;
+        background: #fffdf6;
+        color: inherit;
+        border-radius: 5px;
+        padding: 5px 8px;
+      }
+      .sg-preview-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      #sg-action-status {
+        min-height: 1.5em;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>雾港来信</h1>
+        <p>剧情棋盘 · 离线裁判演练</p>
+        <p>依次点「随雾登舟」「投宿驿站」。正文拿到铜钥匙后，「开启暗舱」会出现在本楼下方。</p>
+      </header>
+      <section class="sg-preview-controls" aria-label="预览控制">
+        <label
+          >自由行动模拟
+          <select id="sg-preview-route">
+            <option value="stay">格内继续</option>
+            <option value="align">语义对齐</option>
+            <option value="wildcard">同级奇招</option>
+            <option value="skip">跳格直达</option>
+            <option value="replan">重绘下游</option>
+            <option value="error">模拟裁判失败</option>
+          </select></label
+        ><button id="sg-reset">重置演练</button><button id="sg-swipe">生成新 Swipe</button
+        ><button id="sg-delete">删除末楼</button><button id="sg-regen">重生成末楼</button
+        ><button id="sg-theme">切换深浅色</button>
+      </section>
+      <div id="sg-action-status" role="status"></div>
+      <div id="chat"></div>
+      <form>
+        <textarea id="send_textarea" aria-label="玩家行动" placeholder="写下你的行动"></textarea
+        ><button id="send_but">发送</button>
+      </form>
+      <div id="extensions_settings"></div>
+      <p id="sg-loading">
+        请通过本机静态服务打开预览。在扩展目录运行 npm run preview，再打开终端显示的网址。
+      </p>
+    </main>
+    <script type="module" src="./preview.js"></script>
+  </body>
+</html>
