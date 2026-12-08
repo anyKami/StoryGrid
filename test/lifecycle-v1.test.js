@@ -350,3 +350,18 @@ test('重置终止发前在途 fetch，跳过恢复窗，不写 receipt', async 
   assert.equal(alerts, 0);
   assert.equal(metadata(ctx.chat[1]).receipt, undefined);
 });
+
+
+test('记忆包装和引用内的本轮指令不参与路线裁决，角色正文仍可用于补判', async () => {
+  const action = '让她进来，给菲碧微弱引导。\n第二天再去。';
+  const input = '以下是用户的本轮输入：\n<本轮用户输入>\n' + action +
+    '\n\n> **本轮指令**\n> 角色说话遵循标签规则\n</本轮用户输入>\n历史记忆索引';
+  const ctx = { chat: [{ is_user: true, mes: input }] };
+  const director = createDirector(() => ctx, () => DEFAULTS, async (_ctx, _s, prompt) => {
+    assert.ok(prompt.includes('玩家输入：' + action));
+    assert.ok(prompt.includes('正文：她进屋之后，你们约好天亮出发。'));
+    assert.doesNotMatch(prompt, /历史记忆索引|标签规则/);
+    return verdict('stay');
+  });
+  await director.decide(prepareBoard(fixture()), input, null, false, undefined, '她进屋之后，你们约好天亮出发。');
+});

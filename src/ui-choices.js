@@ -28,6 +28,13 @@ export function renderChoices(anchor, b, actions) {
     pending.setAttribute('role', 'status');
     bar.append(pending);
   }
+  if (actions.retryTurn) {
+    const status = el('div', 'route-status', '本楼跳过了棋盘裁判，补判后可查看当前路线。');
+    status.setAttribute('role', 'status');
+    bar.append(status, button('补判本楼路线', actions.retryTurn));
+    anchor.after(bar);
+    return;
+  }
   if (b.status === 'completed') {
     bar.append(
       el('strong', 'route-heading', getNodeMeta('ending', b.genre)[0] + ' 本章结局结算'),

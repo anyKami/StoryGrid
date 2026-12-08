@@ -163,11 +163,18 @@ function replanCandidate(board) {
   };
 }
 
+export function playerAction(input) {
+  const wrapped = /^\s*(?:以下是用户的本轮输入[：:]\s*)?<本轮用户输入>([\s\S]*?)<\/本轮用户输入>/.exec(input);
+  if (!wrapped) return input;
+  const action = wrapped[1].split(/^>\s*\*\*本轮指令\*\*\s*$/m, 1)[0].trim();
+  return action || wrapped[1].trim() || input;
+}
+
 export async function storyContext(ctx, s) {
   const lines = ctx.chat
     .filter((m) => !m.is_system && typeof m.mes === 'string')
     .slice(-Math.max(1, s.recent))
-    .map((m) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + m.mes);
+    .map((m) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + (m.is_user ? playerAction(m.mes) : m.mes));
   const recent = s.recent ? lines.join('\n').slice(-s.chars) : '';
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
@@ -318,7 +325,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       ].join('\n');
       return cleanSettlement(await request(getContext(), settings(), prompt, undefined, signal));
     },
-    async decide(b, input, edge, refresh = false, signal) {
+    async decide(b, input, edge, refresh = false, signal, reviewReply) {
+      input = playerAction(input);
       const audit = { stage: true, goal: true, bottleneck: true };
       if (isFastRoute(b, edge)) {
         const lastReply = getContext().chat.findLast((m) => !m.is_user && !m.is_system);
@@ -363,8 +371,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
                 ? '玩家已锁定路线，强制 route=align、target=' +
                   edge.to +
                   '，保留补充台词和特殊行动。'
-                : '根据玩家实际输入给出五选一裁决。',
+                : '根据玩家实际行动给出五选一裁决。stay 仅用于仍在当前局势内的小动作；若玩家已经转场或进入新的剧情阶段，按实际行动选择 align、wildcard、skip 或 replan。',
             '棋盘：' + JSON.stringify(decisionContext(b)),
+            reviewReply && ('这楼正文已经生成。以实际发生的事件补判棋盘路线，不把未发生的计划算成事实。正文：' +
+              reviewReply.slice(-(settings().chars || DEFAULTS.chars))),
             '玩家输入：' + input,
           ].filter(Boolean).join('\n'),
           signal,

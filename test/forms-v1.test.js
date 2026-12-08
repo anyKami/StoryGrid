@@ -5,10 +5,10 @@ import { renderSettings } from '../src/ui-settings.js';
 import { fillRoute, renderChoices } from '../src/ui-choices.js';
 import { judgeError, notice } from '../src/dom.js';
 import { mount } from '../index.js';
-import { append, replay } from '../src/state.js';
+import { append, metadata, replay, writeMetadata } from '../src/state.js';
 import { prepareBoard } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
-import { fixture } from './fixture.js';
+import { advance, fixture } from './fixture.js';
 
 // A small DOM double for event handlers, node identity and attachment checks.
 class Element extends EventTarget {
@@ -212,7 +212,7 @@ test('自定义 API 可读取模型、下拉保存，修改地址会清除旧列
   assert.equal(settings.model, 'model-b');
 });
 
-test('行动默认直接发送，手动模式改选只保留最后一条草稿与路线', (t) => {
+test('行动默认手动发送，改选只保留最后一条草稿与路线', (t) => {
   const { body, byText } = setup(t);
   document.addEventListener = () => {};
   globalThis.requestAnimationFrame = () => 1;
@@ -237,13 +237,9 @@ test('行动默认直接发送，手动模式改选只保留最后一条草稿�
   const app = mount({ context: () => ctx });
   const { board, revision } = replay(ctx.chat);
   const [first, second] = board.edges;
-  app.choose(first);
-  assert.deepEqual(sent, [first.actionPrompt]);
   app.map.open('settings');
   const mode = byText('点击行动选项后').parentNode.children[1];
-  assert.equal(mode.value, 'send');
-  mode.value = 'draft';
-  mode.dispatchEvent(new Event('change'));
+  assert.equal(mode.value, 'draft');
   app.map.close();
   app.choose(first);
   input.value += ' 我补充一句。';
@@ -251,23 +247,23 @@ test('行动默认直接发送，手动模式改选只保留最后一条草稿�
   assert.equal(input.value, second.actionPrompt);
   assert.equal(document.activeElement, input);
   assert.equal(app.engine.selectedEdge(board, revision).id, second.id);
-  assert.deepEqual(sent, [first.actionPrompt]);
+  assert.deepEqual(sent, []);
   send.click();
-  assert.deepEqual(sent, [first.actionPrompt, second.actionPrompt]);
+  assert.deepEqual(sent, [second.actionPrompt]);
   const card = (edge) => byText('❓ ' + edge.actionTitle).parentNode;
   card(second).click();
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
   byText('↗ 直接发送').click();
-  assert.deepEqual(sent, [first.actionPrompt, second.actionPrompt, first.actionPrompt]);
+  assert.deepEqual(sent, [second.actionPrompt, first.actionPrompt]);
 
   ctx.extensionSettings.storyGrid.actionMode = 'send';
   app.render();
   byText('✏ 编辑').click();
   assert.equal(input.value, first.actionPrompt);
-  assert.equal(sent.length, 3);
+  assert.equal(sent.length, 2);
   card(second).click();
   assert.equal(sent.at(-1), second.actionPrompt);
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 3);
 });
 
 test('必填数字清空时回滚，最大输出可留空以使用默认上限', (t) => {
@@ -631,10 +627,10 @@ test('地图详情的行动按钮按当前发送方式显示文案', (t) => {
   const { map, byText, settings } = setup(t);
   map.open();
   byText('钟楼守卫').parentNode.click();
-  assert.ok(byText('从此路线出发'));
-  settings.actionMode = 'draft';
-  map.render();
   assert.ok(byText('填入此路线草稿'));
+  settings.actionMode = 'send';
+  map.render();
+  assert.ok(byText('从此路线出发'));
 });
 
 test('点击未填活的远景地标显示编剧标题，局势仍在迷雾中', (t) => {
@@ -891,4 +887,42 @@ test('隔离演练的七列开局、奇招、重绘与 Swipe 走实际事件入�
   await $('sg-reset').onclick();
   assert.equal($('sg-float-map').style['--sg-cols'], 5);
   assert.equal(nodes().filter(e => e.dataset.role === 'ending').length, 2);
+});
+
+
+test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一次', async (t) => {
+  const { body, find } = installDOM(t);
+  const text = new Element('div');
+  text.after = bar => body.append(bar);
+  const query = document.querySelector;
+  document.querySelector = selector => selector.endsWith(' .mes_text') ? text : query(selector);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+  });
+  const user = { is_user: true, mes: '去钟楼。' };
+  const reply = { mes: '你已经进了钟楼。', swipe_id: 0 };
+  const ctx = { chatId: 'port', chat: [{}, user, reply], extensionSettings: {}, saveChat: async () => {}, setExtensionPrompt() {} };
+  append(ctx.chat[0], { kind: 'start', id: 'start', board: fixture() });
+  writeMetadata(reply, { turn: { base: 'start', input: user.mes, op: null, prompt: '' } });
+  const director = { async decide(_board, input, edge, refresh, _signal, replyText) {
+    assert.equal(input, user.mes);
+    assert.equal(edge, null);
+    assert.equal(refresh, false);
+    assert.equal(replyText, reply.mes);
+    return advance();
+  } };
+  const app = mount({ context: () => ctx, director });
+  assert.ok(find(e => e.textContent === '补判本楼路线'));
+  assert.equal(find(e => e.className === 'sg-route-card'), undefined);
+  await app.manual('retryTurn');
+  assert.equal(reply.mes, '你已经进了钟楼。');
+  assert.equal(replay(ctx.chat).board.currentNodeId, 'watch');
+  assert.equal(metadata(reply).ops.length, 1);
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  await assert.rejects(app.manual('retryTurn'), /没有可补判/);
 });

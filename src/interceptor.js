@@ -1,4 +1,5 @@
 import { append, metadata, operationId, replay, writeMetadata } from './state.js';
+import { playerAction } from './director.js';
 import { buildPrompt } from './prompt.js';
 import { routes } from './board.js';
 import { settleBoard, transition } from './transitions.js';
@@ -139,7 +140,7 @@ export function createEngine({
       context().chat.at(-1) === user &&
       user.mes === input &&
       replay(context().chat).revision === revision;
-    updateDraft(input);
+    updateDraft(playerAction(input));
     const edge = selectedEdge(board, revision);
     selection = null;
     pending = null;

@@ -1,7 +1,9 @@
 import { DEFAULTS, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
 import { createEngine } from './src/interceptor.js';
-import { append, operationId, replay } from './src/state.js';
+import { append, metadata, operationId, replay, writeMetadata } from './src/state.js';
+import { buildPrompt } from './src/prompt.js';
+import { transition } from './src/transitions.js';
 import { routes } from './src/board.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
@@ -93,6 +95,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     check(anchor && chatId, '请先打开含有消息的角色聊天');
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
     if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
+    const retry = kind === 'retryTurn';
+    const skipped = retry && metadata(anchor).turn;
+    if (retry) check(!anchor.is_user && board?.status === 'active' && skipped?.op === null && skipped.base === revision,
+      '当前正文没有可补判的棋盘回合');
+    const swipe = anchor.swipe_id, replyText = anchor.mes;
     engine.cancelSettlement();
     const controller = new AbortController();
     manualRequest = controller;
@@ -109,16 +116,24 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           controller.signal,
         );
       }
+      let prompt;
+      if (retry) {
+        op.kind = 'turn';
+        op.decision = await director.decide(board, skipped.input, null, false, controller.signal, replyText);
+        prompt = buildPrompt(transition(board, op.decision), settings());
+      }
       controller.signal.throwIfAborted();
       const now = context();
       check(
         !generating &&
           now.chatId === chatId &&
           now.chat.at(-1) === anchor &&
-          state().revision === revision,
+          state().revision === revision &&
+          (!retry || (anchor.swipe_id === swipe && anchor.mes === replyText)),
         '聊天或棋盘已改变，本次结果已放弃',
       );
       append(anchor, op);
+      if (retry) writeMetadata(anchor, { turn: { ...skipped, op, prompt } });
       engine.reset();
       await save();
       render();
@@ -158,6 +173,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const { chat } = context(),
       idx = chat.findLastIndex((m) => !m.is_user && !m.is_system);
     const { board, revision } = state();
+    const turn = metadata(chat[idx]).turn;
     renderChoices(
       document.querySelector('#chat .mes[mesid="' + idx + '"] .mes_text'),
       settings().enabled ? board : null,
@@ -165,6 +181,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         choose,
         actionMode: settings().actionMode,
         refresh: () => manual('refresh').catch(report),
+        retryTurn: turn?.op === null && turn.base === revision && idx === chat.length - 1 &&
+          (() => manual('retryTurn').catch(report)),
         start: map.start,
         selection: engine.selectedEdge(board, revision),
         settling: engine.settling,

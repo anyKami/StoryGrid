@@ -143,7 +143,7 @@ export const DEFAULTS = {
   enabled: true,
   floatingMap: true,
   hideFloatingPill: false,
-  actionMode: 'send',
+  actionMode: 'draft',
   postTurn: true,
   mode: 'main',
   profile: '',
