@@ -578,7 +578,7 @@ test('跨章遗留按结构传入开局裁判，取消继承时无额外上下�
   assert.doesNotMatch(model.prompts.at(-1), /【上一章结局与跨章遗留】/);
 });
 
-test('开局推荐严格延续左卡流派，中右两卡服从世界观并防剧透', async () => {
+test('开局推荐区分左卡正统延续与中右换轨，延续世界观并防剧透', async () => {
   const { director, model } = directorMock({ genre: 'growth' });
   const carryOver = { endingTitle: '北岸靠泊', aftermath: '旧船依然漏水。', unresolvedCosts: ['欠下修船费。'] };
   for (const baseGenre of ['growth', 'custom']) {
@@ -599,7 +599,16 @@ test('开局推荐严格延续左卡流派，中右两卡服从世界观并防�
     ]);
     assert.equal(response.recommendations[0].title, base.title);
     const prompt = model.prompts.at(-1);
+    assert.match(prompt, /3 套整章副本主线企划.*数幕至十余幕.*严禁.*单回合即时反应/);
+    assert.match(prompt, /第 1 项.*genre.*基准流派 id.*紧扣正在发生的事件、眼前矛盾、关键物件与人物处境.*顺势推进整章/);
+    assert.match(prompt, /第 2、3 项.*候选流派.*互不相同.*严禁与第 1 项同题换皮/);
+    assert.match(prompt, /贴合当前世界观与人物处境的自然逻辑契机.*主舞台、核心矛盾或目标/);
+    assert.match(prompt, /拉开流派气质、节奏与体验维度.*核心事件与主舞台.*明显区隔/);
+    assert.match(prompt, /summary.*1–2 句.*35–80 字.*整章.*看点与氛围.*第 2、3 项.*转折契机.*即时动作/);
     assert.match(prompt, /世界观、时代背景、力量体系与整体基调/);
+    assert.match(prompt, /现实日常不能凭空加入魔法.*中世纪西幻不得强塞现代科技.*轻松治愈.*不强塞极端血腥死斗/);
+    assert.match(prompt, /自然承接上一章的结局、余波与未解代价，避免重演已结束的情节/);
+    assert.match(prompt, /避开这些已经推荐过的方向，构思新的切入点/);
     assert.match(prompt, /genre.*英文 id.*禁止填写中文流派名或图标/);
     assert.doesNotMatch(prompt, /actionPrompt|世界锚点数组|标记数组/);
     assert.match(prompt, /防剧透.*隐藏终点条件和最终成败/);

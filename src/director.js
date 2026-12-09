@@ -260,9 +260,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ? options.avoidTitles.filter(string).map(title => title.trim()) : [];
       const raw = copyModelObject(await ask([
         '【开局剧情方向推荐】',
-        '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准，从当前人物处境提出 3 种不同的开篇切入点。',
+        '构思 3 套整章副本主线企划，每套覆盖数幕至十余幕的章节主旋律，严禁写成针对聊天末句的单回合即时反应。',
+        '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准。',
         '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
-        '第 1 项的 genre 原样采用基准流派，延续其基调。第 2、3 项各选一种自然贴合故事的候选流派，两个 genre 必须不同。',
+        '第 1 项的 genre 必须原样等于基准流派 id（baseGenre）。紧扣正在发生的事件、眼前矛盾、关键物件与人物处境，顺势推进整章主线。',
+        '第 2、3 项从候选流派选两个互不相同的 genre，严禁与第 1 项同题换皮。各用一个贴合当前世界观与人物处境的自然逻辑契机，将整章的主舞台、核心矛盾或目标切向新方向，例如顺线索转景、来客打破僵局，或人物关系的旧伏笔浮现。不得凭空引入无铺垫的超现实设定。',
+        '第 2、3 项之间也要拉开流派气质、节奏与体验维度，核心事件与主舞台都要明显区隔。例如一条侧重外部局势，另一条侧重人物关系、未知探索或成长试炼。',
         '基准流派 id：' + baseGenre + '；基调：' + (baseGenreRule || GENRES[baseGenre].rule),
         '候选流派：' + JSON.stringify(candidates),
         ...(options.carryOver ? [
@@ -274,7 +277,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ] : []),
         '输出结构为 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}，严格 3 项。',
         '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
-        'title 约 4–14 字。summary 用 1–2 句、约 35–80 字，只写开篇可感知的局势、诱因与氛围。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
+        'title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
       ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
       fields(raw, ['recommendations']);
       check(Array.isArray(raw.recommendations) && raw.recommendations.length === 3, '应返回恰好 3 条剧情方向');
