@@ -46,7 +46,7 @@ for (const mode of ['直发', '编辑', '自由输入'])
     assert.equal(!!calls[0].edge, mode !== '自由输入');
     const original = prompts.at(-1);
     assert.equal(foldBoardState(ctx.chat).currentNodeId, 'dock');
-    ctx.chat.push({ swipe_id: 0, swipe_info: [{}] });
+    ctx.chat.push({ mes: '我来到钟楼，向守卫递出信件。', swipe_id: 0, swipe_info: [{}] });
     await engine.received(2);
     assert.equal(foldBoardState(ctx.chat).currentNodeId, 'watch');
     ctx.chat[2].swipe_id = 1;

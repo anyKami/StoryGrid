@@ -286,7 +286,7 @@ test('裁判快照临时保存失败时正文仍取得同一个剧本，回复�
   await e.intercept();
   assert.equal(error, '暂时离线');
   assert.match(prompt, /钟楼守卫/);
-  ctx.chat.push({});
+  ctx.chat.push({ mes: '守卫接过信件，指向钟楼内的台阶。' });
   await e.received(2);
   assert.equal(foldBoardState(ctx.chat).currentNodeId, 'watch');
 });

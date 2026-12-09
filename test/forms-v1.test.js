@@ -798,6 +798,213 @@ test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许�
   assert.ok(byText('手动开启新副本'));
 });
 
+test('开局推演取消后不提交迟到结果，离开表单和后续请求互不串扰', async (t) => {
+  function pendingChapter(t) {
+    const { find } = installDOM(t);
+    const byText = text => find(e => e.textContent === text);
+    document.addEventListener = () => {};
+    globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+    globalThis.cancelAnimationFrame = () => {};
+    t.after(() => {
+      delete globalThis.requestAnimationFrame;
+      delete globalThis.cancelAnimationFrame;
+      delete globalThis.storyGridInterceptor;
+      clearTimeout(notice.timer);
+    });
+    const anchor = { mes: '港口的第一楼。' };
+    append(anchor, { id: 'first', kind: 'start', board: fixture() });
+    let saves = 0;
+    const events = {};
+    const ctx = {
+      chatId: 'port', chat: [anchor], extensionSettings: { storyGrid: { recommendChapters: false } },
+      eventTypes: { CHAT_CHANGED: 'switch' },
+      eventSource: { on: (name, callback) => { events[name] = callback; } },
+      saveChat: async () => { saves++; }, setExtensionPrompt() {},
+    };
+    const pending = [];
+    const app = mount({ context: () => ctx, director: {
+      start: (_options, signal) => new Promise(resolve => pending.push({ signal, resolve })),
+    } });
+    const begin = () => { app.map.start(); byText('生成棋盘').click(); };
+    const complete = (index, id) => pending[index].resolve({ ...fixture(), id });
+    return { app, ctx, anchor, pending, events, byText, find, begin, complete, saves: () => saves };
+  }
+
+  await t.test('取消并返回保留原棋盘和操作记录', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.byText('取消并返回路线图').click();
+    assert.ok(h.find(e => e.className === 'sg-map-scroll'));
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'harbor');
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    assert.equal(h.saves(), 0);
+    assert.equal(h.pending[0].signal.aborted, true);
+    assert.equal(h.find(e => e.id === 'sg-notice'), undefined);
+  });
+
+  await t.test('关闭、Escape 和返回路线图均取消当前开局', async t => {
+    for (const leave of ['close', 'escape', 'map']) {
+      await t.test(leave, async t => {
+        const h = pendingChapter(t);
+        h.begin();
+        if (leave === 'close') h.app.map.close();
+        if (leave === 'escape') {
+          const modal = h.find(e => e.id === 'sg-board-modal');
+          modal.dispatchEvent(new Event('cancel'));
+          modal.close();
+        }
+        if (leave === 'map') h.byText('路线图').click();
+        h.complete(0, 'cancelled');
+        await nextTick();
+        assert.equal(replay(h.ctx.chat).board.id, 'harbor');
+        assert.equal(h.saves(), 0);
+        assert.equal(h.pending[0].signal.aborted, true);
+      });
+    }
+  });
+
+  await t.test('取消后可立即再开局，旧结果不能提交或释放新请求的锁', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.byText('取消并返回路线图').click();
+    h.begin();
+    assert.equal(h.pending.length, 2);
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'harbor');
+    assert.equal(h.pending[1].signal.aborted, false);
+    await assert.rejects(h.app.manual('start', {}), /等待/);
+    h.complete(1, 'accepted');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(metadata(h.anchor).ops.length, 2);
+    assert.equal(h.saves(), 1);
+    assert.ok(h.byText('手动开启新副本'));
+  });
+
+  await t.test('切聊天取消旧请求，旧表单离开不会中止后来独立发起的开局', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.ctx.chatId = 'next-chat';
+    h.ctx.chat = [{ mes: '下一段聊天。' }];
+    h.events.switch();
+    const next = h.app.manual('start', {});
+    assert.equal(h.pending.length, 2);
+    h.app.map.close();
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    h.complete(1, 'accepted');
+    await next;
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(h.saves(), 1);
+  });
+});
+
+test('结算等待更新时地图明确标出消息位置，保留表单并隐藏过期行动', (t) => {
+  const { map, state, find, byText, control } = setup(t);
+  state.canUndo = true;
+  state.staleSettlement = { index: 2, base: 'old-turn' };
+  map.open();
+  const warning = () => find(e => e.id === 'sg-settlement-warning');
+  assert.match(warning()?.textContent ?? '', /第 3 条消息.*结算等待更新/);
+  assert.match(warning().textContent, /原记录仍保留.*恢复原文.*手动开启新副本/);
+  assert.equal(warning().role, 'status');
+  assert.equal(byText('撤销本次位移').disabled, true);
+  find(e => e.className === 'sg-node' && e.dataset.nodeId === 'watch').click();
+  assert.equal(byText('填入此路线草稿'), undefined);
+  byText('手动开启新副本').click();
+  const theme = control('主题偏好（可留空）');
+  theme.value = '保留的新章主题';
+  state.staleSettlement = null;
+  map.render();
+  assert.equal(warning(), undefined);
+  assert.equal(byText('撤销本次位移').disabled, false);
+  assert.equal(control('主题偏好（可留空）'), theme);
+  assert.equal(theme.value, '保留的新章主题');
+  state.staleSettlement = { index: 4, base: 'another-turn' };
+  map.render();
+  assert.match(warning()?.textContent ?? '', /第 5 条消息.*结算等待更新/);
+  assert.equal(byText('撤销本次位移').disabled, true);
+  assert.equal(control('主题偏好（可留空）'), theme);
+});
+
+test('改写已结算正文时宿主禁用旧路线操作，恢复原文或新开章可继续', async (t) => {
+  const { body, find } = installDOM(t);
+  const byText = text => find(e => e.textContent === text);
+  const text = new Element('div');
+  text.after = bar => body.append(bar);
+  const textarea = new Element('textarea');
+  textarea.id = 'send_textarea';
+  textarea.value = '玩家未发送的草稿';
+  body.append(textarea);
+  const query = document.querySelector;
+  document.querySelector = selector => selector.endsWith(' .mes_text') ? text : query(selector);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+    clearTimeout(notice.timer);
+  });
+  const original = '守卫交给玩家铜钥匙。';
+  const reply = { mes: original };
+  const chat = [{ mes: '开场' }, { is_user: true, mes: '前往钟楼' }, reply];
+  append(chat[0], { id: 'start', kind: 'start', board: fixture() });
+  append(reply, { id: 'move', base: 'start', kind: 'turn', decision: advance() });
+  append(reply, {
+    id: 'settlement', base: 'move', kind: 'settle', text: original,
+    result: { flags: [{ id: 'key', kind: 'hidden_key', text: '取得铜钥匙' }], recap: original },
+  });
+  let saves = 0, decisions = 0;
+  const ctx = {
+    chatId: 'port', chat, extensionSettings: { storyGrid: { recommendChapters: false } },
+    saveChat: async () => { saves++; }, setExtensionPrompt() {},
+  };
+  const app = mount({ context: () => ctx, director: {
+    start: async () => ({ ...fixture(), id: 'fresh-chapter' }),
+    decide: async () => { decisions++; return verdict('stay'); },
+  } });
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  const records = structuredClone(metadata(reply).ops);
+  reply.mes = '守卫拒绝交出钥匙。';
+  app.render();
+  assert.ok(!find(e => e.className === 'sg-route-card'));
+  await app.engine.intercept('normal');
+  assert.match(find(e => e.id === 'sg-notice')?.textContent ?? '', /第 3 条消息.*结算等待更新/);
+  const board = replay(chat).board;
+  app.choose(board.edges.find(e => e.from === board.currentNodeId), 'edit');
+  assert.equal(textarea.value, '玩家未发送的草稿');
+  assert.match(find(e => e.id === 'sg-notice')?.textContent ?? '', /结算等待更新/);
+  for (const kind of ['undo', 'refresh', 'retryTurn'])
+    await assert.rejects(app.manual(kind), /结算等待更新/);
+  assert.equal(decisions, 0);
+  assert.equal(saves, 0);
+  assert.deepEqual(metadata(reply).ops, records);
+  app.map.open();
+  assert.match(find(e => e.id === 'sg-settlement-warning')?.textContent ?? '', /第 3 条消息/);
+
+  reply.mes = original;
+  app.render();
+  assert.equal(find(e => e.id === 'sg-settlement-warning'), undefined);
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  assert.equal(byText('撤销本次位移').disabled, false);
+
+  reply.mes = '守卫拒绝交出钥匙。';
+  app.render();
+  await app.manual('start', {});
+  assert.equal(replay(chat).board.id, 'fresh-chapter');
+  assert.equal(find(e => e.id === 'sg-settlement-warning'), undefined);
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  assert.deepEqual(metadata(reply).ops.slice(0, records.length), records);
+  assert.equal(saves, 1);
+});
+
 test('裁判错误恢复窗跨路线图刷新和开关仍可操作，中止立即移除', async (t) => {
   const { map, find, byText, body } = setup(t);
   const recovery = () => find((e) => e.className === 'sg-recovery');

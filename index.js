@@ -46,6 +46,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     inject,
     save,
     onError: judgeError,
+    onStale: notice,
     onPersistenceError: report,
     onSettlementError: (error) => notice('本楼结算未写入：' + error.message),
     changed(route) {
@@ -73,8 +74,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   function choose(edge, mode = 'default') {
     try {
       check(!manualRequest && !generating && settings().enabled, '请等待当前操作完成');
+      const { board, staleSettlement } = state();
+      check(!staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
       check(
-        routes(state().board).some((e) => e.id === edge.id),
+        routes(board).some((e) => e.id === edge.id),
         '这条路线已变化，请重新选择',
       );
       const edit = mode === 'edit' || (mode === 'default' && settings().actionMode === 'draft');
@@ -122,14 +125,16 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (recommendRequest === controller) recommendRequest = null;
     }
   }
-  async function manual(kind, options) {
+  async function manual(kind, options, signal) {
+    signal?.throwIfAborted();
     check(!manualRequest && !generating, '请等待本轮操作结束');
     check(settings().enabled, '请先在设置中启用剧情棋盘');
     const initial = context(),
       chatId = initial.chatId,
       anchor = initial.chat.at(-1),
-      { board, revision, canUndo } = state();
+      { board, revision, canUndo, staleSettlement } = state();
     check(anchor && chatId, '请先打开含有消息的角色聊天');
+    check(kind === 'start' || !staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
     if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
     const retry = kind === 'retryTurn';
@@ -140,6 +145,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (kind === 'start') recommendRequest?.abort();
     engine.cancelSettlement();
     const controller = new AbortController();
+    const abort = () => {
+      controller.abort();
+      if (manualRequest === controller) manualRequest = null;
+    };
+    signal?.addEventListener('abort', abort, { once: true });
     manualRequest = controller;
     try {
       const op = { id: operationId(), base: revision, kind };
@@ -162,11 +172,13 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       }
       controller.signal.throwIfAborted();
       const now = context();
+      const latest = state();
       check(
         !generating &&
           now.chatId === chatId &&
           now.chat.at(-1) === anchor &&
-          state().revision === revision &&
+          latest.revision === revision &&
+          (kind === 'start' || !latest.staleSettlement) &&
           (!retry || (anchor.swipe_id === swipe && anchor.mes === replyText)),
         '聊天或棋盘已改变，本次结果已放弃',
       );
@@ -176,6 +188,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       await save();
       render();
     } finally {
+      signal?.removeEventListener('abort', abort);
       if (manualRequest === controller) manualRequest = null;
     }
   }
@@ -184,7 +197,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     settings,
     actions: {
       choose,
-      start: (o) => manual('start', o),
+      start: (o, signal) => manual('start', o, signal),
       undo: () => manual('undo').catch(report),
       recommend: typeof director.recommend === 'function' ? recommend : undefined,
       recommendKey,
@@ -217,7 +230,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     // Preserve focus and uncommitted edits in the settings tab.
     const { chat } = context(),
       idx = chat.findLastIndex((m) => !m.is_user && !m.is_system);
-    const { board, revision, completedAt } = state();
+    const { board, revision, completedAt, staleSettlement } = state();
     const completedReply = Number.isInteger(completedAt) && chat[completedAt];
     const targetIdx = board?.status === 'completed'
       ? (completedReply && !completedReply.is_user && !completedReply.is_system ? completedAt : -1)
@@ -225,7 +238,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const turn = metadata(chat[targetIdx]).turn;
     renderChoices(
       targetIdx < 0 ? null : document.querySelector('#chat .mes[mesid="' + targetIdx + '"] .mes_text'),
-      settings().enabled ? board : null,
+      settings().enabled && !staleSettlement ? board : null,
       {
         choose,
         actionMode: settings().actionMode,

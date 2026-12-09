@@ -43,6 +43,7 @@ export function createMap({ state, actions, settings, settingsView }) {
   modal.id = 'sg-board-modal';
   modal.setAttribute('aria-label', '剧情棋盘');
   const content = el('div');
+  const alerts = el('div');
   modal.append(content);
   const floating = el('aside', 'float-map');
   floating.id = 'sg-float-map';
@@ -104,17 +105,27 @@ export function createMap({ state, actions, settings, settingsView }) {
     oldId = null,
     oldNodeId = null;
   let recommendationRequest = null;
+  let chapterRequest = null;
+  let undoButton = null;
   let checkRecommendationProgress = null;
   const recommendationCache = new Map();
   function cancelRecommendation() {
     recommendationRequest?.abort();
     recommendationRequest = null;
   }
+  function cancelChapter() {
+    chapterRequest?.abort();
+    chapterRequest = null;
+  }
   const close = () => {
     cancelRecommendation();
+    cancelChapter();
     modal.close();
   };
-  modal.addEventListener('cancel', cancelRecommendation);
+  modal.addEventListener('cancel', () => {
+    cancelRecommendation();
+    cancelChapter();
+  });
   function moveRecovery(parent) {
     const recovery = document.querySelector('.sg-recovery');
     if (recovery) parent.append(recovery);
@@ -122,6 +133,7 @@ export function createMap({ state, actions, settings, settingsView }) {
   modal.addEventListener('close', () => {
     if (!modal.open) {
       cancelRecommendation();
+      cancelChapter();
       checkRecommendationProgress = null;
       moveRecovery(document.body);
       render();
@@ -129,6 +141,7 @@ export function createMap({ state, actions, settings, settingsView }) {
   });
   function open(name = 'map', view = null) {
     cancelRecommendation();
+    cancelChapter();
     checkRecommendationProgress = null;
     if (!modal.open) scroll = null;
     tab = name;
@@ -334,15 +347,18 @@ export function createMap({ state, actions, settings, settingsView }) {
       options.endings = ends.control.value;
       const carryOver = selectedCarryOver(current);
       if (carryOver) options.carryOver = carryOver;
+      const controller = new AbortController();
+      chapterRequest = controller;
       submitting = true;
       submit.textContent = '推演中…';
       updateControls();
       try {
-        await actions.start(options);
-        if (modal.open && body.parentNode === content) open('map');
+        await actions.start(options, controller.signal);
+        if (!controller.signal.aborted && modal.open && body.parentNode === content) open('map');
       } catch (error) {
-        notice(error.message);
+        if (!controller.signal.aborted && error.name !== 'AbortError') notice(error.message);
       } finally {
+        if (chapterRequest === controller) chapterRequest = null;
         submitting = false;
         submit.textContent = '生成棋盘';
         updateControls();
@@ -501,7 +517,7 @@ export function createMap({ state, actions, settings, settingsView }) {
       if (scroller.isConnected) scroll = { top: scroller.scrollTop, left: scroller.scrollLeft };
     });
   }
-  function intel(body, b, lastReview) {
+  function intel(body, b, lastReview, staleSettlement) {
     const n = b.nodes[selected] ?? b.nodes[b.currentNodeId],
       p = presentation(b, n);
     const box = el('div', 'intel');
@@ -519,7 +535,7 @@ export function createMap({ state, actions, settings, settingsView }) {
       box.append(script);
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
-    const access = routes(b).filter((e) => e.to === n.id);
+    const access = staleSettlement ? [] : routes(b).filter((e) => e.to === n.id);
     const actionLabel = settings().actionMode === 'draft' ? '填入此路线草稿' : '从此路线出发';
     for (const e of access) {
       if (e.opportunityCost) box.append(el('small', 'cost', '⚠ ' + e.opportunityCost));
@@ -572,8 +588,17 @@ export function createMap({ state, actions, settings, settingsView }) {
     body.append(box);
   }
   function render(userAction = false) {
-    const { board: b, canUndo, lastReview } = state(),
+    const { board: b, canUndo, lastReview, staleSettlement } = state(),
       n = b?.nodes[b.currentNodeId];
+    if (undoButton) undoButton.disabled = !canUndo || Boolean(staleSettlement);
+    alerts.replaceChildren();
+    if (staleSettlement) {
+      const warning = el('p', 'route-status',
+        `第 ${staleSettlement.index + 1} 条消息正文已改写，结算等待更新。依赖这次结算的后续棋盘进度暂不回放，原记录仍保留。恢复原文后可继续重放，或手动开启新副本。`);
+      warning.id = 'sg-settlement-warning';
+      warning.setAttribute('role', 'status');
+      alerts.append(warning);
+    }
     const total = b ? Math.max(...Object.values(b.nodes).map((n) => n.layer)) + 1 : 0;
     const progress = b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
     const paused = settings().enabled === false;
@@ -581,9 +606,11 @@ export function createMap({ state, actions, settings, settingsView }) {
     pill.dataset.paused = String(paused);
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
-      : n
-        ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
-        : '🗺️ 剧情棋盘';
+      : staleSettlement
+        ? '🗺️ 剧情棋盘（结算等待更新）'
+        : n
+          ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
+          : '🗺️ 剧情棋盘';
     floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
     overviewBody.replaceChildren();
     if (!floating.hidden) {
@@ -627,16 +654,16 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
     if (b && tab === 'map') {
       tabs.append(el('span', 'progress', progress));
-      const undo = button('撤销本次位移', actions.undo);
-      undo.disabled = !canUndo;
-      tabs.append(undo);
+      undoButton = button('撤销本次位移', actions.undo);
+      undoButton.disabled = !canUndo || Boolean(staleSettlement);
+      tabs.append(undoButton);
       if (drawer === null) {
         if (canRecommend()) tabs.append(button('AI 推荐新副本', start));
         tabs.append(button('手动开启新副本', () => open('map', 'new-manual')));
       }
     }
     const body = el('div', 'body');
-    content.replaceChildren(header, tabs, body);
+    content.replaceChildren(header, tabs, alerts, body);
     if (tab === 'settings') {
       settingsView(body);
       return;
@@ -663,7 +690,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     inspector.id = 'sg-node-intel';
     const inspect = () => {
       inspector.replaceChildren();
-      intel(inspector, b, lastReview);
+      intel(inspector, b, lastReview, staleSettlement);
     };
     chart(body, b, inspect);
     body.append(inspector);

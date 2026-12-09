@@ -185,8 +185,14 @@ export async function storyContext(ctx, s) {
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
   if (s.lore && ctx.getWorldInfoPrompt) {
+    // World Info depth counts messages, including when the oldest retained one is truncated.
+    const messages = [];
+    for (let i = lines.length - 1, remaining = recent.length; i >= 0 && remaining > 0; i--) {
+      messages.push(lines[i].slice(-remaining));
+      remaining -= lines[i].length + 1; // The separator is part of the shared character limit.
+    }
     const info = await ctx.getWorldInfoPrompt(
-      recent.split('\n').reverse(),
+      messages,
       ctx.maxContext ?? 4096,
       true,
       {
