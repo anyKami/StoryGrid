@@ -8,6 +8,7 @@ import { mount } from '../index.js';
 import { append, metadata, replay, writeMetadata } from '../src/state.js';
 import { prepareBoard } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
+import * as chatPresets from '../src/presets.js';
 import { advance, detail, fixture, verdict } from './fixture.js';
 
 // A small DOM double for event handlers, node identity and attachment checks.
@@ -112,6 +113,38 @@ function change(control, value) {
   control.value = String(value);
   control.dispatchEvent(new Event('change'));
 }
+
+test('逻辑裁判预设下拉默认选择神谕，支持跟随酒馆、指定预设和关闭', (t) => {
+  const { body, find } = installDOM(t);
+  const settings = { ...DEFAULTS };
+  const saved = [];
+  const callbacks = {
+    save: () => saved.push(settings.chatPreset),
+    profiles: () => [],
+    chatPresets: () => ({ current: '酒馆当前 A', names: ['酒馆当前 A', '另一份预设'] }),
+  };
+  const picker = () => find((e) => e.textContent === '聊天预设').parentNode.children[1];
+  renderSettings(body, settings, callbacks);
+  assert.equal(picker().value, chatPresets.ORACLE_PRESET);
+  assert.ok(find(e => /风控拒答.*JSON.*不使用预设.*精简预设/.test(e.textContent)));
+  assert.match(picker().children[0].textContent, /初心破限1\.2/);
+  assert.match(picker().children[1].textContent, /酒馆当前 A/);
+  assert.deepEqual(picker().children.map(option => option.value), ['@oracle', '@current', '', '酒馆当前 A', '另一份预设']);
+  const previousDefault = DEFAULTS.chatPreset;
+  try {
+    DEFAULTS.chatPreset = '@current';
+    renderSettings(body, settings, callbacks);
+    assert.equal(picker().children[0].value, chatPresets.ORACLE_PRESET);
+    assert.equal(picker().children[1].value, '@current');
+  } finally {
+    DEFAULTS.chatPreset = previousDefault;
+  }
+  change(picker(), '另一份预设');
+  renderSettings(body, settings, callbacks);
+  assert.equal(picker().value, '另一份预设');
+  change(picker(), '');
+  assert.deepEqual(saved, ['另一份预设', '']);
+});
 
 test('挂载后一并验证魔棒设置入口和生成锁恢复', async (t) => {
   const { body, find, byText } = setup(t);

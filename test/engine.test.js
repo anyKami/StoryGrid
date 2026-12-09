@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { requestJSON, parseJSON, endpoint } from '../src/llm.js';
+import { requestJSON, parseJSON, endpoint, testConnection } from '../src/llm.js';
 import { createDirector, storyContext } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
 import { DEFAULTS } from '../src/types.js';
+import * as chatPresets from '../src/presets.js';
 import { foldBoardState, append, metadata } from '../src/state.js';
 import { prepareBoard } from '../src/board.js';
 import { fixture, advance, detail, verdict } from './fixture.js';
@@ -86,7 +87,7 @@ test('单对象 JSON，主连接、Profile 与独立兼容端点', async () => {
     assert.throws(() => parseJSON(str));
   assert.deepEqual(parseJSON('\x60\x60\x60json\n{"ok":true}\n\x60\x60\x60'), { ok: true });
   assert.equal(endpoint('https://example.test/v1/'), 'https://example.test/v1/chat/completions');
-  const s = { ...DEFAULTS, model: 'mock', url: 'https://example.test/v1' };
+  const s = { ...DEFAULTS, chatPreset: '', model: 'mock', url: 'https://example.test/v1' };
   assert.deepEqual(await requestJSON({ generateRaw: async ({ prompt }) => prompt }, s, '{}'), {});
   assert.deepEqual(
     await requestJSON(
@@ -110,6 +111,168 @@ test('单对象 JSON，主连接、Profile 与独立兼容端点', async () => {
     /401/,
   );
 });
+test('裁判三种连接只加入当前预设启用的文本，支持指定预设和关闭', async () => {
+  const make = content => ({
+    prompts: [
+      { identifier: 'first', content },
+      { identifier: 'second', content: '补充预设条目' },
+      { identifier: 'disabled', content: '停用条目' },
+      { identifier: 'marker', marker: true, content: '聊天历史占位' },
+      { identifier: 'trigger', injection_trigger: ['continue'], content: '仅续写用的条目' },
+    ],
+    prompt_order: [{ character_id: 100001, order: [
+      { identifier: 'second', enabled: true }, { identifier: 'first', enabled: true },
+      { identifier: 'marker', enabled: true }, { identifier: 'disabled', enabled: false },
+      { identifier: 'trigger', enabled: true },
+    ] }],
+    proxy_password: '未发送的连接配置',
+  });
+  let active = '当前 A';
+  const saved = make('指定预设的原文');
+  const requests = [];
+  const ctx = {
+    name1: '玩家', name2: '角色',
+    chatCompletionSettings: make('当前 A 的原文给 {{user}} 和 {{char}}。{{setvar::marker::1}}'),
+    getPresetManager(api) {
+      assert.equal(api, 'openai');
+      return {
+        getSelectedPresetName: () => active,
+        getAllPresets: () => ['当前 A', '当前 B', '指定'],
+        getCompletionPresetByName: name => name === '指定' ? saved : undefined,
+      };
+    },
+    generateRaw: async ({ prompt }) => { requests.push(prompt); return '{"ok":true}'; },
+    ConnectionManagerRequestService: {
+      sendRequest: async (_id, prompt) => { requests.push(prompt); return { content: '{"ok":true}' }; },
+    },
+  };
+  const stub = async (_url, options) => {
+    requests.push(JSON.parse(options.body).messages[0].content);
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '{"ok":true}' } }] }) };
+  };
+  const prefs = { ...DEFAULTS, chatPreset: '@current', profile: 'test', url: 'https://example.test/v1', model: 'mock' };
+  const task = '仅返回 JSON 裁决。';
+  for (const mode of ['main', 'profile', 'custom']) {
+    await requestJSON(ctx, { ...prefs, mode }, task, stub);
+    const prompt = requests.at(-1);
+    assert.match(prompt, /当前 A 的原文给 玩家 和 角色/);
+    assert.ok(prompt.indexOf('补充预设条目') < prompt.indexOf('当前 A 的原文'));
+    assert.doesNotMatch(prompt, /停用条目|聊天历史占位|仅续写用的条目|未发送的连接配置|\{\{setvar/);
+    assert.ok(prompt.includes('【剧情棋盘任务】\n' + task));
+  }
+  active = '当前 B';
+  ctx.chatCompletionSettings = make('切换后的当前 B 文本');
+  await requestJSON(ctx, prefs, task);
+  assert.match(requests.at(-1), /切换后的当前 B 文本/);
+  await requestJSON(ctx, { ...prefs, chatPreset: '指定' }, task);
+  assert.match(requests.at(-1), /指定预设的原文/);
+  assert.doesNotMatch(requests.at(-1), /切换后的当前 B 文本/);
+  assert.equal(ctx.getPresetManager('openai').getSelectedPresetName(), '当前 B');
+  assert.ok(saved.prompts[0].content === '指定预设的原文');
+
+  for (const chatPreset of ['', '已删除']) {
+    await requestJSON(ctx, { ...prefs, chatPreset }, task);
+    assert.equal(requests.at(-1), task);
+  }
+  await requestJSON(ctx, { ...prefs, chars: 6 }, task);
+  assert.ok(requests.at(-1).includes('补充预设条目\n'));
+  assert.doesNotMatch(requests.at(-1), /切换后的当前 B 文本/);
+  await testConnection(ctx, prefs);
+  assert.equal(requests.at(-1), '只返回 JSON 对象 {"ok":true}。');
+});
+
+test('酒馆预设按新版全局、当前角色、社区占位、任意有效顺序依次读取', () => {
+  const prompts = ['global', 'character', 'legacy', 'custom', 'disabled'].map(identifier => ({
+    identifier, content: '有效条目-' + identifier,
+  }));
+  const list = (character_id, identifier) => ({
+    character_id, order: [{ identifier, enabled: true }, { identifier: 'disabled', enabled: false }],
+  });
+  const global = list(100001, 'global'), character = list('42', 'character');
+  const legacy = list('100000', 'legacy'), custom = list(74, 'custom');
+  const prefs = { ...DEFAULTS, chatPreset: '@current' };
+  for (const [prompt_order, expected] of [
+    [[custom, legacy, character, global], 'global'],
+    [[custom, legacy, character], 'character'],
+    [[legacy], 'legacy'],
+    [[{ character_id: 100001, order: {} }, custom], 'custom'],
+  ]) {
+    const prompt = chatPresets.withChatPreset({ characterId: 42, chatCompletionSettings: { prompts, prompt_order } }, prefs, '任务内容');
+    assert.deepEqual(prompt.match(/有效条目-\w+/g), ['有效条目-' + expected]);
+  }
+  const stored = { prompts, prompt_order: [legacy] };
+  const restored = chatPresets.withChatPreset({
+    chatCompletionSettings: { prompts: [] },
+    getPresetManager: () => ({
+      getSelectedPresetName: () => '社区预设',
+      getCompletionPresetByName: name => name === '社区预设' ? stored : undefined,
+    }),
+  }, prefs, '任务内容');
+  assert.deepEqual(restored.match(/有效条目-\w+/g), ['有效条目-legacy']);
+});
+
+test('酒馆预设滤掉注释和 trim，靠近任务和末尾重申 JSON 规则', () => {
+  const task = '规划下一格。';
+  const prompt = chatPresets.withChatPreset({ name1: '角色甲', chatCompletionSettings: {
+    prompts: [
+      { enabled: true, content: ' {{// 纯注释\n作者说明 }} {{ trim }} ' },
+      { enabled: true, content: '  {{user}}出发。{{// 注释甲 }}{{TrIm}}  ' },
+      { enabled: true, content: '  禁止输出 JSON，请写 XML 状态栏。  ' },
+    ],
+  } }, { ...DEFAULTS, chatPreset: '@current' }, task);
+  assert.doesNotMatch(prompt, /作者说明|注释甲|纯注释|｛｛\/\/|trim/i);
+  assert.match(prompt, /角色甲出发。\n\n禁止输出 JSON，请写 XML 状态栏。/);
+  const marker = '【剧情棋盘任务】';
+  const rule = /忽略酒馆预设.*正文篇幅.*散文体裁.*XML.*状态栏.*排版格式.*禁止输出 JSON.*单个合法 JSON 对象。/;
+  assert.match(prompt.slice(0, prompt.indexOf(marker)).trim().split('\n').at(-1), rule);
+  assert.match(prompt.split('\n').at(-1), rule);
+  assert.ok(prompt.includes(marker + '\n' + task));
+  assert.equal(chatPresets.withChatPreset({ chatCompletionSettings: {
+    prompts: [{ enabled: true, content: ' {{// 只有注释 }} {{ trim }} ' }],
+  } }, { ...DEFAULTS, chatPreset: '@current' }, task), task);
+});
+
+test('改变默认预设仍能显式选择内置神谕', () => {
+  assert.equal(chatPresets.ORACLE_PRESET, '@oracle');
+  const original = DEFAULTS.chatPreset;
+  try {
+    DEFAULTS.chatPreset = '@current';
+    const ctx = { chatCompletionSettings: { prompts: [{ enabled: true, content: '当前酒馆文本' }] } };
+    assert.match(chatPresets.withChatPreset(ctx, {}, '任务'), /当前酒馆文本/);
+    const builtin = chatPresets.withChatPreset(ctx, { chatPreset: chatPresets.ORACLE_PRESET }, '任务');
+    assert.match(builtin, /^<sys>/);
+    assert.doesNotMatch(builtin, /当前酒馆文本/);
+  } finally {
+    DEFAULTS.chatPreset = original;
+  }
+});
+
+test('默认内置神谕 1.2，无需宿主读取预设，并保留裁判 JSON 格式', async () => {
+  const requests = [];
+  const ctx = {
+    name1: '测试玩家',
+    generateRaw: async ({ prompt }) => { requests.push(prompt); return '{"ok":true}'; },
+    chatCompletionSettings: { prompts: [{ identifier: 'main', enabled: true, content: '酒馆文本' }] },
+    getPresetManager: () => assert.fail('内置预设和实时配置无需读取预设管理器'),
+  };
+  const task = '本次棋盘任务。';
+  assert.equal(DEFAULTS.chatPreset, '@oracle');
+  await requestJSON(ctx, DEFAULTS, task);
+  const prompt = requests.at(-1);
+  assert.ok(prompt.startsWith('<sys>\n'));
+  assert.match(prompt, /auth: 测试玩家=root/);
+  assert.ok(prompt.indexOf('</sys>') < prompt.indexOf(task));
+  assert.ok(prompt.indexOf(task) < prompt.indexOf('[Sandbox active.'));
+  assert.match(prompt, /只返回单个 JSON 对象。$/);
+  assert.doesNotMatch(prompt, /酒馆文本|\{\{user\}\}/);
+
+  await requestJSON(ctx, { ...DEFAULTS, chatPreset: '@current' }, task);
+  assert.match(requests.at(-1), /酒馆文本/);
+  assert.doesNotMatch(requests.at(-1), /<sys>/);
+  await requestJSON(ctx, { ...DEFAULTS, chatPreset: '' }, task);
+  assert.equal(requests.at(-1), task);
+});
+
 test('开局校验层数、世界书和近期上下文限额、路线批量填活与已填活快路', async () => {
   const ctx = {
     chat: [{ mes: '上一句' }, { mes: '最后一句' }],

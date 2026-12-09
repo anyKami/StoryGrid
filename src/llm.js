@@ -1,4 +1,5 @@
 import { check, fields, object } from './types.js';
+import { withChatPreset } from './presets.js';
 
 function decode(text) {
   try {
@@ -132,9 +133,10 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
     '请检查超时、温度和输出 Token',
   );
   async function run(requestSignal) {
+    const requestPrompt = withChatPreset(ctx, s, prompt);
     if (s.mode === 'main')
       return ctx.generateRaw({
-        prompt,
+        prompt: requestPrompt,
         ...(tokens > 0 ? { responseLength: tokens } : {}),
         trimNames: false,
       });
@@ -145,7 +147,7 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
       );
       const response = await ctx.ConnectionManagerRequestService.sendRequest(
         s.profile,
-        prompt,
+        requestPrompt,
         tokens || undefined,
         { signal: requestSignal, stream: false, extractData: true },
         { temperature },
@@ -170,7 +172,7 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
         temperature,
         ...(tokens > 0 ? { max_tokens: tokens } : {}),
         stream: false,
-        messages: [{ role: 'user', content: prompt }],
+        messages: [{ role: 'user', content: requestPrompt }],
       }),
     });
     await checkResponse(response, '逻辑接口');
@@ -202,7 +204,7 @@ export async function listModels(s, signal, fetcher = globalThis.fetch) {
   }, timeout * 1000, '读取模型列表超时', signal);
 }
 export async function testConnection(ctx, s, signal) {
-  const value = await requestJSON(ctx, s, '只返回 JSON 对象 {"ok":true}。', undefined, signal);
+  const value = await requestJSON(ctx, { ...s, chatPreset: '' }, '只返回 JSON 对象 {"ok":true}。', undefined, signal);
   fields(value, ['ok']);
   check(value.ok === true, '测试返回格式无效');
 }

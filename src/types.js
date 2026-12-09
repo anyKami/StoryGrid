@@ -154,6 +154,7 @@ export const DEFAULTS = {
   hideFloatingPill: false,
   actionMode: 'draft',
   postTurn: true,
+  chatPreset: '@oracle',
   mode: 'main',
   profile: '',
   url: '',

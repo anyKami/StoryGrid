@@ -9,6 +9,7 @@ import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
 import { renderSettings } from './src/ui-settings.js';
 import { testConnection, listModels } from './src/llm.js';
+import { chatPresetList } from './src/presets.js';
 import { el, notice, judgeError } from './src/dom.js';
 
 export function mount({ context, director: substitute, connectionTest, loadModels = listModels }) {
@@ -154,6 +155,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           render();
         },
         profiles: () => hostSettings.connectionManager?.profiles ?? [],
+        chatPresets: () => chatPresetList(context()),
         loadModels,
         test: async () => {
           probe?.abort();

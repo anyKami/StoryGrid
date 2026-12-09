@@ -2,6 +2,7 @@ import {
   TYPES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
 } from './types.js';
 import { el, button, notice } from './dom.js';
+import { FOLLOW_CHAT_PRESET, ORACLE_PRESET, ORACLE_PRESET_LABEL } from './presets.js';
 
 function setOptions(select, entries) {
   const options = entries.map(([value, name]) => {
@@ -61,7 +62,9 @@ export function genreFields(label, s) {
   showRule();
   return { wrap, genre: genre.control, rule: rule.control };
 }
-export function renderSettings(container, s, { save, profiles, test, loadModels }) {
+export function renderSettings(container, s, {
+  save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }),
+}) {
   container.replaceChildren();
   let request = null;
   function group(title) {
@@ -92,13 +95,25 @@ export function renderSettings(container, s, { save, profiles, test, loadModels 
       else s[key] = control.value;
       if (key === 'mode') request?.abort();
       save();
-      if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels });
+      if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels, chatPresets });
     });
     return control;
   }
   const link = group('逻辑裁判');
   add(link, 'enabled', '启用剧情棋盘', 'checkbox');
   add(link, 'postTurn', '回复后自动结算线索与隐藏路线', 'checkbox');
+  const { current, names } = chatPresets();
+  const items = [
+    [ORACLE_PRESET, ORACLE_PRESET_LABEL],
+    [FOLLOW_CHAT_PRESET, current ? '跟随当前酒馆预设（' + current + '）' : '跟随当前酒馆预设'],
+    ['', '不使用预设'],
+    ...[...new Set(names)].filter(name => typeof name === 'string' && name && name !== ORACLE_PRESET && name !== FOLLOW_CHAT_PRESET)
+      .map(name => [name, name]),
+  ];
+  if (s.chatPreset && !items.some(([value]) => value === s.chatPreset))
+    items.push([s.chatPreset, s.chatPreset + '（已不可用）']);
+  add(link, 'chatPreset', '聊天预设', 'select', { items });
+  link.append(el('small', null, '内置破限默认开启。若接口风控拒答或复杂预设导致 JSON 报错，可改为「不使用预设」或改选精简预设。'));
   add(link, 'mode', '连接方式', 'select', {
     items: {
       main: '酒馆当前主连接',
