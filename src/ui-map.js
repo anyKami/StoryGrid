@@ -176,6 +176,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     },
     true,
   );
+  const canRecommend = () => settings().recommendChapters === true && typeof actions.recommend === 'function';
   function chapterForm(body, board) {
     body.append(el('h3', null, '开启新剧情副本'));
     const previous = chapterCarryOver(board);
@@ -198,7 +199,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
 
     const s = settings();
-    const recommendEnabled = s.recommendChapters === true && typeof actions.recommend === 'function';
+    const recommendEnabled = canRecommend();
     const manualFields = el('div');
     const theme = field('主题偏好（可留空）', 'textarea', '', {
       placeholder: '例如：围城前夜，寻找最后一条出港航线',
@@ -213,7 +214,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     const recommendation = el('section');
     const result = el('div');
     recommendation.append(result);
-    let recommended = recommendEnabled;
+    let recommended = recommendEnabled && drawer !== 'new-manual';
     let submitting = false;
     let direction = null;
     let batch = [];
@@ -374,12 +375,12 @@ export function createMap({ state, actions, settings, settingsView }) {
       showRecommendationError('聊天或棋盘已改变，请按当前进度重新推荐。');
     };
     updateControls();
-    if (recommended) {
+    if (recommendEnabled) {
       inherit?.control.addEventListener('change', () => {
         if (recommended && !submitting) loadRecommendations();
       });
-      loadRecommendations();
     }
+    if (recommended) loadRecommendations();
   }
   function chart(body, b, inspect) {
     const overview = !inspect;
@@ -594,7 +595,7 @@ export function createMap({ state, actions, settings, settingsView }) {
       positionFloating();
     }
     if (!modal.open) return;
-    if (!userAction && (tab === 'settings' || drawer === 'new')) {
+    if (!userAction && (tab === 'settings' || drawer !== null)) {
       checkRecommendationProgress?.();
       return;
     }
@@ -629,7 +630,10 @@ export function createMap({ state, actions, settings, settingsView }) {
       const undo = button('撤销本次位移', actions.undo);
       undo.disabled = !canUndo;
       tabs.append(undo);
-      if (drawer !== 'new') tabs.append(button('开启新副本', start));
+      if (drawer === null) {
+        if (canRecommend()) tabs.append(button('AI 推荐新副本', start));
+        tabs.append(button('手动开启新副本', () => open('map', 'new-manual')));
+      }
     }
     const body = el('div', 'body');
     content.replaceChildren(header, tabs, body);
@@ -637,8 +641,8 @@ export function createMap({ state, actions, settings, settingsView }) {
       settingsView(body);
       return;
     }
-    if (!b || drawer === 'new') {
-      drawer = 'new';
+    if (!b || drawer !== null) {
+      drawer ??= 'new';
       chapterForm(body, b);
       return;
     }

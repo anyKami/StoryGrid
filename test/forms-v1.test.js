@@ -784,8 +784,8 @@ test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许�
   assert.equal(initial.value, '新主题');
   assert.match(find((e) => e.id === 'sg-floating-pill').textContent, /第 1\/4 层.*雾港来信/);
   map.open();
-  byText('开启新副本').click();
-  assert.ok(!byText('开启新副本'), '新副本表单不应显示重复入口');
+  byText('手动开启新副本').click();
+  assert.ok(!byText('手动开启新副本'), '新副本表单不应显示重复入口');
   assert.ok(byText('生成棋盘'));
   const next = themeField();
   next.value = '保留文本';
@@ -795,7 +795,7 @@ test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许�
   byText('取消并返回路线图').click();
   assert.equal(themeField(), undefined);
   assert.ok(find((e) => e.className === 'sg-map-scroll'));
-  assert.ok(byText('开启新副本'));
+  assert.ok(byText('手动开启新副本'));
 });
 
 test('裁判错误恢复窗跨路线图刷新和开关仍可操作，中止立即移除', async (t) => {
@@ -1167,10 +1167,17 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
   board.genre = 'custom';
   board.genreRule = '写港口的旧行规。';
   map.open();
-  byText('开启新副本').click();
+  assert.ok(!byText('开启新副本'));
+  byText('手动开启新副本').click();
+  assert.equal(requests.length, 0);
+  assert.ok(!control('故事类型').parentNode.parentNode.parentNode.hidden);
+  assert.ok(!byText('AI 推荐新副本'));
+  assert.ok(!byText('手动开启新副本'));
+  byText('取消并返回路线图').click();
+  byText('AI 推荐新副本').click();
   assert.ok(byText('正在结合当前剧情构思 3 条方向…'));
   assert.equal(byText('生成棋盘').disabled, true);
-  assert.ok(!byText('开启新副本'));
+  assert.ok(!byText('AI 推荐新副本'));
   await nextTick();
   const cards = () => [...body.descendants()].filter(e => e.className === 'sg-rec-card');
   assert.equal(cards().length, 3);
@@ -1182,7 +1189,7 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
   assert.equal(requests[0].carryOver.summary, '海灯照亮了渡口。');
 
   byText('取消并返回路线图').click();
-  byText('开启新副本').click();
+  byText('AI 推荐新副本').click();
   assert.equal(cards().length, 3);
   assert.equal(requests.length, 1);
   map.close();
@@ -1246,7 +1253,9 @@ test('推荐可关闭且零调用，失败时可重试或改为手动生成', as
   enabled.checked = false;
   enabled.dispatchEvent(new Event('change'));
   assert.equal(settings.recommendChapters, false);
-  map.start();
+  map.open();
+  assert.equal(byText('AI 推荐新副本'), undefined);
+  byText('手动开启新副本').click();
   assert.ok(control('故事类型'));
   assert.equal(byText('✨ 查看 AI 推荐'), undefined);
   assert.equal(calls, 0);
@@ -1357,7 +1366,7 @@ test('生成推荐棋盘期间进度更新不闪现已改变提示', async (t) =
   byText('生成棋盘').click();
   await nextTick();
   assert.equal(renderedStaleWarning, false);
-  assert.ok(byText('开启新副本'));
+  assert.ok(byText('AI 推荐新副本'));
 });
 
 test('暂停扩展与关闭推荐分别显示原因，均不调用裁判', async (t) => {
