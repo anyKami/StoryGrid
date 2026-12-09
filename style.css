@@ -201,6 +201,7 @@
   position: absolute;
   inset: 0;
   left: var(--sg-rail);
+  container-type: inline-size;
 }
 .sg-plane svg {
   position: absolute;
@@ -355,6 +356,9 @@
   -webkit-box-orient: vertical;
 }
 .sg-node[data-role='ending'] .sg-node-title {
+  box-sizing: border-box;
+  max-width: calc(var(--sg-track) - 6px);
+  max-width: calc(100cqw / var(--sg-cols) - 6px);
   bottom: calc(100% + 4px);
   top: auto;
   border-color: color-mix(in srgb, #b89a56 58%, transparent);
@@ -694,11 +698,11 @@
   .sg-node:is(:hover, [data-selected='true']) {
     z-index: 2;
   }
-  .sg-node[data-edge='left'] .sg-node-title {
+  .sg-node[data-edge='left']:not([data-role='ending']) .sg-node-title {
     left: 0;
     transform: none;
   }
-  .sg-node[data-edge='right'] .sg-node-title {
+  .sg-node[data-edge='right']:not([data-role='ending']) .sg-node-title {
     left: auto;
     right: 0;
     transform: none;

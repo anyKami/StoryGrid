@@ -19,7 +19,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     ...structuredClone(DEFAULTS),
     ...Object.fromEntries(Object.entries(hostSettings.storyGrid ?? {}).filter(([key]) => Object.hasOwn(DEFAULTS, key))),
     maxPerLayer: [5, 6, 7].includes(hostSettings.storyGrid?.maxPerLayer) ? hostSettings.storyGrid.maxPerLayer : DEFAULTS.maxPerLayer,
-    endings: [2, 3].includes(hostSettings.storyGrid?.endings) ? hostSettings.storyGrid.endings : DEFAULTS.endings,
+    endings: [2, 3, 4].includes(hostSettings.storyGrid?.endings) ? hostSettings.storyGrid.endings : DEFAULTS.endings,
     genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };

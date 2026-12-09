@@ -2,11 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateChapterSkeleton, generateReplanSkeleton, hasEdgeCrossing } from '../src/mapgen.js';
 
-function territory(col, ends) {
+function territory(col, ends, width) {
   const distances = ends.map(end => Math.abs(end.col - col));
   const min = Math.min(...distances);
-  if (ends.length === 3 && distances[2] === min) return 2;
-  return distances.indexOf(min);
+  return col > (width - 1) / 2 ? distances.lastIndexOf(min) : distances.indexOf(min);
 }
 
 function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol, startLayer = 0 }) {
@@ -20,8 +19,9 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
   assert.equal(board.maxPerLayer, width);
   assert.equal(ends.length, endings);
   const hiddenCount = ends.filter(n => n.hiddenEnding).length;
-  if (hidden) assert.ok(hiddenCount >= 1 && hiddenCount < endings);
-  else assert.equal(hiddenCount, 0);
+  assert.equal(hiddenCount, endings >= 3 && hidden ? 1 : 0);
+  if (hiddenCount) assert.ok(ends[0].hiddenEnding || ends.at(-1).hiddenEnding);
+  assert.ok(endings - hiddenCount >= 2);
   assert.equal(new Set(board.edges.filter(e => e.conditionFlag).map(e => e.conditionFlag)).size, hiddenCount);
   assert.deepEqual(ends.map(n => n.col), ends.map((_, i) => Math.round(i * (width - 1) / (endings - 1))));
   for (const node of ns) {
@@ -38,7 +38,7 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
   if (replan) assert.equal(rows[1].length, endings);
   else {
     assert.equal(root.type, 'story');
-    assert.ok(rows[1].length >= 3 && rows[1].length <= 5);
+    assert.ok(rows[1].length >= Math.max(3, endings) && rows[1].length <= 5);
   }
   const split = Math.max(2, Math.floor((layers - 2) * 0.6));
   const bands = Array.from({ length: layers - 1 }, () => []);
@@ -53,7 +53,7 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
     if (['rest', 'boon', 'mystery'].includes(from.type)) assert.notEqual(from.type, to.type);
     if (layer > 0 && layer < layers - 2) {
       assert.ok(Math.abs(from.col - to.col) <= 1);
-      if (layer >= split) assert.equal(territory(from.col, ends), territory(to.col, ends));
+      if (layer >= split) assert.equal(territory(from.col, ends, width), territory(to.col, ends, width));
     }
     bands[layer].push({ from, to });
   }
@@ -62,9 +62,9 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
     for (const a of band) for (const b of band)
       if (a.from.col < b.from.col) assert.ok(a.to.col <= b.to.col);
   }
-  assert.equal(new Set(rows[1].map(n => territory(n.col, ends))).size, endings);
+  assert.equal(new Set(rows[1].map(n => territory(n.col, ends, width))).size, endings);
   for (const node of rows.at(-2)) {
-    const assigned = ends[territory(node.col, ends)], next = children.get(node.id);
+    const assigned = ends[territory(node.col, ends, width)], next = children.get(node.id);
     assert.ok(next.includes(assigned));
     assert.equal(next.length, assigned.hiddenEnding ? 2 : 1);
     if (assigned.hiddenEnding) {
@@ -87,11 +87,11 @@ function checkSkeleton(board, { width, layers, endings, hidden, replan, startCol
   }
 }
 
-test('chapter walks obey geometry, reachability and pacing over 408 independent seeds', () => {
+test('chapter walks obey geometry, reachability and pacing over 612 independent seeds', () => {
   let seed = 0, laneChanges = 0;
   const hiddenCounts = new Set();
   for (const width of [5, 6, 7]) for (let layers = 4; layers <= 20; layers++) {
-    for (const endings of [2, 3]) for (const includeHidden of [false, true]) for (let i = 0; i < 2; i++) {
+    for (const endings of [2, 3, 4]) for (const includeHidden of [false, true]) for (let i = 0; i < 2; i++) {
       const options = { width, layers, endings, includeHidden, seed: seed++ };
       const board = generateChapterSkeleton(options);
       try {
@@ -104,35 +104,51 @@ test('chapter walks obey geometry, reachability and pacing over 408 independent 
       hiddenCounts.add(ends.filter(n => n.hiddenEnding).length);
       laneChanges += board.edges.filter(edge => {
         const from = board.nodes[edge.from], to = board.nodes[edge.to];
-        return from.layer > 0 && to.type !== 'ending' && territory(from.col, ends) !== territory(to.col, ends);
+        return from.layer > 0 && to.type !== 'ending' && territory(from.col, ends, width) !== territory(to.col, ends, width);
       }).length;
     }
   }
-  assert.deepEqual([...hiddenCounts].sort(), [0, 1, 2]);
+  assert.deepEqual([...hiddenCounts].sort(), [0, 1]);
   assert.ok(laneChanges > 0, 'roaming walkers can switch territories before the split');
 });
 
 test('replanning preserves the anchor and grows 3–5 new layers, including from overflow columns', () => {
   let seed = -1;
   for (const width of [5, 6, 7]) for (const remainingLayers of [3, 4, 5])
-    for (const endings of [2, 3]) for (let startCol = 0; startCol < 10; startCol++) {
+    for (const endings of [2, 3, 4]) for (const includeHidden of [false, true]) for (let startCol = 0; startCol < 10; startCol++) {
       const startType = startCol >= width ? 'wildcard' : ['boon', 'rest', 'mystery'][startCol % 3];
-      const options = { width, remainingLayers, endings, startLayer: 8, startCol, startType, seed: seed-- };
+      const options = { width, remainingLayers, endings, includeHidden, startLayer: 8, startCol, startType, seed: seed-- };
       const board = generateReplanSkeleton(options);
       assert.equal(board.nodes[board.currentNodeId].type, startType);
-      checkSkeleton(board, { ...options, layers: remainingLayers + 1, hidden: false, replan: true });
+      checkSkeleton(board, { ...options, layers: remainingLayers + 1, hidden: includeHidden, replan: true });
     }
 });
 
-test('seeded chapter and replan skeletons replay exactly and automatic chapters use both ending counts', () => {
+test('seeded chapter and replan skeletons replay exactly and automatic chapters use all three ending counts', () => {
   const options = { layers: 20, width: 7, endings: 3, includeHidden: true, seed: 437 };
   assert.deepEqual(generateChapterSkeleton(options), generateChapterSkeleton(options));
   assert.notDeepEqual(generateChapterSkeleton(options), generateChapterSkeleton({ ...options, seed: 438 }));
   const replan = { startLayer: 2, startCol: 4, remainingLayers: 4, width: 5, endings: 2, seed: 0 };
   assert.deepEqual(generateReplanSkeleton(replan), generateReplanSkeleton(replan));
   const sizes = new Set();
-  for (let seed = 0; seed < 30; seed++) sizes.add(generateChapterSkeleton({ layers: 4, seed }).endingNodeIds.length);
-  assert.deepEqual([...sizes].sort(), [2, 3]);
+  for (let seed = 0; seed < 30; seed++) sizes.add(generateChapterSkeleton({ layers: 4, endings: 0, seed }).endingNodeIds.length);
+  assert.deepEqual([...sizes].sort(), [2, 3, 4]);
+});
+
+test('midpoint columns split across the center for three and four endings', () => {
+  for (const [width, endings, expected] of [[5, 3, [2, 1, 2]], [6, 4, [2, 1, 1, 2]], [7, 4, [2, 2, 1, 2]]]) {
+    const assigned = new Map();
+    // Collect every penultimate column across repeatable walks, with hidden gates off.
+    for (let seed = 0; seed < 40; seed++) {
+      const b = generateChapterSkeleton({ width, layers: 4, endings, seed });
+      for (const e of b.edges.filter(e => b.nodes[e.to].type === 'ending'))
+        assigned.set(b.nodes[e.from].col, b.endingNodeIds.indexOf(e.to));
+    }
+    assert.equal(assigned.size, width);
+    const counts = Array(endings).fill(0);
+    for (const zone of assigned.values()) counts[zone]++;
+    assert.deepEqual(counts, expected);
+  }
 });
 
 test('crossing detector handles long diagonals, shared endpoints, skips and dynamic wildcards', () => {
@@ -149,8 +165,8 @@ test('crossing detector handles long diagonals, shared endpoints, skips and dyna
 });
 
 test('rejects parameters outside chapter and replan limits', () => {
-  for (const patch of [{ width: 4 }, { width: 8 }, { layers: 3 }, { layers: 21 }, { endings: 1 }, { seed: 0.1 }])
+  for (const patch of [{ width: 4 }, { width: 8 }, { layers: 3 }, { layers: 21 }, { endings: 1 }, { endings: 5 }, { seed: 0.1 }])
     assert.throws(() => generateChapterSkeleton({ layers: 6, ...patch }), RangeError);
-  for (const patch of [{ startCol: 10 }, { startLayer: -1 }, { remainingLayers: 2 }, { remainingLayers: 6 }])
+  for (const patch of [{ startCol: 10 }, { startLayer: -1 }, { remainingLayers: 2 }, { remainingLayers: 6 }, { endings: 5 }])
     assert.throws(() => generateReplanSkeleton({ startCol: 3, startLayer: 0, remainingLayers: 4, ...patch }), RangeError);
 });

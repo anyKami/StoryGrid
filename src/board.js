@@ -118,7 +118,7 @@ function structure(b) {
       starts[0].type === 'story' &&
       starts[0].col === Math.floor((b.maxPerLayer - 1) / 2) &&
       ends.length >= 2 &&
-      ends.length <= 3,
+      ends.length <= 4,
     '起点或终点数量无效',
   );
   check(ends.some(n => !n.hiddenEnding), '棋盘需要至少一个公开终点');

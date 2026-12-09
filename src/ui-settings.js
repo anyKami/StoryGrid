@@ -40,7 +40,10 @@ export function sizeFields(s, defaults = false) {
     items: [[5, '5 格（默认）'], [6, '6 格'], [7, '7 格']],
   });
   const ends = field(defaults ? '默认终点数' : '终点数量', 'select', s.endings, {
-    items: [[0, 'AI 决定（2–3 个）'], [2, '2 个'], [3, '3 个']],
+    items: [
+      [0, '自动（2–4 个）'], [2, '2 个终点（无隐藏）'],
+      [3, '3 个终点（含 1 隐藏）'], [4, '4 个终点（含 1 隐藏）'],
+    ],
   });
   return { width, ends };
 }

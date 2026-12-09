@@ -10,7 +10,7 @@ import '../index.js';
 test('入口清单、版本、零依赖与移动端断点', async () => {
   const json = async (name) => JSON.parse(await readFile(new URL('../' + name, import.meta.url)));
   const [m, p] = await Promise.all([json('manifest.json'), json('package.json')]);
-  assert.equal(m.version, '1.1.2');
+  assert.equal(m.version, '1.1.3');
   assert.equal(m.version, p.version);
   assert.equal(m.generate_interceptor, 'storyGridInterceptor');
   assert.equal(p.type, 'module');
@@ -37,6 +37,15 @@ test('主图层号独占窄轨，终点标题向上，窄屏选中节点置顶',
   assert.match(mobile, /\.sg-node-title\s*\{[^}]*max-width:\s*calc\(var\(--sg-track\) \+ 4px\)/);
   assert.match(mobile, /\.sg-node:is\(:hover, \[data-selected='true'\]\)\s*\{[^}]*z-index:\s*2/);
 });
+test('相邻终点标题在整列范围内居中，窄屏边缘规则不偏移终点', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sg-plot\s*\{[^}]*container-type:\s*inline-size/);
+  assert.match(css, /\.sg-node\[data-role='ending'\] \.sg-node-title\s*\{[^}]*box-sizing:\s*border-box;[^}]*max-width:\s*calc\(100cqw \/ var\(--sg-cols\) - 6px\)/);
+  for (const edge of ['left', 'right']) {
+    assert.ok(css.includes("[data-edge='" + edge + "']:not([data-role='ending']) .sg-node-title"));
+  }
+});
+
 test('地图明牌、远层、未知格和隐藏终点的呈现', () => {
   const b = prepareBoard(fixture());
   assert.equal(presentation(b, b.nodes.ferry).title, '???');

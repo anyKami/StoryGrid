@@ -163,7 +163,7 @@ test('挂载后一并验证魔棒设置入口和生成锁恢复', async (t) => {
   const ctx = {
     chatId: 'port',
     chat: [{}],
-    extensionSettings: {},
+    extensionSettings: { storyGrid: { endings: 4 } },
     saveChat: async () => {},
     eventSource: {
       on: (name, fn) => {
@@ -175,6 +175,7 @@ test('挂载后一并验证魔棒设置入口和生成锁恢复', async (t) => {
   };
   append(ctx.chat[0], { id: 'a', kind: 'start', board: fixture() });
   const app = mount({ context: () => ctx, director: { start: async () => fixture() } });
+  assert.equal(ctx.extensionSettings.storyGrid.endings, 4);
   body.append(wand);
   await handlers.ready();
   await handlers.ready();
@@ -389,18 +390,22 @@ test('设置与开局均提供三种列宽，终点数量可独立选择', (t) =
   assert.equal(settings.layers, 'long');
   change(layerSetting, 20);
   assert.equal(settings.layers, 20);
-  change(control('默认终点数'), 3);
+  change(control('默认终点数'), 4);
   change(control('默认自动生成每层上限'), 7);
   assert.equal(settings.maxPerLayer, 7);
-  assert.equal(settings.endings, 3);
-  assert.deepEqual(values('默认终点数'), ['0', '2', '3']);
+  assert.equal(settings.endings, 4);
+  assert.deepEqual(values('默认终点数'), ['0', '2', '3', '4']);
+  assert.deepEqual(control('默认终点数').children.map(e => e.textContent), [
+    '自动（2–4 个）', '2 个终点（无隐藏）', '3 个终点（含 1 隐藏）', '4 个终点（含 1 隐藏）',
+  ]);
   map.start();
   assert.deepEqual(values('副本层数'), layers);
   assert.equal(Number(control('副本层数').value), 20);
   assert.equal(Number(control('自动生成每层上限').value), 7);
+  assert.equal(Number(control('终点数量').value), 4);
   change(control('终点数量'), 2);
   change(control('自动生成每层上限'), 5);
-  assert.deepEqual(values('终点数量'), ['0', '2', '3']);
+  assert.deepEqual(values('终点数量'), ['0', '2', '3', '4']);
   assert.equal(control('终点数量').value, '2');
 });
 
@@ -497,11 +502,11 @@ test('新章节继承全局题材，临时题材、自定义规则和尺寸只�
   change(control('主题偏好（可留空）'), '演员休息室');
   change(control('副本层数'), 17);
   change(control('自动生成每层上限'), 6);
-  change(control('终点数量'), 3);
+  change(control('终点数量'), 4);
   byText('生成棋盘').click();
   await new Promise(setImmediate);
   assert.deepEqual(started[0], {
-    genre: 'custom', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '3',
+    genre: 'custom', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '4',
   });
   map.start();
   assert.equal(control('故事类型').value, 'daily');
@@ -890,11 +895,11 @@ test('隔离演练的七列开局、奇招、重绘与 Swipe 走实际事件入�
     body.append(element);
   }
   $('sg-width').value = '7';
-  $('sg-endings').value = '3';
+  $('sg-endings').value = '4';
   await import('./preview.js');
   assert.equal($('sg-float-map').style['--sg-cols'], 7);
   const nodes = () => [...$('sg-float-map').descendants()].filter(e => e.className === 'sg-node');
-  assert.equal(nodes().filter(e => e.dataset.role === 'ending').length, 3);
+  assert.equal(nodes().filter(e => e.dataset.role === 'ending').length, 4);
   async function send(route) {
     $('sg-preview-route').value = route;
     $('send_textarea').value = '趁涨潮重新寻找航路';

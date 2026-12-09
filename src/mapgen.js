@@ -37,12 +37,12 @@ export function hasEdgeCrossing({ nodes, edges }) {
   return false;
 }
 
-function nearestEnding(col, endCols) {
-  // Split an exact three-ending midpoint toward the flank: 0,1 | 2 | 3,4.
+function nearestEnding(col, endCols, width) {
+  // Break ties outward from the center, keeping the center column on the left.
   let best = 0;
   for (let i = 1; i < endCols.length; i++) {
     const distance = Math.abs(col - endCols[i]), previous = Math.abs(col - endCols[best]);
-    if (distance < previous || (distance === previous && i === 2)) best = i;
+    if (distance < previous || (distance === previous && col > (width - 1) / 2)) best = i;
   }
   return best;
 }
@@ -77,13 +77,12 @@ function assignTypes(row, links, first, penultimate, random) {
 function generate({ startLayer, startCol, startType, layers, width, endings, includeHidden, seed, replan }) {
   integerIn(width, 5, 7, 'width');
   const random = randomSource(seed);
-  if (endings === 0) endings = pick([2, 3], random);
-  integerIn(endings, 2, 3, 'endings');
+  if (endings === 0) endings = pick([2, 3, 4], random);
+  integerIn(endings, 2, 4, 'endings');
   const cols = columns(width);
   const endCols = columns(endings).map(i => Math.round(i * (width - 1) / (endings - 1)));
-  const owner = cols.map(col => nearestEnding(col, endCols));
-  const hiddenPlans = endings === 2 ? [[0], [1]] : [[0, 2], [0], [2]];
-  const hidden = new Set(includeHidden ? pick(hiddenPlans, random) : []);
+  const owner = cols.map(col => nearestEnding(col, endCols, width));
+  const hidden = new Set(endings >= 3 && includeHidden ? [pick([0, endings - 1], random)] : []);
   const backup = new Map([...hidden].map(zone => [zone, zone === 0 ? 1 : zone - 1]));
   const gates = new Map([...backup].map(([zone, publicZone]) => {
     const territory = cols.filter(col => owner[col] === zone);
@@ -121,7 +120,7 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
     col: pick(entryCols.filter(col => owner[col] === zone), random), zone,
   }));
   const entries = walkers.map(walker => walker.col);
-  const entryCount = replan ? endings : Math.min(entryCols.length, pick([3, 4, 5], random));
+  const entryCount = replan ? endings : Math.min(entryCols.length, Math.max(endings, pick([3, 4, 5], random)));
   while (entries.length < entryCount) {
     const col = pick(entryCols.filter(col => !entries.includes(col)), random);
     entries.push(col);
@@ -172,12 +171,12 @@ export function generateChapterSkeleton({ layers, width = 5, endings = 0, includ
   });
 }
 
-export function generateReplanSkeleton({ startLayer, startCol, startType = 'story', remainingLayers, width = 5, endings = 0, seed }) {
+export function generateReplanSkeleton({ startLayer, startCol, startType = 'story', remainingLayers, width = 5, endings = 0, includeHidden = false, seed }) {
   integerIn(startLayer, 0, Number.MAX_SAFE_INTEGER - 5, 'startLayer');
   integerIn(startCol, 0, 9, 'startCol');
   integerIn(remainingLayers, 3, 5, 'remainingLayers');
   return generate({
     startLayer, startCol, startType, layers: remainingLayers + 1,
-    width, endings, includeHidden: false, seed, replan: true,
+    width, endings, includeHidden, seed, replan: true,
   });
 }

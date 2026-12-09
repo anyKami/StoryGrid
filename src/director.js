@@ -42,9 +42,15 @@ function endingConditions(board, id) {
   return [...new Set(board.edges.filter(e => e.to === id && e.conditionFlag).map(e => e.conditionFlag))];
 }
 
+const endingDistinction = [
+  '同章各终点（含隐藏终点）必须各有不同的阶段成果或取舍。共用主目标时，也要在实际得失、关系、后续义务或下一章起点上写出实际差异，不能只换场景、礼物、措辞或收尾气氛。轻松题材可以都有温暖的落点，取舍可以很小，但必须真实影响后续。',
+  '公开终点的 title 是简短的无剧透预告，把可辨认的路线重点放在前面，如关键人物、做法或关切的事。situation 写清此路独有的局面及取舍；标题不预告成败，不泄露隐藏终点的条件，也不把同一终点的好坏结果（如完满与带憾）当作两个终点。',
+].join('\n');
+
 const writingInstructions = [
   'nodes 和 choices 均是以骨架已有编号为键的字典，每项只含编剧内容。格子与边的位置、类型、连接、条件和编号由本地固定。',
   '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；仅骨架标为 hiddenEnding 的终点加 unlockHint，对应自身的路线条件。',
+  endingDistinction,
   '除 endingNodeIds 列出的终点外，其余中远层格子只可选写简短 title，建议整个省略。',
   '当前格出发的每条边必写 flavor,actionTitle,actionPrompt。有具体代价时可加 opportunityCost。远层边可省略，若有特别安排只写 flavor。公开行动不要使用 hidden 风味。',
 ].join('\n');
@@ -250,13 +256,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const ends = Number(preference(options.endings, s.endings) ?? 0);
       const maxPerLayer = Number(preference(options.maxPerLayer, s.maxPerLayer) ?? DEFAULTS.maxPerLayer);
       check([5, 6, 7].includes(maxPerLayer), '每层格子上限应为 5–7');
-      check([0, 2, 3].includes(ends), '终点数量应为 2–3，或 0 自动决定');
+      check([0, 2, 3, 4].includes(ends), '终点数量应为 2–4，或 0 自动决定');
       const genre = getGenre(preference(options.genre, s.genre)).id;
       const genreRule = genre === 'custom' ? (options.genreRule ?? s.customGenreRule ?? '').trim() : '';
       const seed = options.seed ?? randomInteger(0, 0xffffffff);
       const map = generateChapterSkeleton({
         layers: randomInteger(minLayers, maxLayers), width: maxPerLayer,
-        endings: ends || randomInteger(2, 3), includeHidden: options.includeHidden ?? true, seed,
+        endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed,
       });
       const raw = copyModelObject(await ask([
         chapterInstructions({ genre, genreRule }), writingInstructions,
@@ -283,13 +289,18 @@ export function createDirector(getContext, settings, request = requestJSON) {
       });
       if (missingEndings.length) {
         const ids = missingEndings.map(ending => ending.id);
+        const writtenPublicEndings = map.endingNodeIds
+          .filter(id => !map.nodes[id].hiddenEnding && !ids.includes(id) && endingText.every(key => string(nodes[id]?.[key])))
+          .map(id => ({ title: nodes[id].title, situation: nodes[id].situation }));
         try {
           const patch = copyModelObject(await ask([
             chapterInstructions({ genre, genreRule }),
             '补写本章缺失的终点文案。只返回 {nodes:{编号:{缺失字段:文本}}}。逐项原样使用 id，只填写 missing 列出的字段。',
+            endingDistinction,
             '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors }),
+            writtenPublicEndings.length && '已写好的公开终点：' + JSON.stringify(writtenPublicEndings),
             '待补终点：' + JSON.stringify(missingEndings),
-          ].join('\n'), signal));
+          ].filter(Boolean).join('\n'), signal));
           fields(patch, ['nodes']);
           fields(patch.nodes, ids);
           for (const { id, missing } of missingEndings) {

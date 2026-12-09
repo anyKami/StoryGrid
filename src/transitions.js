@@ -202,8 +202,8 @@ function replaceFuture(b, r) {
       '重绘的新分岔需要完整剧本');
     b.nodes[n.id] = { ...n, status: visible ? 'available' : 'fog', hydrated: visible, origin: 'replanned' };
   }
-  check(near.size >= 2 && near.size <= 3 &&
-    Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 3, '重绘需要 3–5 新层及 2–3 个新分岔');
+  check(near.size >= 2 && near.size <= 4 &&
+    Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 3, '重绘需要 3–5 新层及 2–4 个新分岔');
   for (const e of part.edges) {
     edgeSchema(e);
     check((e.from === current.id || !history.has(e.from)) && !history.has(e.to),

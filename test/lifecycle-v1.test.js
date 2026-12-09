@@ -64,17 +64,17 @@ test('导演允许新建边省略 choices 或只提供覆盖，普通路线仍�
 });
 
 test('分档在指定范围内生成，精确层数与手动终点数量严格生效', async () => {
-  const director = createDirector(() => ({ chat: [] }), () => ({ ...DEFAULTS, layers: 7, endings: 3 }),
+  const director = createDirector(() => ({ chat: [] }), () => ({ ...DEFAULTS, layers: 7, endings: 4 }),
     async (_ctx, _prefs, prompt) => chapterAnswer(prompt));
   for (const [layers, min, max] of [[undefined, 7, 7], ['', 7, 7], [0, 7, 10], ['0', 7, 10],
     ['short', 4, 7], ['medium', 7, 10], ['long', 10, 20], [4, 4, 4], ['8', 8, 8], [13, 13, 13], [20, 20, 20]]) {
     const b = await director.start({ layers });
     const height = b.nodes[b.endingNodeIds[0]].layer + 1;
     assert.ok(height >= min && height <= max);
-    assert.equal(b.endingNodeIds.length, 3);
+    assert.equal(b.endingNodeIds.length, 4);
   }
   for (const endings of [0, '0'])
-    assert.ok([2, 3].includes((await director.start({ endings })).endingNodeIds.length));
+    assert.ok([2, 3, 4].includes((await director.start({ endings })).endingNodeIds.length));
 });
 
 function runGame({ postTurn = true, startAtInn = true } = {}) {

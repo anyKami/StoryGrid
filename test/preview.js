@@ -47,7 +47,7 @@ const names = {
 function story(n, endingIds) {
   let title;
   if (n.type === 'ending') {
-    title = n.hiddenEnding ? '沉船密约' : ['点亮海灯', '破雾归航', '驶向外海'][endingIds.indexOf(n.id)];
+    title = n.hiddenEnding ? '沉船密约' : ['点亮海灯', '破雾归航', '驶向外海', '重开北航线'][endingIds.indexOf(n.id)];
   } else if (n.type === 'wildcard') title = '借潮偷渡';
   else if (n.layer === 0) title = '雾港来信';
   else title = names[n.type][(n.layer + n.col) % 3];

@@ -244,7 +244,8 @@ export function createMap({ state, actions, settings, settingsView }) {
     const plane = el('div', 'plane');
     const plot = overview ? plane : el('div', 'plot');
     if (!overview) plane.append(plot);
-    plane.style.width = 'calc(var(--sg-track) * ' + cols + ' + var(--sg-rail, 0px))';
+    plane.style.setProperty('--sg-cols', cols);
+    plane.style.width = 'calc(var(--sg-track) * var(--sg-cols) + var(--sg-rail, 0px))';
     if (cols === 5 && !overview) plane.style.maxWidth = '100%';
     plane.style.height = height + 'px';
     if (overview) floating.style.setProperty('--sg-cols', cols);
