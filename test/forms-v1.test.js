@@ -366,9 +366,98 @@ test('隐藏终点未解锁时，地图卡片、图标标签和详情状态一�
 
   board.flags.push({ id: 'key', kind: 'hidden_key', text: '铜钥匙' });
   map.render();
-  assert.equal(card().children[1].textContent, '沉船密约');
+  assert.equal(card().children[1].textContent, '终点3');
   assert.equal(card().dataset.locked, 'false');
   assert.equal(intel().children[0].textContent, '可前往');
+  assert.equal(intel().children[2].textContent, '抵达后揭晓结局。');
+});
+
+test('未抵达终点不在大图、小图和点击详情泄露预设标题与结局', (t) => {
+  const { map, find, state } = setup(t);
+  const b = state.board;
+  b.nodes.dock.status = 'completed';
+  b.currentNodeId = 'inn';
+  b.nodes.inn.status = 'current';
+  b.flags.push({ id: 'key', kind: 'hidden_key', text: '铜钥匙' });
+  const text = scope => [scope, ...scope.descendants()]
+    .flatMap(e => [e.textContent, e.title, e['aria-label']]).filter(Boolean).join('\n');
+  const spoilers = {
+    title: '终局秘密标题：船主其实是叛徒',
+    situation: '终局秘密局势：全城将在黎明沉没',
+    recap: '终局秘密回顾：玩家最终牺牲自己',
+    script: '终局秘密剧本：揭露幕后主使身份',
+    goal: '终局秘密目标：交出唯一的逃生船票',
+    entryModifier: '终局秘密入场：守卫将背叛玩家',
+  };
+  const inspectSafe = (scope, context) => {
+    const rendered = text(scope);
+    for (const spoiler of Object.values(spoilers)) assert.ok(!rendered.includes(spoiler), context + ': ' + spoiler);
+  };
+  for (const [id, title] of [['beacon', '终点2'], ['cove', '终点3']]) {
+    const n = b.nodes[id];
+    for (const status of ['fog', 'available', 'missed']) for (const hydrated of [false, true]) {
+      Object.assign(n, spoilers, { status, hydrated, revealed: true });
+      if (id === 'cove') n.unlockHint = '线索齐备后可以沿隐藏航道抵达。';
+      const original = structuredClone(n);
+      const context = `${id}/${status}/hydrated=${hydrated}`;
+      map.open();
+      const modal = find(e => e.id === 'sg-board-modal');
+      const card = [...modal.descendants()].find(e => e.dataset.nodeId === id);
+      assert.equal(card.children[1].textContent, title, context);
+      inspectSafe(card, context + '/map');
+      card.click();
+      const detail = [...modal.descendants()].find(e => e.className === 'sg-intel');
+      inspectSafe(detail, context + '/intel');
+      assert.ok(text(detail).includes('抵达后揭晓结局。'), context);
+      if (status === 'available') assert.ok(text(detail).includes('填入此路线草稿'), '合法的终点路线仍可选择');
+      if (id === 'cove') assert.ok(text(detail).includes(n.unlockHint), '保留解锁线索');
+      map.close();
+      const floating = find(e => e.id === 'sg-float-map');
+      const smallCard = [...floating.descendants()].find(e => e.dataset.nodeId === id);
+      inspectSafe(smallCard, context + '/floating');
+      assert.ok(smallCard.title.includes(title), context);
+      assert.deepEqual(n, original, '展示保护不能改写导演或存档中的结局内容');
+    }
+  }
+});
+
+test('终点实际抵达后展示真实标题与回顾，隐藏未解锁时仍保留线索提示', (t) => {
+  const { map, find, state } = setup(t);
+  const b = state.board;
+  const text = scope => [scope, ...scope.descendants()]
+    .flatMap(e => [e.textContent, e.title, e['aria-label']]).filter(Boolean).join('\n');
+  const hidden = b.nodes.cove;
+  Object.assign(hidden, { hydrated: true, recap: '尚未发生的秘密结局回顾', unlockHint: '寻找铜钥匙。' });
+  map.open();
+  find(e => e.dataset.nodeId === 'cove').click();
+  let intel = find(e => e.className === 'sg-intel');
+  assert.ok(text(intel).includes('解锁条件尚未达成。'));
+  assert.ok(text(intel).includes('寻找铜钥匙。'));
+  assert.ok(!text(intel).includes(hidden.recap));
+  for (const id of ['beacon', 'cove']) for (const status of ['current', 'completed']) {
+    const n = b.nodes[id];
+    b.nodes[b.currentNodeId].status = 'completed';
+    b.currentNodeId = status === 'current' ? id : 'inn';
+    b.nodes[b.currentNodeId].status = 'current';
+    Object.assign(n, { status, hydrated: true, recap: '这次抵达终点后的回顾。',
+      script: '已经抵达后可读的终点剧本。', goal: '终点已发生的目标。' });
+    map.open();
+    const modal = find(e => e.id === 'sg-board-modal');
+    const card = [...modal.descendants()].find(e => e.dataset.nodeId === id);
+    assert.equal(card.children[1].textContent, n.title);
+    assert.ok(card.title.includes(n.title));
+    assert.ok(card['aria-label'].includes(n.title));
+    card.click();
+    intel = [...modal.descendants()].find(e => e.className === 'sg-intel');
+    assert.ok(text(intel).includes(n.recap));
+    if (status === 'current') {
+      assert.ok(text(intel).includes(n.script));
+      assert.ok(text(intel).includes(n.goal));
+    }
+    map.close();
+    const floating = find(e => e.id === 'sg-float-map');
+    assert.ok([...floating.descendants()].find(e => e.dataset.nodeId === id).title.includes(n.title));
+  }
 });
 
 test('设置与开局均提供三种列宽，终点数量可独立选择', (t) => {
@@ -798,11 +887,15 @@ test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许�
   assert.ok(byText('手动开启新副本'));
 });
 
-test('开局推演取消后不提交迟到结果，离开表单和后续请求互不串扰', async (t) => {
-  function pendingChapter(t) {
+test('开局推演跨页面保留，明确取消和后续请求互不串扰', async (t) => {
+  function pendingChapter(t, { board = true, recommend = false, recommendWork } = {}) {
     const { find } = installDOM(t);
     const byText = text => find(e => e.textContent === text);
-    document.addEventListener = () => {};
+    const control = label => byText(label)?.parentNode.children[1];
+    const documentEvents = new EventTarget();
+    document.addEventListener = documentEvents.addEventListener.bind(documentEvents);
+    document.dispatchEvent = documentEvents.dispatchEvent.bind(documentEvents);
+    document.defaultView = new EventTarget();
     globalThis.requestAnimationFrame = callback => { callback(); return 1; };
     globalThis.cancelAnimationFrame = () => {};
     t.after(() => {
@@ -812,22 +905,31 @@ test('开局推演取消后不提交迟到结果，离开表单和后续请求�
       clearTimeout(notice.timer);
     });
     const anchor = { mes: '港口的第一楼。' };
-    append(anchor, { id: 'first', kind: 'start', board: fixture() });
-    let saves = 0;
+    if (board) append(anchor, { id: 'first', kind: 'start', board: fixture() });
+    let saves = 0, recommendations = 0;
     const events = {};
+    const listeners = {};
     const ctx = {
-      chatId: 'port', chat: [anchor], extensionSettings: { storyGrid: { recommendChapters: false } },
+      chatId: 'port', chat: [anchor], extensionSettings: { storyGrid: { recommendChapters: recommend } },
       eventTypes: { CHAT_CHANGED: 'switch' },
-      eventSource: { on: (name, callback) => { events[name] = callback; } },
+      eventSource: { on: (name, callback) => {
+        (listeners[name] ??= []).push(callback);
+        events[name] = (...args) => listeners[name].forEach(fn => fn(...args));
+      } },
       saveChat: async () => { saves++; }, setExtensionPrompt() {},
     };
     const pending = [];
     const app = mount({ context: () => ctx, director: {
-      start: (_options, signal) => new Promise(resolve => pending.push({ signal, resolve })),
+      start: (options, signal) => new Promise((resolve, reject) => pending.push({ options, signal, resolve, reject })),
+      recommend: async (options, signal) => {
+        recommendations++;
+        return recommendWork ? recommendWork(options, signal) : sampleDirections(options.baseGenre);
+      },
     } });
     const begin = () => { app.map.start(); byText('生成棋盘').click(); };
     const complete = (index, id) => pending[index].resolve({ ...fixture(), id });
-    return { app, ctx, anchor, pending, events, byText, find, begin, complete, saves: () => saves };
+    return { app, ctx, anchor, pending, events, byText, control, find, begin, complete,
+      saves: () => saves, recommendations: () => recommendations };
   }
 
   await t.test('取消并返回保留原棋盘和操作记录', async t => {
@@ -844,25 +946,220 @@ test('开局推演取消后不提交迟到结果，离开表单和后续请求�
     assert.equal(h.find(e => e.id === 'sg-notice'), undefined);
   });
 
-  await t.test('关闭、Escape 和返回路线图均取消当前开局', async t => {
-    for (const leave of ['close', 'escape', 'map']) {
+  await t.test('关闭、Escape、切面板和重复进入均保留同一次推演', async t => {
+    for (const leave of ['close', 'escape', 'map', 'settings', 'repeat']) {
       await t.test(leave, async t => {
         const h = pendingChapter(t);
-        h.begin();
+        h.app.map.start();
+        const theme = h.control('主题偏好（可留空）');
+        theme.value = '保留切页前的主题';
+        change(h.control('副本层数'), 'long');
+        change(h.control('自动生成每层上限'), 7);
+        h.byText('生成棋盘').click();
         if (leave === 'close') h.app.map.close();
         if (leave === 'escape') {
           const modal = h.find(e => e.id === 'sg-board-modal');
           modal.dispatchEvent(new Event('cancel'));
           modal.close();
         }
-        if (leave === 'map') h.byText('路线图').click();
-        h.complete(0, 'cancelled');
+        if (leave === 'map') {
+          h.byText('路线图').click();
+          assert.ok(h.find(e => e.className === 'sg-map-scroll'));
+          h.byText('查看推演进度').click();
+        }
+        if (leave === 'settings') h.byText('设置').click();
+        h.app.map.start();
+        assert.equal(h.pending[0].signal.aborted, false);
+        assert.equal(h.control('主题偏好（可留空）').value, theme.value);
+        assert.equal(h.control('副本层数').value, 'long');
+        assert.equal(h.control('自动生成每层上限').value, '7');
+        assert.ok(h.byText('推演中…').disabled);
+        h.byText('推演中…').click();
+        assert.equal(h.pending.length, 1);
+        h.complete(0, 'accepted');
         await nextTick();
-        assert.equal(replay(h.ctx.chat).board.id, 'harbor');
-        assert.equal(h.saves(), 0);
-        assert.equal(h.pending[0].signal.aborted, true);
+        assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+        assert.equal(metadata(h.anchor).ops.length, 2);
+        assert.equal(h.saves(), 1);
       });
     }
+  });
+
+  await t.test('推荐方向和尺寸在切设置后恢复，期间不重新推荐或生成', async t => {
+    const h = pendingChapter(t, { recommend: true });
+    h.app.map.start();
+    await nextTick();
+    h.byText('空船疑云1').parentNode.click();
+    change(h.control('副本层数'), 12);
+    change(h.control('自动生成每层上限'), 7);
+    change(h.control('终点数量'), 4);
+    h.byText('生成棋盘').click();
+    const options = structuredClone(h.pending[0].options);
+    h.byText('设置').click();
+    h.byText('路线图').click();
+    h.byText('查看推演进度').click();
+    assert.equal(h.pending[0].signal.aborted, false);
+    assert.equal(h.byText('空船疑云1').parentNode.dataset.selected, 'true');
+    assert.equal(h.control('副本层数').value, '12');
+    assert.equal(h.control('自动生成每层上限').value, '7');
+    assert.equal(h.control('终点数量').value, '4');
+    assert.ok(h.byText('推演中…').disabled);
+    assert.equal(h.pending.length, 1);
+    assert.equal(h.recommendations(), 1);
+    assert.equal(options.direction.title, '空船疑云1');
+    h.complete(0, 'recommended');
+    await nextTick();
+    assert.equal(h.saves(), 1);
+    assert.equal(replay(h.ctx.chat).board.id, 'recommended');
+  });
+
+  await t.test('后台完成只提交一次，不打开已关闭弹窗或抢走设置页', async t => {
+    for (const leave of ['close', 'settings']) await t.test(leave, async t => {
+      const h = pendingChapter(t);
+      h.begin();
+      if (leave === 'close') h.app.map.close();
+      else h.byText('设置').click();
+      h.complete(0, 'background');
+      await nextTick();
+      assert.equal(replay(h.ctx.chat).board.id, 'background');
+      assert.equal(metadata(h.anchor).ops.length, 2);
+      assert.equal(h.saves(), 1);
+      if (leave === 'close') assert.equal(h.find(e => e.id === 'sg-board-modal').open, false);
+      else assert.ok(h.byText('扩展设置'));
+      h.app.map.open();
+      assert.ok(h.find(e => e.className === 'sg-map-scroll'));
+      assert.equal(h.byText('推演中…'), undefined);
+      assert.equal(h.pending.length, 1);
+    });
+  });
+
+  await t.test('无棋盘关闭重开可继续推演，明确取消生成后迟到结果不落盘', async t => {
+    const h = pendingChapter(t, { board: false });
+    h.begin();
+    h.app.map.close();
+    h.app.map.open();
+    assert.equal(h.pending[0].signal.aborted, false);
+    assert.ok(h.byText('推演中…').disabled);
+    h.byText('取消生成').click();
+    assert.equal(h.pending[0].signal.aborted, true);
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board, null);
+    assert.equal(h.saves(), 0);
+    assert.ok(h.byText('生成棋盘'));
+  });
+
+  await t.test('无棋盘在原表单取消后立即重试，旧请求结束不重置新推演', async t => {
+    const h = pendingChapter(t, { board: false });
+    h.begin();
+    const theme = h.control('主题偏好（可留空）');
+    h.byText('取消生成').click();
+    assert.equal(h.pending[0].signal.aborted, true);
+    assert.equal(h.control('主题偏好（可留空）'), theme);
+    h.byText('生成棋盘').click();
+    assert.equal(h.pending.length, 2);
+    const busy = h.byText('推演中…');
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.equal(h.byText('推演中…'), busy);
+    assert.equal(busy.disabled, true);
+    assert.equal(replay(h.ctx.chat).board, null);
+    assert.equal(h.saves(), 0);
+    h.complete(1, 'accepted');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    assert.equal(h.saves(), 1);
+  });
+
+  await t.test('浏览器隐藏和恢复事件本身不取消推演或重置按钮', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    const busy = h.byText('推演中…');
+    for (const hidden of [true, false]) {
+      document.hidden = hidden;
+      document.visibilityState = hidden ? 'hidden' : 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.defaultView.dispatchEvent(new Event(hidden ? 'blur' : 'focus'));
+      h.app.render();
+    }
+    assert.equal(h.pending[0].signal.aborted, false);
+    assert.equal(h.byText('推演中…'), busy);
+    assert.equal(h.pending.length, 1);
+    h.complete(0, 'visible-again');
+    await nextTick();
+    assert.equal(h.saves(), 1);
+  });
+
+  await t.test('意外中断保留错误和原输入，关闭重开后仍可手动重试', async t => {
+    for (const leave of ['open', 'close', 'settings']) await t.test(leave, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const h = pendingChapter(t);
+      h.app.map.start();
+      h.control('主题偏好（可留空）').value = '中断后仍保留这个主题';
+      change(h.control('副本层数'), 'long');
+      h.byText('生成棋盘').click();
+      const options = structuredClone(h.pending[0].options);
+      if (leave === 'close') h.app.map.close();
+      if (leave === 'settings') h.byText('设置').click();
+      h.pending[0].reject(new DOMException('upstream disconnected', 'AbortError'));
+      await nextTick();
+      assert.equal(h.pending[0].signal.aborted, false);
+      t.mock.timers.tick(5000);
+      if (leave === 'open') h.app.map.close();
+      h.app.map.start();
+      const error = h.find(e => e.id !== 'sg-notice' && ['alert', 'status'].includes(e.role) && /中断/.test(e.textContent));
+      assert.ok(error && !error.hidden, '重开表单后应保留内联中断说明');
+      assert.equal(h.control('主题偏好（可留空）').value, options.theme);
+      assert.equal(h.control('副本层数').value, 'long');
+      assert.equal(h.pending.length, 1, '恢复页面不能自动重新请求');
+      assert.equal(h.saves(), 0);
+      h.byText('生成棋盘').click();
+      h.byText('推演中…').click();
+      assert.equal(h.pending.length, 2);
+      assert.deepEqual(h.pending[1].options, options);
+      h.complete(1, 'retry');
+      await nextTick();
+      assert.equal(h.saves(), 1);
+      assert.equal(replay(h.ctx.chat).board.id, 'retry');
+    });
+  });
+
+  await t.test('失败表单换批推荐时切设置，返回后可明确重试而非停在加载中', async t => {
+    const recommendations = [];
+    const h = pendingChapter(t, { recommend: true, recommendWork: (options, signal) => {
+      const request = { options, signal };
+      recommendations.push(request);
+      if (recommendations.length === 1) return sampleDirections(options.baseGenre);
+      return new Promise(resolve => { request.resolve = resolve; });
+    } });
+    h.app.map.start();
+    await nextTick();
+    h.byText('生成棋盘').click();
+    h.pending[0].reject(new Error('模拟棋盘生成失败'));
+    await nextTick();
+    h.byText('换一批推荐').click();
+    assert.equal(recommendations.length, 2);
+    assert.ok(h.byText('正在结合当前剧情构思 3 条方向…'));
+    h.byText('设置').click();
+    assert.equal(recommendations[1].signal.aborted, true);
+    h.byText('返回生成表单').click();
+    assert.ok(h.byText('重新推荐'), '被取消的推荐应提供明确重试入口');
+    assert.equal(h.byText('正在结合当前剧情构思 3 条方向…'), undefined);
+    assert.equal(recommendations.length, 2, '恢复失败表单不自动请求另一批推荐');
+    h.byText('重新推荐').click();
+    assert.equal(recommendations.length, 3);
+    recommendations[2].resolve(sampleDirections('adventure', 3));
+    await nextTick();
+    assert.ok(h.byText('码头旧友3'));
+    assert.equal(h.byText('生成棋盘').disabled, false);
+    recommendations[1].resolve(sampleDirections('adventure', 99));
+    await nextTick();
+    assert.ok(h.byText('码头旧友3'));
+    assert.equal(h.byText('码头旧友99'), undefined);
+    assert.equal(h.pending.length, 1);
+    assert.equal(h.saves(), 0);
   });
 
   await t.test('取消后可立即再开局，旧结果不能提交或释放新请求的锁', async t => {
@@ -875,6 +1172,7 @@ test('开局推演取消后不提交迟到结果，离开表单和后续请求�
     await nextTick();
     assert.equal(replay(h.ctx.chat).board.id, 'harbor');
     assert.equal(h.pending[1].signal.aborted, false);
+    assert.ok(h.byText('推演中…').disabled);
     await assert.rejects(h.app.manual('start', {}), /等待/);
     h.complete(1, 'accepted');
     await nextTick();
@@ -900,6 +1198,37 @@ test('开局推演取消后不提交迟到结果，离开表单和后续请求�
     h.complete(1, 'accepted');
     await next;
     assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(h.saves(), 1);
+  });
+
+  await t.test('设置页切聊天后可立即从界面新开局，旧请求不占用或污染新表单', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.byText('设置').click();
+    h.ctx.chatId = 'next-chat';
+    h.ctx.chat = [{ mes: '新聊天的开场。' }];
+    h.events.switch();
+    assert.equal(h.pending[0].signal.aborted, true);
+    assert.ok(h.byText('扩展设置'));
+    h.app.map.start();
+    assert.ok(h.byText('生成棋盘'), '切聊天应立即清掉旧表单的推演锁');
+    h.control('主题偏好（可留空）').value = '新聊天的主题';
+    h.byText('生成棋盘').click();
+    assert.equal(h.pending.length, 2);
+    const busy = h.byText('推演中…');
+    h.complete(0, 'discarded-old-chat');
+    await nextTick();
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.equal(h.byText('推演中…'), busy);
+    assert.equal(busy.disabled, true);
+    assert.equal(h.control('主题偏好（可留空）').value, '新聊天的主题');
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    assert.equal(replay(h.ctx.chat).board, null);
+    assert.equal(h.saves(), 0);
+    h.complete(1, 'new-chat');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'new-chat');
+    assert.equal(metadata(h.ctx.chat[0]).ops.length, 1);
     assert.equal(h.saves(), 1);
   });
 });

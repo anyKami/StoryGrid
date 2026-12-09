@@ -309,6 +309,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     schedule();
   });
   function resetHost() {
+    map.cancelPending();
     recommendRequest?.abort();
     recommendRequest = null;
     manualRequest?.abort();
