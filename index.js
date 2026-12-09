@@ -172,20 +172,24 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     // Preserve focus and uncommitted edits in the settings tab.
     const { chat } = context(),
       idx = chat.findLastIndex((m) => !m.is_user && !m.is_system);
-    const { board, revision } = state();
-    const turn = metadata(chat[idx]).turn;
+    const { board, revision, completedAt } = state();
+    const completedReply = Number.isInteger(completedAt) && chat[completedAt];
+    const targetIdx = board?.status === 'completed'
+      ? (completedReply && !completedReply.is_user && !completedReply.is_system ? completedAt : -1)
+      : idx;
+    const turn = metadata(chat[targetIdx]).turn;
     renderChoices(
-      document.querySelector('#chat .mes[mesid="' + idx + '"] .mes_text'),
+      targetIdx < 0 ? null : document.querySelector('#chat .mes[mesid="' + targetIdx + '"] .mes_text'),
       settings().enabled ? board : null,
       {
         choose,
         actionMode: settings().actionMode,
         refresh: () => manual('refresh').catch(report),
-        retryTurn: turn?.op === null && turn.base === revision && idx === chat.length - 1 &&
+        retryTurn: board?.status === 'active' && turn?.op === null && turn.base === revision && idx === chat.length - 1 &&
           (() => manual('retryTurn').catch(report)),
         start: map.start,
         selection: engine.selectedEdge(board, revision),
-        settling: engine.settling,
+        settling: engine.settling && targetIdx === idx,
         clearSelection: () => {
           engine.clearSelection();
           scheduleChoices();

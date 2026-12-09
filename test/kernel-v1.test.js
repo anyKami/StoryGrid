@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareBoard, routes, validateBoardGraph } from '../src/board.js';
 import { cleanDecision, settleBoard, transition } from '../src/transitions.js';
-import { advance, detail, edge, fixture, replan, verdict, wild } from './fixture.js';
+import { advance, detail, edge, fixture, replan, verdict, wild, endingOutcome } from './fixture.js';
 
 test('开局清洗可选空值并保留严格的必填及未知字段校验', () => {
   const raw = fixture();
@@ -64,7 +64,11 @@ test('严格拒绝锁死的规划边和无出口层', () => {
 });
 test('推进一次就置灰整条错失路线的迷雾，包括更远的隐藏终点', () => {
   const b = prepareBoard(fixture());
-  const next = transition(b, advance());
+  const cost = { id: 'debt', kind: 'cost', text: '向守卫支付了两枚银币。' };
+  const next = transition(b, { ...advance(), flags: [cost] });
+  assert.deepEqual(next.flags, [cost, { id: 'cost_0_0', kind: 'cost', text: b.edges[0].opportunityCost }]);
+  assert.deepEqual(settleBoard(next, { recap: '丢失罗盘。', flags: [{ ...cost, id: 'compass', text: '丢失罗盘。' }] })
+    .flags.map(f => f.id), ['debt', 'cost_0_0', 'compass']);
   for (const k of ['inn', 'cove']) {
     assert.equal(b.nodes[k].status, 'fog');
     assert.equal(next.nodes[k].status, 'missed');
@@ -104,7 +108,7 @@ test('正文结算即时解锁，允许补直接后继并保留战报直至隐�
   assert.equal(next.currentNodeId, 'inn');
   assert.deepEqual(next.walkedEdges, b.walkedEdges);
   assert.deepEqual(next.nodes.dock, b.nodes.dock);
-  const end = transition(next, verdict('align', { target: 'cove', recap: '前往暗舱。' }));
+  const end = transition(next, verdict('align', { target: 'cove', recap: '前往暗舱。', outcome: endingOutcome() }));
   assert.equal(end.nodes.inn.recap, result.recap);
   assert.equal(end.status, 'completed');
   assert.ok(validateBoardGraph(end));
@@ -139,4 +143,43 @@ test('从隐藏边入场再重绘仍能校验，历史普通分岔可被封存',
   assert.ok(validateBoardGraph(next));
   assert.ok(next.archive[0].edges.some((e) => e.id === 'dock_ferry'));
   assert.equal(next.nodes.dock.status, 'completed');
+});
+
+test('普通裁决清理空 outcome 且不修改模型原始结果', () => {
+  const b = prepareBoard(fixture());
+  for (const decision of [verdict('stay'), advance(), wild(), replan()]) {
+    const expected = transition(b, decision);
+    for (const outcome of [null, '', ' \t']) {
+      const raw = { ...decision, outcome };
+      assert.equal(Object.hasOwn(cleanDecision(raw), 'outcome'), false, decision.route);
+      assert.equal(raw.outcome, outcome);
+      assert.deepEqual(transition(b, raw), expected);
+    }
+  }
+});
+
+test('终点裁决必填且仅终点可用，清洗可选空值但拒绝非法成色和因果', () => {
+  const first = prepareBoard(fixture());
+  const b = transition(first, verdict('skip', {
+    target: 'gate', recap: '抵达旧闸门。', details: ['gate', 'beacon'].map(detail),
+  }));
+  const move = verdict('align', { target: 'beacon', recap: '进入海灯。' });
+  assert.throws(() => transition(b, move), /outcome|终局/);
+  for (const outcome of [null, '', '  ']) {
+    assert.throws(() => transition(b, { ...move, outcome }), /outcome|终局/);
+    assert.throws(() => transition(b, { ...move, outcome }, { fromHistory: true }), /outcome|终局/);
+  }
+  assert.throws(() => transition(first, { ...advance(), outcome: endingOutcome() }), /outcome|终点/);
+  for (const patch of [{ tone: 'mixed' }, { tone: ['complete'] }, { payoffs: ['', null] }, { payoffs: [42] }, { payoffs: ['1', '2', '3', '4'] },
+    { summary: ' ' }, { aftermath: false }, { extra: '不应接受' }]) {
+    assert.throws(() => transition(b, { ...move, outcome: { ...endingOutcome(), ...patch } }));
+  }
+  for (const aftermath of [null, '  ']) {
+    const raw = { ...move, outcome: { ...endingOutcome(), aftermath, payoffs: [null, ' ', '海灯重亮。'] } };
+    const snapshot = structuredClone(raw);
+    const done = transition(b, raw);
+    assert.deepEqual(done.outcome, { tone: 'bittersweet', summary: endingOutcome().summary, payoffs: ['海灯重亮。'] });
+    assert.deepEqual(raw, snapshot);
+    assert.equal(b.outcome, undefined);
+  }
 });

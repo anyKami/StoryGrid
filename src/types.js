@@ -11,8 +11,17 @@ export const TYPES = {
   rest: ['⛺', '休整格', '#80aa91', '放慢节奏，写队友互动、情绪消化与状态整备，禁止空降战斗。'],
   mystery: ['❓', '未知格', '#a593bb', '随入场线索逐步揭示真实局面，兑现悬念。'],
   wildcard: ['⚡', '奇招格', '#c79859', '尊重并放大玩家的创意破局方式，让行动产生可信的后果。'],
-  ending: ['👑', '终点格', '#caac60', '回收伏笔、世界标记与错失代价，写出高潮并落定本章结局。'],
+  ending: ['👑', '终点格', '#caac60', '回收伏笔与世界标记，兑现积累的真实代价，写出高潮并落定本章结局。'],
 };
+export const OUTCOMES = {
+  complete: ['🌟', '完满收束'],
+  bittersweet: ['⚖️', '带憾收束'],
+  turbulent: ['🔥', '险变收束'],
+};
+export function getOutcomeMeta(tone) {
+  return Object.hasOwn(OUTCOMES, tone) ? OUTCOMES[tone] : undefined;
+}
+
 export const FLAVORS = {
   aggressive: '强攻',
   stealth: '潜行',

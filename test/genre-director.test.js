@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareBoard, routes, outgoing, hasEdgeCrossing, validateBoardGraph, visibleEnding } from '../src/board.js';
-import { createDirector } from '../src/director.js';
+import { createDirector, isFastRoute } from '../src/director.js';
 import { buildPrompt } from '../src/prompt.js';
 import { append, replay } from '../src/state.js';
 import { settleBoard, transition } from '../src/transitions.js';
 import { DEFAULTS, genreGuidance, getFlavorMeta, getGenre, getNodeMeta } from '../src/types.js';
-import { detail, edge, fixture, node, verdict, wild } from './fixture.js';
+import { advance, detail, edge, endingOutcome, fixture, node, verdict, wild } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
 
 function directorMock(prefs = {}) {
@@ -340,6 +340,27 @@ test('楼后结算在起点按远处两个隐藏终点的信物独立解锁', as
   }
 });
 
+test('楼后结算只列出进行中章节尚未错失的隐藏终点', async () => {
+  const { director, model } = directorMock();
+  const b = await director.start(twinEndingOptions);
+  const [missed, eligible] = b.endingNodeIds.map(id => b.nodes[id]).filter(n => n.hiddenEnding);
+  missed.status = 'missed';
+  model.answer = () => ({ flags: [], recap: '在港口休整。' });
+
+  await director.settleReply(b, '在港口休整。');
+  const activePrompt = model.prompts.at(-1);
+  assert.deepEqual(promptData(activePrompt, '当前局势：').hiddenTargets, [{
+    id: eligible.id, unlockHint: eligible.unlockHint, conditionFlag: 'hidden_key_' + eligible.col,
+  }]);
+  assert.doesNotMatch(activePrompt, new RegExp('hidden_key_' + missed.col));
+
+  const finished = { ...b, status: 'completed', currentNodeId: b.endingNodeIds.find(id => !b.nodes[id].hiddenEnding) };
+  await director.settleReply(finished, '本章结束。');
+  const lastPrompt = model.prompts.at(-1);
+  assert.equal(Object.hasOwn(promptData(lastPrompt, '当前局势：'), 'hiddenTargets'), false);
+  assert.doesNotMatch(lastPrompt, /hiddenTargets|hidden_key_\d/);
+});
+
 test('双隐藏终点只补缺失字段，传递各自条件并保留已有文本和模型原响应', async () => {
   const { director, model } = directorMock();
   let original, saved, patch, savedPatch, first, second;
@@ -422,4 +443,68 @@ test('远景多写剧本与行动时只取标题和匹配的风味，冲突风�
     assert.equal(route.flavor, ({ crisis: 'aggressive', explore: 'stealth', rest: 'safe', boon: 'safe' })[node.type] ?? 'story');
     assert.equal(board.edges.find(e => e.id === hidden.id).opportunityCost, undefined);
   }
+});
+
+test('已填活终点无快路，锁定路线和自由输入均交由裁判判定成色及因果', async () => {
+  const { director, model } = directorMock();
+  const b = transition(prepareBoard(fixture()), advance());
+  const mid = transition(b, verdict('align', { target: 'gate', recap: '打开旧闸门。', details: [detail('beacon')] }));
+  const [selected] = routes(mid);
+  selected.opportunityCost = '海灯只能再燃烧一晚。';
+  assert.equal(isFastRoute(mid, selected), false);
+  model.answer = () => verdict('align', { target: 'beacon', recap: '登塔。', outcome: endingOutcome() });
+  const ending = await director.decide(mid, selected.actionPrompt, selected);
+  assert.equal(ending.edgeId, selected.id);
+  assert.deepEqual(ending.outcome, endingOutcome());
+  assert.equal(model.prompts.length, 1);
+  assert.match(model.prompts.at(-1), /进入终点格必须.*outcome/);
+  assert.match(model.prompts.at(-1), /complete.*bittersweet.*turbulent/);
+  assert.match(model.prompts.at(-1), /未解.*cost.*付账/);
+  assert.match(model.prompts.at(-1), /海灯只能再燃烧一晚/);
+  assert.deepEqual(ending.details, []);
+  assert.deepEqual(ending.choices, []);
+  model.answer = () => verdict('skip', {
+    target: 'beacon', recap: '绕路登塔。', details: [detail('beacon')], outcome: endingOutcome(),
+  });
+  assert.equal((await director.decide(b, '我绕过闸门直接登塔。')).route, 'skip');
+  assert.match(model.prompts.at(-1), /进入终点格必须.*outcome/);
+  model.answer = () => verdict('align', { target: 'beacon', recap: '登塔。' });
+  await assert.rejects(director.decide(mid, selected.actionPrompt, selected), /outcome|终局/);
+});
+
+test('锁定普通路线或重推路线时忽略终点规则，远处仍可存在公开终点', async () => {
+  const { director, model } = directorMock();
+  const b = prepareBoard(fixture());
+  const selected = routes(b).find(e => e.to === 'watch');
+  const choice = outgoing(b, selected.to).map(({ id, actionTitle, actionPrompt }) => ({ id, actionTitle, actionPrompt }));
+  model.answer = () => ({ ...advance(), choices: choice });
+  const decision = await director.decide(b, selected.actionPrompt, selected);
+  assert.equal(decision.target, 'watch');
+  assert.match(model.prompts.at(-1), /玩家已锁定路线/);
+  assert.doesNotMatch(model.prompts.at(-1), /\boutcome\b/);
+
+  const options = routes(b);
+  model.answer = () => verdict('refresh', {
+    details: options.map(e => detail(e.to)),
+    choices: options.map(({ id, actionTitle, actionPrompt }) => ({ id, actionTitle, actionPrompt })),
+  });
+  await director.decide(b, '重推路线', null, true);
+  assert.doesNotMatch(model.prompts.at(-1), /\boutcome\b/);
+});
+
+test('跨章遗留按结构传入开局裁判，取消继承时无额外上下文', async () => {
+  const { director, model } = directorMock();
+  const carryOver = {
+    chapterTitle: '雾港来信', endingTitle: '点亮海灯', tone: 'bittersweet', toneLabel: '带憾收束',
+    summary: '海灯重亮。', aftermath: '账本仍在走私船上。',
+    unresolvedCosts: ['错过了撤离渡船。'], keyStates: ['得到铜钥匙。'],
+  };
+  await director.start({ carryOver });
+  const prompt = model.prompts[0];
+  assert.match(prompt, /【上一章结局与跨章遗留】/);
+  assert.deepEqual(promptData(prompt, '跨章遗留：'), carryOver);
+  assert.match(prompt, /premise.*anchors.*前段/);
+  assert.match(prompt, /避免重演/);
+  await director.start();
+  assert.doesNotMatch(model.prompts.at(-1), /【上一章结局与跨章遗留】/);
 });

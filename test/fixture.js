@@ -23,6 +23,12 @@ export const edge = (from, to, flavor = 'story') => ({
   actionTitle: '前往' + to,
   actionPrompt: '我朝' + to + '的方向前进。',
 });
+export const endingOutcome = () => ({
+  tone: 'bittersweet',
+  summary: '海灯重亮，但错过了末班渡船。',
+  payoffs: ['修好的航灯照出了安全水道。', '渡船已离岸，众人只能留在封锁区。'],
+  aftermath: '未追回走私船的账本。',
+});
 export const audit = { stage: true, goal: true, bottleneck: true };
 export const verdict = (route, more = {}) => ({
   route,

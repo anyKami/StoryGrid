@@ -1,6 +1,7 @@
 import { getGenre, getNodeMeta, normalizeLayers } from './types.js';
 import { routes, visibleEnding } from './board.js';
 import { el, button, notice } from './dom.js';
+import { chapterCarryOver, outcomeBadge } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
 const states = {
@@ -160,8 +161,20 @@ export function createMap({ state, actions, settings, settingsView }) {
     },
     true,
   );
-  function chapterForm(body) {
+  function chapterForm(body, board) {
     body.append(el('h3', null, '开启新剧情副本'));
+    const previous = chapterCarryOver(board);
+    const inherit = previous && field('继承上一章结局与未解遗留', 'checkbox', true);
+    if (inherit) {
+      const panel = el('section', 'inheritance');
+      const preview = el('div', 'inheritance-preview');
+      const badge = outcomeBadge(previous.tone);
+      preview.append(el('span', null, previous.chapterTitle + ' · ' + previous.endingTitle));
+      if (badge) preview.append(badge);
+      preview.append(el('span', null, previous.unresolvedCosts.length + ' 项未解代价'));
+      panel.append(inherit.wrap, preview);
+      body.append(panel);
+    }
     const s = settings(),
       theme = field('主题偏好（可留空）', 'textarea', '', {
         placeholder: '例如：围城前夜，寻找最后一条出港航线',
@@ -177,14 +190,22 @@ export function createMap({ state, actions, settings, settingsView }) {
         submit.disabled = true;
         submit.textContent = '推演中…';
         try {
-          await actions.start({
+          const options = {
             theme: theme.control.value,
             genre: genre.value,
             genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
             layers: normalizeLayers(layers.control.value),
             maxPerLayer: Number(width.control.value),
             endings: ends.control.value,
-          });
+          };
+          if (inherit?.control.checked) {
+            const current = state().board;
+            if (current?.status === 'completed' && current.id === board.id &&
+              current.currentNodeId === board.currentNodeId) {
+              options.carryOver = chapterCarryOver(current);
+            }
+          }
+          await actions.start(options);
           if (modal.open && body.parentNode === content) {
             drawer = null;
             render(true);
@@ -200,7 +221,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     );
     const controls = el('div', 'form-row');
     controls.append(submit);
-    if (state().board) controls.append(button('取消并返回路线图', () => open('map')));
+    if (board) controls.append(button('取消并返回路线图', () => open('map')));
     body.append(genreWrap, theme.wrap, row, controls);
   }
   function chart(body, b, inspect) {
@@ -456,18 +477,21 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
     if (!b || drawer === 'new') {
       drawer = 'new';
-      chapterForm(body);
+      chapterForm(body, b);
       return;
     }
     body.append(el('p', 'premise', b.premise));
     if (b.status === 'completed') {
-      const summary = el('section', 'settled');
-      summary.append(
-        el('strong', null, getNodeMeta('ending', b.genre)[0] + ' 本章结局结算 · ' + n.title),
-        el('p', null, n.goal),
-        button('开启下一章新副本', start),
-      );
-      body.append(summary);
+      const { endingTitle, tone, summary, aftermath } = chapterCarryOver(b);
+      const card = el('section', 'settled');
+      const heading = el('div', 'outcome-head');
+      heading.append(el('strong', null, '👑 本章结局结算 · ' + endingTitle));
+      const badge = outcomeBadge(tone);
+      if (badge) heading.append(badge);
+      card.append(heading, el('p', null, summary));
+      if (aftermath) card.append(el('p', 'ending-aftermath', aftermath));
+      card.append(button('开启下一章新副本', start));
+      body.append(card);
     }
     const inspector = el('div');
     inspector.id = 'sg-node-intel';

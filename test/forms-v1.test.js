@@ -8,7 +8,7 @@ import { mount } from '../index.js';
 import { append, metadata, replay, writeMetadata } from '../src/state.js';
 import { prepareBoard } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
-import { advance, fixture } from './fixture.js';
+import { advance, detail, fixture, verdict } from './fixture.js';
 
 // A small DOM double for event handlers, node identity and attachment checks.
 class Element extends EventTarget {
@@ -925,4 +925,176 @@ test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一�
   assert.equal(metadata(reply).ops.length, 1);
   assert.ok(find(e => e.className === 'sg-route-card'));
   await assert.rejects(app.manual('retryTurn'), /没有可补判/);
+});
+
+function completedChapter(board, outcome) {
+  board.status = 'completed';
+  board.nodes[board.currentNodeId].status = 'completed';
+  board.currentNodeId = 'beacon';
+  board.nodes.beacon.status = 'current';
+  if (outcome) board.outcome = outcome;
+  return board;
+}
+
+test('结局报告分别展示兑现因果、收获和未解遗留并标出结局基调', (t) => {
+  const { state, byText, find, body } = setup(t);
+  const board = completedChapter(state.board, {
+    tone: 'bittersweet',
+    summary: '海灯重新照亮航道。',
+    payoffs: ['守卫认出了旧信物。', '渡船已离岸，众人只能滞留港区。'],
+    aftermath: '船主次日会来索债。',
+  });
+  board.flags.push(
+    { id: 'safe', kind: 'state', text: '港民安全撤离。' },
+    { id: 'map', kind: 'clue', text: '找到旧航海图。' },
+    { id: 'key', kind: 'hidden_key', text: '拿到铜钥匙。' },
+    { id: 'debt', kind: 'cost', text: '欠船主一笔钱。' },
+  );
+  let opens = 0;
+  renderChoices({ after: (node) => body.append(node) }, board, { start: () => opens++ });
+  assert.ok(byText('👑 本章结局结算'));
+  assert.ok(byText('点亮海灯'));
+  assert.ok(byText('海灯重新照亮航道。'));
+  const badge = find((e) => e.dataset.tone === 'bittersweet');
+  assert.equal(badge?.textContent, '⚖️ 带憾收束');
+  const group = (name) => {
+    const heading = byText(name);
+    assert.ok(heading, name);
+    return [...heading.parentNode.descendants()].map((e) => e.textContent);
+  };
+  const groups = [
+    ['终局兑现的因果', ['守卫认出了旧信物。', '渡船已离岸，众人只能滞留港区。']],
+    ['本章收获', ['港民安全撤离。', '找到旧航海图。', '拿到铜钥匙。']],
+    ['未解代价与下章余波', ['欠船主一笔钱。', '船主次日会来索债。']],
+  ];
+  for (const [title, entries] of groups) {
+    for (const item of entries) {
+      assert.ok(group(title).includes(item));
+      for (const [other] of groups) if (other !== title) assert.ok(!group(other).includes(item));
+    }
+  }
+  byText('开启下一章新副本').click();
+  assert.equal(opens, 1);
+});
+
+test('旧章节无结构化结局时显示当前局势和无隐患文案', (t) => {
+  const { state, byText, find, body } = setup(t);
+  const board = completedChapter(state.board);
+  renderChoices({ after: (node) => body.append(node) }, board, { start() {} });
+  assert.ok(byText(board.nodes.beacon.situation));
+  assert.ok(byText('本章未留明显隐患'));
+  assert.equal(byText('终局兑现的因果'), undefined);
+  assert.equal(byText('本章收获'), undefined);
+  assert.equal(find((e) => e.dataset.tone), undefined);
+});
+
+test('结章地图展示结局摘要，开局时默认提交可取消的继承数据', async (t) => {
+  const starts = [];
+  const { map, state, byText, find, control } = setup(t, undefined, {
+    start: async (options) => starts.push(options),
+  });
+  const board = completedChapter(state.board, {
+    tone: 'turbulent',
+    summary: '船队在险潮中找到新航路。',
+    payoffs: ['补好了航标。'],
+    aftermath: '潮水中还有动静。',
+  });
+  board.flags.push(
+    { id: 'supply', kind: 'cost', text: '灯油耗尽。' },
+    { id: 'ferry', kind: 'state', text: '船队已集结。' },
+    { id: 'clue', kind: 'clue', text: '新航路通往北岸。' },
+  );
+  map.open();
+  const mapEnding = find((e) => e.className === 'sg-settled');
+  const mapContent = [...mapEnding.descendants()];
+  assert.ok(mapContent.some((e) => e.dataset.tone === 'turbulent' && e.textContent === '🔥 险变收束'));
+  assert.ok(mapContent.some((e) => e.textContent === '船队在险潮中找到新航路。'));
+  assert.ok(mapContent.some((e) => e.textContent === '潮水中还有动静。'));
+  byText('开启下一章新副本').click();
+
+  const toggle = () => control('继承上一章结局与未解遗留');
+  assert.equal(toggle()?.checked, true);
+  const preview = find((e) => e.className === 'sg-inheritance-preview');
+  const previewText = [...preview.descendants()].map((e) => e.textContent ?? '').join(' ');
+  assert.match(previewText, /雾港来信.*点亮海灯.*险变收束.*1 项未解代价/);
+  state.revision = 'settle';
+  board.flags.push({ id: 'cargo', kind: 'cost', text: '货物被扣留。' });
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(starts[0]?.carryOver, {
+    chapterTitle: '雾港来信',
+    endingTitle: '点亮海灯',
+    tone: 'turbulent',
+    toneLabel: '险变收束',
+    summary: '船队在险潮中找到新航路。',
+    aftermath: '潮水中还有动静。',
+    unresolvedCosts: ['灯油耗尽。', '货物被扣留。'],
+    keyStates: ['船队已集结。', '新航路通往北岸。'],
+  });
+
+  map.start();
+  toggle().checked = false;
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.equal(Object.hasOwn(starts[1], 'carryOver'), false);
+
+  map.start();
+  board.status = 'active';
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.equal(Object.hasOwn(starts[2], 'carryOver'), false);
+
+  map.start();
+  assert.equal(toggle(), undefined);
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.equal(Object.hasOwn(starts[3], 'carryOver'), false);
+});
+
+test('后来继续聊天时结局报告固定在结局楼，无锚点时只在地图展示', (t) => {
+  const { body, find } = installDOM(t);
+  const ending = new Element('div'), later = new Element('div');
+  const anchor = new Map([[1, ending], [2, later]]);
+  for (const element of anchor.values()) element.after = report => element.append(report);
+  body.append(ending, later);
+  const query = document.querySelector;
+  document.querySelector = selector => {
+    const match = selector.match(/^#chat \.mes\[mesid="(\d+)"\] \.mes_text$/);
+    return match ? anchor.get(Number(match[1])) : query(selector);
+  };
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+  });
+  const ctx = {
+    chatId: 'port', chat: [{}, { mes: '海灯亮了。' }, { mes: '你还想在港口看看吗？' }],
+    extensionSettings: {}, setExtensionPrompt() {},
+  };
+  append(ctx.chat[0], { kind: 'start', id: 'start', board: fixture() });
+  append(ctx.chat[1], {
+    kind: 'turn',
+    id: 'ending',
+    base: 'start',
+    decision: verdict('skip', {
+      target: 'beacon',
+      recap: '穿过封锁。',
+      details: [detail('beacon')],
+      outcome: { tone: 'complete', summary: '归港成功。', payoffs: ['海灯重亮。'], aftermath: '新航线开放。' },
+    }),
+  });
+  const app = mount({ context: () => ctx });
+  const report = () => find((e) => e.className === 'sg-route-bar');
+  assert.equal(report()?.parentNode, ending);
+  app.render();
+  assert.equal(report()?.parentNode, ending);
+  assert.deepEqual(later.children, []);
+  anchor.delete(1);
+  app.render();
+  assert.equal(report(), undefined);
+  app.map.open();
+  assert.ok(find((e) => e.className === 'sg-settled'));
 });

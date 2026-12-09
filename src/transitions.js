@@ -1,5 +1,6 @@
 import {
   MAX_NODES_PER_LAYER,
+  OUTCOMES,
   anchors,
   check,
   copyModelObject,
@@ -30,12 +31,19 @@ function cleanUpdates(r) {
 }
 export function cleanDecision(raw) {
   const r = copyModelObject(raw);
-  dropBlank(r, ['entryModifier', 'edgeId', 'target', 'recap', 'node', 'links', 'replacement']);
+  dropBlank(r, ['entryModifier', 'edgeId', 'target', 'recap', 'node', 'links', 'replacement', 'outcome']);
   if (r.route === 'wildcard' || r.route === 'replan') {
     dropBlank(r, ['choices']);
     if (!Object.hasOwn(r, 'choices')) r.choices = [];
   }
   cleanUpdates(r);
+  if (object(r.outcome)) {
+    dropBlank(r.outcome, ['aftermath']);
+    if (Array.isArray(r.outcome.payoffs)) {
+      r.outcome.payoffs = r.outcome.payoffs.filter((item) =>
+        item != null && (typeof item !== 'string' || string(item)));
+    }
+  }
   if (r.route === 'wildcard') {
     cleanNode(r.node);
     if (Array.isArray(r.links)) r.links.forEach(cleanEdge);
@@ -214,14 +222,6 @@ function settle(b, old, target, selected, r) {
   for (const n of Object.values(b.nodes)) {
     if (remaining.has(n.id) || ['completed', 'current', 'missed'].includes(n.status)) continue;
     n.status = 'missed';
-    if (n.layer === target.layer && outgoing(b, old.id).some((e) => e.to === n.id)) {
-      const label = n.type === 'mystery' || n.hiddenEnding ? '一条未知路径' : n.title;
-      b.flags.push({
-        id: 'miss_' + b.replanCount + '_' + Object.keys(b.nodes).indexOf(n.id),
-        kind: 'cost',
-        text: '错过了' + label + '的机会。',
-      });
-    }
   }
   if (selected?.opportunityCost)
     b.flags.push({
@@ -233,6 +233,15 @@ function settle(b, old, target, selected, r) {
   b.currentNodeId = target.id;
   if (r.entryModifier) target.entryModifier = r.entryModifier;
   if (target.type === 'ending') b.status = 'completed';
+}
+function validateOutcome(outcome) {
+  check(object(outcome), '进入终点格需要终局裁决 outcome');
+  fields(outcome, ['tone', 'summary', 'payoffs'], ['aftermath']);
+  check(typeof outcome.tone === 'string' && Object.hasOwn(OUTCOMES, outcome.tone), '终局成色无效');
+  check(string(outcome.summary), '终局摘要不能为空');
+  check(Array.isArray(outcome.payoffs) && outcome.payoffs.length >= 1 &&
+    outcome.payoffs.length <= 3 && outcome.payoffs.every(string), '终局需要 1–3 条有效的必兑现因果');
+  if (Object.hasOwn(outcome, 'aftermath')) check(string(outcome.aftermath), '下章余波应为文本');
 }
 function mergeFlags(b, delta) {
   for (const f of delta) {
@@ -262,14 +271,14 @@ export function settleBoard(before, result) {
   current.recap = r.recap;
   return b;
 }
-export function transition(before, decision) {
+export function transition(before, decision, { fromHistory = false } = {}) {
   check(before?.status === 'active', '本章已结束');
   const r = cleanDecision(decision);
   const extras = {
     stay: [],
     refresh: [],
-    align: ['target', 'edgeId', 'recap', 'entryModifier'],
-    skip: ['target', 'recap', 'entryModifier'],
+    align: ['target', 'edgeId', 'recap', 'entryModifier', 'outcome'],
+    skip: ['target', 'recap', 'entryModifier', 'outcome'],
     wildcard: ['node', 'links', 'recap', 'entryModifier'],
     replan: ['replacement', 'recap', 'entryModifier'],
   };
@@ -330,10 +339,18 @@ export function transition(before, decision) {
       check(routes(b).length, '重绘后没有可选出口');
       return b;
     }
+    const target = b.nodes[key];
+    if (target.type === 'ending') {
+      // Older saved turns replay the original ending without inventing a verdict.
+      if (!fromHistory || Object.hasOwn(decision, 'outcome')) {
+        validateOutcome(r.outcome);
+        b.outcome = structuredClone(r.outcome);
+      }
+    } else check(!Object.hasOwn(r, 'outcome'), '只有进入终点格才能提交 outcome');
     b.walkedEdges ??= [];
     const traversed = selected ?? outgoing(b, old.id).findLast((e) => e.to === key);
     if (traversed) b.walkedEdges.push(traversed.id);
-    settle(b, old, b.nodes[key], selected, r);
+    settle(b, old, target, selected, r);
   }
   hydrate(b, b.nodes[key], r);
   validateBoardGraph(b);

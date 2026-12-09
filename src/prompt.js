@@ -1,4 +1,4 @@
-import { LENGTHS, genreGuidance, getNodeMeta, resolveTemplate } from './types.js';
+import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, resolveTemplate } from './types.js';
 import { routes, visibleEnding } from './board.js';
 
 export function buildPrompt(b, settings = {}) {
@@ -13,6 +13,10 @@ export function buildPrompt(b, settings = {}) {
       : n.title + '：' + n.foreshadowHook,
   );
   const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => visibleEnding(b, n));
+  const outcome = b.status === 'completed' ? b.outcome : null;
+  const tone = outcome && getOutcomeMeta(outcome.tone);
+  const flagTexts = (isCost) => b.flags.filter((f) => (f.kind === 'cost') === isCost)
+    .map((f) => f.text).join('；') || '暂无';
   return [
     '【故事题材与风格红线】',
     genreGuidance(b.genre, b.genreRule),
@@ -30,12 +34,22 @@ export function buildPrompt(b, settings = {}) {
     n.script,
     '收束条件：' + n.goal,
     n.entryModifier && '特殊入场：' + n.entryModifier,
-    '世界标记与错失代价：' + (b.flags.map((f) => f.text).join('；') || '暂无'),
+    '已获得的状态与线索：' + flagTexts(false),
+    '已背负的未解代价：' + flagTexts(true),
+    ...(tone ? [
+      '【本章终局定调与必兑现因果】',
+      '结局成色：' + tone.join(' ') + ' —— ' + outcome.summary,
+      '以下前情因果必须在本楼终局冲突、对话或结果中正面兑现，严禁一笔带过或无视：',
+      ...outcome.payoffs.map((item, i) => (i + 1) + '、' + item),
+      outcome.aftermath && '留给下一章的余波与钩子：' + outcome.aftermath,
+    ] : []),
     '【下游直连路线伏笔预告（仅埋线、严禁提前进入）】',
     ...hooks,
     !hooks.length && '本楼收束，无需铺新路线。',
-    '【本章可能的结局】',
-    ends.map((n) => n.title).join(' / ') || '本章结局仍未揭晓。',
+    ...(b.status === 'active' ? [
+      '【本章可能的结局】',
+      ends.map((n) => n.title).join(' / ') || '本章结局仍未揭晓。',
+    ] : []),
   ]
     .filter(Boolean)
     .join('\n');

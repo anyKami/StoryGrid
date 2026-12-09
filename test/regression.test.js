@@ -16,7 +16,7 @@ import {
 import { requestJSON, testConnection, listModels } from '../src/llm.js';
 import { createDirector } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
-import { fixture, detail, advance, wild, verdict, replan, node, edge } from './fixture.js';
+import { fixture, detail, advance, wild, verdict, replan, node, edge, endingOutcome } from './fixture.js';
 
 test('HTTP 局域网浏览器缺少 randomUUID 时仍能创建操作编号', () => {
   const random = { getRandomValues: (buffer) => buffer.fill(171) };
@@ -109,7 +109,7 @@ test('未知格在入场时翻牌，条件标记点亮隐藏终点，结算后�
     ['beacon', 'cove'],
   );
   assert.equal(
-    transition(b, verdict('align', { target: 'cove', recap: '重订密约' })).status,
+    transition(b, verdict('align', { target: 'cove', recap: '重订密约', outcome: endingOutcome() })).status,
     'completed',
   );
 });

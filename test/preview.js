@@ -210,9 +210,22 @@ function decide(b, input, selected, refresh = false, signal) {
     });
     return writer.decide(b, input, selected, false, signal);
   }
+  const targetNode = b.nodes[target];
+  const selectedRoute = chosen === 'align' ? (selected ?? options[0]) : null;
+  const costs = b.flags.filter(f => f.kind === 'cost').map(f => f.text);
+  if (selectedRoute?.opportunityCost) costs.push(selectedRoute.opportunityCost);
+  const payoff = b.flags.find(f => f.kind === 'hidden_key')?.text ??
+    '众人循着早先辨认出的航路越过封锁。';
+  const outcome = targetNode.type === 'ending' ? {
+    tone: costs.length === 0 ? 'complete' : costs.length < 3 ? 'bittersweet' : 'turbulent',
+    summary: costs.length ? '雾港的危机暂时平息，但来时付出的代价改变了归途。' : '众人借着重亮的海灯平安抵岸。',
+    payoffs: [payoff, ...costs.slice(0, 2).map(cost => '抵岸时仍需面对这个后果：' + cost)],
+    aftermath: '远岸有人在寻找雾港的领航灯。',
+  } : null;
   return verdict(chosen, {
     ...common,
     target,
+    ...(outcome && { outcome }),
     details: detailsFor(b, [target, ...outgoing(b, target).map((e) => e.to)]),
     choices: choicesFor(b, outgoing(b, target)),
     ...(selected ? { edgeId: selected.id } : {}),
@@ -232,9 +245,14 @@ async function startChapter(options, signal) {
   const writer = createDirector(() => ctx, () => ctx.extensionSettings.storyGrid, async (_ctx, _settings, request) => {
     calls++;
     const map = promptSkeleton(request, '开局骨架：');
+    const carry = options.carryOver && promptSkeleton(request, '跨章遗留：');
+    const lingering = carry && (carry.aftermath || carry.unresolvedCosts[0]);
+    const opening = '海雾正在聚拢，码头外传来了新的求救信号。';
     return {
-      title: options.theme?.trim() || '潮路新章', premise: '海雾正在聚拢，码头外传来了新的求救信号。',
-      anchors, ...writingFor(map, true),
+      title: options.theme?.trim() || '潮路新章',
+      premise: carry ? carry.endingTitle + '之后，' + (lingering || carry.summary) + opening : opening,
+      anchors: lingering ? anchors.map(a => a.id === 'bottleneck' ? { ...a, description: lingering } : a) : anchors,
+      ...writingFor(map, true),
     };
   });
   return writer.start(options, signal);

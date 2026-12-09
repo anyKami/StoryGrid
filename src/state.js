@@ -43,22 +43,27 @@ export function replay(chat, until = chat.length - 1) {
   let board = null,
     revision = null,
     lastReview = null,
+    completedAt = null,
     moves = [];
-  for (const msg of chat.slice(0, Math.max(0, until + 1)))
+  for (let i = 0; i <= Math.min(chat.length - 1, until); i++) {
+    const msg = chat[i];
     for (const op of metadata(msg).ops ?? []) {
       if (op.kind === 'start') {
         if (Object.hasOwn(op, 'base') && op.base !== revision) continue;
         board = prepareBoard(op.board);
         moves = [];
         lastReview = null;
+        completedAt = null;
       } else {
         if (!board || op.base !== revision) continue;
         if (op.kind === 'undo') {
           if (!moves.length) continue;
-          ({ board, lastReview } = moves.pop());
+          ({ board, lastReview, completedAt } = moves.pop());
         } else if (op.kind === 'turn') {
-          const next = transition(board, op.decision);
-          if (board.currentNodeId !== next.currentNodeId || op.decision.route === 'replan') moves.push({ board, lastReview });
+          const next = transition(board, op.decision, { fromHistory: true });
+          if (board.currentNodeId !== next.currentNodeId || op.decision.route === 'replan')
+            moves.push({ board, lastReview, completedAt });
+          if (board.status !== 'completed' && next.status === 'completed') completedAt = i;
           if (op.decision.route !== 'refresh') {
             lastReview = {
               route: op.decision.route,
@@ -74,6 +79,7 @@ export function replay(chat, until = chat.length - 1) {
       }
       revision = op.id;
     }
-  return { board, revision, lastReview, canUndo: !!moves.length };
+  }
+  return { board, revision, lastReview, completedAt, canUndo: !!moves.length };
 }
 export const foldBoardState = (chat, until) => replay(chat, until).board;

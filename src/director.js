@@ -1,4 +1,4 @@
-import { prepareBoard, outgoing, visibleEnding } from './board.js';
+import { prepareBoard, outgoing, reachable, visibleEnding } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
@@ -216,6 +216,7 @@ export function isFastRoute(board, edge) {
   const target = board.nodes[edge.to];
   return (
     !!target?.hydrated &&
+    target.type !== 'ending' &&
     (target.type !== 'mystery' || !!target.revealed) &&
     outgoing(board, target.id).every((e) => board.nodes[e.to].hydrated && !e.pendingAction)
   );
@@ -259,6 +260,11 @@ export function createDirector(getContext, settings, request = requestJSON) {
       });
       const raw = copyModelObject(await ask([
         chapterInstructions({ genre, genreRule }), writingInstructions,
+        ...(options.carryOver ? [
+          '【上一章结局与跨章遗留】',
+          '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
+          '跨章遗留：' + JSON.stringify(options.carryOver),
+        ] : []),
         '输出 {title,premise,anchors,nodes,choices}。章节标题、开篇局势与三条世界锚点必填。',
         '主题偏好：' + (options.theme || '自由推演'), '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal));
@@ -308,21 +314,21 @@ export function createDirector(getContext, settings, request = requestJSON) {
     async settleReply(board, replyText, signal) {
       const current = board.nodes[board.currentNodeId];
       const exits = outgoing(board).map((edge) => ({ edge, node: board.nodes[edge.to] }));
-      const hiddenTargets = board.endingNodeIds.flatMap(id => {
+      const hiddenTargets = board.status === 'active' ? board.endingNodeIds.flatMap(id => {
         const node = board.nodes[id];
-        if (!node.hiddenEnding || visibleEnding(board, node)) return [];
+        if (!node.hiddenEnding || node.status === 'missed' || visibleEnding(board, node)) return [];
         return endingConditions(board, id).map(conditionFlag => ({ id, unlockHint: node.unlockHint, conditionFlag }));
-      });
+      }) : [];
       const prompt = [
         chapterInstructions(board),
         '只结算这段已写完的正文。只返回单个 JSON 对象 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
-        '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
-        '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
+        '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
+        hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}] 或 choices:[{id,actionTitle,actionPrompt,opportunityCost?}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
         '以下是待提取事实的正文：' + replyText,
-      ].join('\n');
+      ].filter(Boolean).join('\n');
       return cleanSettlement(await request(getContext(), settings(), prompt, undefined, signal));
     },
     async decide(b, input, edge, refresh = false, signal, reviewReply) {
@@ -353,6 +359,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
         };
       }
       const candidate = !refresh && !edge ? replanCandidate(b) : null;
+      const reachableNodes = !refresh && !edge ? reachable(b, b.currentNodeId, true) : null;
+      const mayReachEnding = !refresh && (edge
+        ? b.nodes[edge.to]?.type === 'ending'
+        : b.endingNodeIds.some((id) => reachableNodes.has(id)));
       const r = cleanDecision(
         await ask(
           [
@@ -364,6 +374,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
             candidate && '重绘候选：' + compactSkeleton(candidate),
             'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
             '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
+            '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
+            ...(mayReachEnding ? [
+              '进入终点格必须额外返回 outcome:{tone,summary,payoffs,aftermath?}，其它情形不写 outcome。终点舞台保持原设定。',
+              '综合现有 flags 中的正面筹码、未解代价、本次实际损失和所选边的 opportunityCost 评定成色：complete（筹码得以兑现、几乎未留硬伤）、bittersweet（带着代价收束）、turbulent（严重代价或隐患在现场引发波折）。summary 写本次收束的具体落点。',
+              'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
+              '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
+            ] : []),
             'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,flavor,actionTitle,actionPrompt，可选 opportunityCost。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
             refresh
               ? '强制 route=refresh，flags 为空，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'

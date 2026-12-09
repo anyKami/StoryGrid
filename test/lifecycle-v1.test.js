@@ -7,7 +7,7 @@ import { createEngine } from '../src/interceptor.js';
 import { append, metadata, replay } from '../src/state.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS } from '../src/types.js';
-import { fixture, edge, detail, wild, verdict, advance } from './fixture.js';
+import { fixture, edge, detail, wild, verdict, advance, endingOutcome } from './fixture.js';
 
 import { chapterAnswer } from './writing-fixture.js';
 
@@ -93,7 +93,11 @@ function runGame({ postTurn = true, startAtInn = true } = {}) {
   let sequence = 0;
   const ctxFn = () => ctx,
     s = () => prefs;
-  const d = createDirector(ctxFn, s, async () => {
+  const d = createDirector(ctxFn, s, async (_context, _settings, prompt) => {
+    if (prompt.includes('玩家已锁定路线，强制 route=align、target=beacon')) {
+      calls.push('pre:ending');
+      return verdict('align', { target: 'beacon', recap: '抵达海灯。', outcome: endingOutcome() });
+    }
     calls.push('pre');
     return verdict('stay');
   });
@@ -145,11 +149,13 @@ test('楼后请求明确约束 JSON、叙事语言和标记字段', async () => 
   assert.match(prompt, /flag\.kind[^。\n]*只能[^。\n]*state[^。\n]*cost[^。\n]*clue[^。\n]*hidden_key/);
 });
 
-test('快路零发前请求；不阻塞正文，结算所得按 Swipe、撤销、删楼重放', async () => {
+test('终点走发前裁决；楼后结算不阻塞正文，所得按 Swipe、撤销、删楼重放', async () => {
   const g = runGame();
   await g.send('点亮海灯', g.find('inn_beacon'));
   const m = await g.receive('老船长交给我铜钥匙。');
-  assert.deepEqual(g.calls, []);
+  assert.deepEqual(g.calls, ['pre:ending']);
+  assert.equal(g.state().completedAt, 2);
+  assert.deepEqual(g.state().board.outcome, endingOutcome());
   assert.equal(g.post.length, 1);
   assert.ok(g.engine.settling);
   assert.ok(!g.state().board.flags.some(f => f.id === 'key'));
@@ -279,7 +285,7 @@ test('结算期间切聊天、Swipe、更换正文、写入新 revision 或继�
     if (['next', 'reset'].includes(change)) assert.equal(g.post[0].signal.aborted, true);
   }
 });
-test('编辑锁定可取消、清空或改写会释放，保留原句加台词仍走快路', async () => {
+test('编辑锁定可取消、清空或改写会释放，保留原句加台词仍按锁定路线裁决', async () => {
   for (const mode of ['cancel', 'clear', 'rewrite', 'append']) {
     const g = runGame(),
       route = g.find('inn_beacon');
@@ -288,7 +294,7 @@ test('编辑锁定可取消、清空或改写会释放，保留原句加台词�
     if (mode === 'cancel') g.engine.clearSelection();
     if (mode === 'clear') assert.ok(g.engine.updateDraft(''));
     await g.send(mode === 'append' ? route.actionPrompt + ' 我敲了三下门。' : '点燃狼烟');
-    assert.equal(g.calls.length, mode === 'append' ? 0 : 1);
+    assert.deepEqual(g.calls, [mode === 'append' ? 'pre:ending' : 'pre']);
   }
 });
 test('改写行动仅重合「前往」会走自由输入，四字连续或三成双字重合仍锁定', async () => {
@@ -302,7 +308,7 @@ test('改写行动仅重合「前往」会走自由输入，四字连续或三�
   for (const [original, draft, locked] of cases) {
     const g = runGame();
     await g.send(draft, { ...g.find('inn_beacon'), actionPrompt: original }, true);
-    assert.equal(g.calls.length, locked ? 0 : 1, draft);
+    assert.deepEqual(g.calls, [locked ? 'pre:ending' : 'pre'], draft);
     assert.equal(g.state().board.currentNodeId, 'inn');
     await g.receive('行动已记下。');
     assert.equal(g.state().board.currentNodeId, locked ? 'beacon' : 'inn', draft);

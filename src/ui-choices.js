@@ -1,6 +1,66 @@
-import { getFlavorMeta, getNodeMeta } from './types.js';
+import { getFlavorMeta, getNodeMeta, getOutcomeMeta } from './types.js';
 import { routes } from './board.js';
 import { el, button } from './dom.js';
+
+export function chapterCarryOver(board) {
+  if (board?.status !== 'completed') return null;
+  const ending = board.nodes[board.currentNodeId];
+  const outcome = board.outcome;
+  return {
+    chapterTitle: board.title,
+    endingTitle: ending.title,
+    tone: outcome?.tone ?? '',
+    toneLabel: getOutcomeMeta(outcome?.tone)?.[1] ?? '',
+    summary: outcome?.summary || ending.situation,
+    aftermath: outcome?.aftermath ?? '',
+    unresolvedCosts: board.flags.filter((flag) => flag.kind === 'cost').map((flag) => flag.text),
+    keyStates: board.flags
+      .filter((flag) => ['state', 'clue', 'hidden_key'].includes(flag.kind))
+      .map((flag) => flag.text),
+  };
+}
+
+export function outcomeBadge(tone) {
+  const meta = getOutcomeMeta(tone);
+  if (!meta) return null;
+  const badge = el('span', 'outcome-badge', meta.join(' '));
+  badge.dataset.tone = tone;
+  return badge;
+}
+
+function endingGroup(title, items, note) {
+  const group = el('section', 'ending-group');
+  group.append(el('h4', null, title));
+  if (items.length) {
+    const list = el('ul');
+    list.append(...items.map((text) => el('li', null, text)));
+    group.append(list);
+  }
+  if (note) group.append(el('p', null, note));
+  return group;
+}
+
+function endingReport(board, start) {
+  const { endingTitle, tone, summary, aftermath, unresolvedCosts, keyStates } = chapterCarryOver(board);
+  const report = el('section', 'ending-report');
+  const heading = el('header', 'outcome-head');
+  heading.append(el('strong', null, '👑 本章结局结算'));
+  const badge = outcomeBadge(tone);
+  if (badge) heading.append(badge);
+  report.append(heading, el('h3', 'ending-title', endingTitle), el('p', null, summary));
+
+  const groups = el('div', 'ending-groups');
+  const payoffs = board.outcome?.payoffs;
+  if (payoffs?.length) groups.append(endingGroup('终局兑现的因果', payoffs));
+  if (keyStates.length) groups.append(endingGroup('本章收获', keyStates));
+  groups.append(endingGroup(
+    '未解代价与下章余波',
+    unresolvedCosts,
+    aftermath || (unresolvedCosts.length ? '' : '本章未留明显隐患'),
+  ));
+  report.append(groups, button('开启下一章新副本', start));
+  return report;
+}
 
 export function fillRoute(edge, edit, { textarea, send, select, close }) {
   if (
@@ -36,12 +96,7 @@ export function renderChoices(anchor, b, actions) {
     return;
   }
   if (b.status === 'completed') {
-    bar.append(
-      el('strong', 'route-heading', getNodeMeta('ending', b.genre)[0] + ' 本章结局结算'),
-      el('p', null, b.nodes[b.currentNodeId].title),
-      ...b.flags.map((f) => el('small', 'summary-flag', f.text)),
-      button('开启下一章新副本', actions.start),
-    );
+    bar.append(endingReport(b, actions.start));
   } else {
     const selected = actions.selection;
     if (selected && b.nodes[selected.to]) {
