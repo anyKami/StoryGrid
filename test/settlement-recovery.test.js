@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createEngine } from '../src/interceptor.js';
+import { append, metadata, replay } from '../src/state.js';
+import { routes } from '../src/board.js';
+import { DEFAULTS } from '../src/types.js';
+import { detail, endingOutcome, fixture, verdict } from './fixture.js';
+
+const tick = () => new Promise(setImmediate);
+const keyResult = { recap: '船长交付了铜钥匙。', flags: [{ id: 'key', kind: 'hidden_key', text: '铜钥匙' }] };
+const approach = () => verdict('skip', {
+  target: 'inn', recap: '抵达驿站。', details: ['inn', 'beacon', 'cove'].map(detail),
+});
+function game({ postTurn = true, skip = false } = {}) {
+  const ctx = { chatId: 'harbor', chat: [{ mes: '港口开场。', swipe_id: 0 }] };
+  append(ctx.chat[0], { kind: 'start', id: 'start', board: fixture() });
+  const posts = [], warnings = [];
+  let sequence = 0, decisions = 0;
+  const engine = createEngine({
+    context: () => ctx, settings: () => ({ ...DEFAULTS, postTurn }),
+    director: {
+      decide: async () => { decisions++; if (skip) throw Error('跳过'); return approach(); },
+      settleReply: (board, text, signal) => new Promise(resolve => posts.push({ board, text, signal, resolve })),
+    },
+    inject() {}, save: async () => {}, changed() {},
+    onError: async () => 'skip', onStale: text => warnings.push(text),
+    uid: () => 'op-' + ++sequence,
+  });
+  async function firstReply() {
+    ctx.chat.push({ is_user: true, mes: '我前往驿站。' });
+    await engine.intercept('normal');
+    const reply = { mes: '船长递给我一把铜钥匙。', swipe_id: 0, swipe_info: [{}] };
+    ctx.chat.push(reply);
+    await engine.received(2, 'normal');
+    return reply;
+  }
+  return { ctx, engine, posts, warnings, firstReply, state: () => replay(ctx.chat), decisions: () => decisions };
+}
+
+test('续写完整正文重新结算，两次续写不重复位移且不会残留旧钥匙', async () => {
+  const g = game(), reply = await g.firstReply();
+  g.posts[0].resolve(keyResult);
+  await tick();
+  assert.deepEqual(routes(g.state().board).map(e => e.to), ['beacon', 'cove']);
+
+  await g.engine.intercept('continue');
+  reply.mes += '\n我谢过船长，把钥匙收入衣袋。';
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 2);
+  assert.equal(g.posts[1].text, reply.mes);
+  assert.deepEqual(g.posts[1].board.flags, [], '新结算从原位移后的棋盘开始，不夹带旧结算');
+  g.posts[1].resolve(keyResult);
+  await tick();
+  assert.deepEqual(g.state().board.flags.map(f => f.id), ['key']);
+  assert.equal(g.state().staleSettlement, null);
+
+  await g.engine.intercept('continue');
+  reply.mes += '\n钥匙随后落入海中，再也找不回来了。';
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 3);
+  g.posts[2].resolve({ recap: '钥匙落海。', flags: [] });
+  await tick();
+  assert.deepEqual(g.state().board.flags, []);
+  assert.deepEqual(routes(g.state().board).map(e => e.to), ['beacon']);
+  assert.equal(g.state().board.currentNodeId, 'inn');
+  assert.equal(metadata(reply).ops.filter(op => op.kind === 'turn').length, 1);
+  assert.equal(g.decisions(), 1);
+  await g.engine.received(2, 'continue');
+  assert.equal(g.posts.length, 3, '重复完成事件不会再次结算');
+});
+
+test('续写中止原楼尚在途的结算，旧结果晚到也不能覆盖完整正文', async () => {
+  const g = game(), reply = await g.firstReply();
+  await g.engine.intercept('continue');
+  assert.equal(g.posts[0].signal.aborted, true);
+  reply.mes += '\n我没有接下钥匙。';
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 2);
+  g.posts[0].resolve(keyResult);
+  g.posts[1].resolve({ recap: '拒绝了钥匙。', flags: [] });
+  await tick();
+  assert.deepEqual(g.state().board.flags, []);
+  assert.equal(metadata(reply).ops.filter(op => op.kind === 'settle').length, 1);
+  assert.equal(metadata(reply).ops.at(-1).text, reply.mes);
+});
+
+test('只有尾楼仍属于原回合时才接受续写结算，切换分支或附加操作均丢弃结果', async t => {
+  for (const change of ['chat', 'swipe', 'start', 'undo']) await t.test(change, async () => {
+    const g = game(), reply = await g.firstReply();
+    g.posts[0].resolve(keyResult);
+    await tick();
+    await g.engine.intercept('continue');
+    reply.mes += '\n我走向门外。';
+    await g.engine.received(2, 'continue');
+    await tick();
+    assert.equal(g.posts.length, 2);
+    if (change === 'chat') g.ctx.chatId = 'other';
+    if (change === 'swipe') reply.swipe_id = 1;
+    if (change === 'start') append(reply, { kind: 'start', id: 'new', base: g.state().revision, board: fixture() });
+    if (change === 'undo') append(reply, { kind: 'undo', id: 'undo', base: g.state().revision });
+    g.posts[1].resolve(keyResult);
+    await tick();
+    reply.swipe_id = 0;
+    assert.equal(metadata(reply).ops.filter(op => op.kind === 'settle').length, 1);
+  });
+});
+
+test('尾楼开启新章后续写，不会拿旧回合给新章节补结算', async () => {
+  const g = game(), reply = await g.firstReply();
+  g.posts[0].resolve(keyResult);
+  await tick();
+  const next = fixture(); next.id = 'next-chapter';
+  append(reply, { kind: 'start', id: 'new', base: g.state().revision, board: next });
+  await g.engine.intercept('continue');
+  reply.mes += '\n新的风暴在远方酝酿。';
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 1);
+  assert.equal(g.state().staleSettlement?.index, 2, '已有后续操作的旧正文发生实质变化时明确暂停，不把旧回合结算写进新章');
+  assert.equal(metadata(reply).ops.at(-1).id, 'new', '新章原记录保留，恢复旧正文即可重新接上');
+});
+
+test('纯换行格式和行尾空白变化复用原结算，不再请求模型', async () => {
+  const g = game(), reply = await g.firstReply();
+  reply.mes += '\n我将它握在掌心。';
+  // The first outstanding result belongs to the old text; generate the full-text settlement.
+  g.posts[0].resolve(keyResult);
+  await tick();
+  await g.engine.intercept('continue');
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 2);
+  g.posts[1].resolve(keyResult);
+  await tick();
+  const revision = g.state().revision;
+  await g.engine.intercept('continue');
+  reply.mes = '  ' + reply.mes.replaceAll('\n', ' \r\n') + ' \r\n';
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 2);
+  assert.equal(g.state().revision, revision);
+  assert.deepEqual(g.state().board.flags.map(f => f.id), ['key']);
+});
+
+test('跳过裁判和关闭楼后结算的回合在续写时不追加请求或位移', async () => {
+  for (const options of [{ postTurn: false }, { skip: true }]) {
+    const g = game(options), reply = await g.firstReply();
+    const count = metadata(reply).ops?.length ?? 0;
+    await g.engine.intercept('continue');
+    reply.mes += '\n我继续等候。';
+    await g.engine.received(2, 'continue');
+    await tick();
+    assert.equal(g.posts.length, 0);
+    assert.equal(metadata(reply).ops?.length ?? 0, count);
+    assert.equal(g.decisions(), 1);
+  }
+});
+
+function history() {
+  const chat = [{ mes: '开局。' }, { is_user: true, mes: '去驿站。' },
+    { mes: '船长给了我钥匙。\n我收下它。', swipe_id: 0 },
+    { is_user: true, mes: '去沉船。' }, { mes: '抵达密约之地。', swipe_id: 0 }];
+  append(chat[0], { kind: 'start', id: 'start', board: fixture() });
+  append(chat[2], { kind: 'turn', id: 'turn', base: 'start', decision: approach() });
+  append(chat[2], { kind: 'settle', id: 'settle', base: 'turn', text: chat[2].mes, result: keyResult });
+  append(chat[4], { kind: 'turn', id: 'ending', base: 'settle',
+    decision: verdict('align', { target: 'cove', recap: '用钥匙进入沉船。', outcome: endingOutcome() }) });
+  const next = fixture(); next.id = 'next-chapter';
+  append(chat[4], { kind: 'start', id: 'next', base: 'ending', board: next });
+  return chat;
+}
+
+test('历史回复仅整理CRLF与边缘空白时，钥匙和后续新章完整重放', () => {
+  const chat = history();
+  chat[2].mes = '\n' + chat[2].mes.replaceAll('\n', ' \r\n') + ' \n';
+  const state = replay(chat);
+  assert.equal(state.revision, 'next');
+  assert.equal(state.board.id, 'next-chapter');
+  assert.equal(state.staleSettlement, null);
+});
+
+test('实质改写历史正文明确暂停依赖链，恢复原文即可找回后续新章', () => {
+  const chat = history(), original = chat[2].mes;
+  chat[2].mes = '船长拒绝交出钥匙。';
+  const state = replay(chat);
+  assert.equal(state.staleSettlement?.index, 2);
+  assert.equal(state.staleSettlement?.base, 'turn');
+  assert.equal(state.revision, 'turn');
+  assert.equal(state.board.currentNodeId, 'inn');
+  assert.deepEqual(state.board.flags, []);
+  assert.equal(metadata(chat[4]).ops.at(-1).id, 'next');
+  chat[2].mes = original;
+  assert.equal(replay(chat).board.id, 'next-chapter');
+  assert.equal(replay(chat).staleSettlement, null);
+});
+
+test('过期结算时不判路或复用旧receipt，明确开启新章才恢复棋盘操作', async () => {
+  const g = game(), reply = await g.firstReply();
+  g.posts[0].resolve(keyResult);
+  await tick();
+  reply.mes = '船长拒绝交出钥匙。';
+  g.ctx.chat.push({ is_user: true, mes: '我向门口走去。' });
+  await g.engine.intercept('normal');
+  assert.equal(g.decisions(), 1);
+  assert.equal(g.warnings.length, 1);
+  assert.equal(metadata(g.ctx.chat.at(-1)).receipt, undefined);
+  const next = fixture(); next.id = 'explicit-new-chapter';
+  append(g.ctx.chat.at(-1), { kind: 'start', id: 'fresh', base: g.state().revision, board: next });
+  assert.equal(g.state().staleSettlement, null);
+  assert.equal(g.state().board.id, 'explicit-new-chapter');
+  assert.equal(metadata(reply).ops.length, 2, '旧记录仍完整保留');
+});

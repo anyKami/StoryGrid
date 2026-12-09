@@ -38,12 +38,18 @@ export function append(message, record) {
       ops: [...(metadata(message).ops ?? []), record],
     });
 }
+export function sameSettlementText(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  const normalize = (text) => text.replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
+  return normalize(left) === normalize(right);
+}
 // until is an inclusive message index. Receipts on user messages never advance the board.
 export function replay(chat, until = chat.length - 1) {
   let board = null,
     revision = null,
     lastReview = null,
     completedAt = null,
+    staleSettlement = null,
     moves = [];
   for (let i = 0; i <= Math.min(chat.length - 1, until); i++) {
     const msg = chat[i];
@@ -54,8 +60,12 @@ export function replay(chat, until = chat.length - 1) {
         moves = [];
         lastReview = null;
         completedAt = null;
+        staleSettlement = null;
       } else {
         if (!board || op.base !== revision) continue;
+        // A different full-text settlement on this same reply may repair the chain.
+        // Other dependent operations must not run against facts removed by an edit.
+        if (staleSettlement && !(op.kind === 'settle' && staleSettlement.index === i)) continue;
         if (op.kind === 'undo') {
           if (!moves.length) continue;
           ({ board, lastReview, completedAt } = moves.pop());
@@ -73,13 +83,17 @@ export function replay(chat, until = chat.length - 1) {
           }
           board = next;
         } else if (op.kind === 'settle') {
-          if (op.text !== msg.mes) continue;
+          if (!sameSettlementText(op.text, msg.mes)) {
+            staleSettlement = { index: i, base: op.base };
+            continue;
+          }
           board = settleBoard(board, op.result);
+          staleSettlement = null;
         } else continue;
       }
       revision = op.id;
     }
   }
-  return { board, revision, lastReview, completedAt, canUndo: !!moves.length };
+  return { board, revision, lastReview, completedAt, staleSettlement, canUndo: !!moves.length };
 }
 export const foldBoardState = (chat, until) => replay(chat, until).board;
