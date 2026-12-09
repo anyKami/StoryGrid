@@ -281,7 +281,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ...(avoidTitles.length ? [
           '避开这些已经推荐过的方向，构思新的切入点：' + JSON.stringify(avoidTitles),
         ] : []),
-        '输出结构为 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}，严格 3 项。',
+        '字段结构示意 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}。实际输出的键名和字符串值必须使用双引号，recommendations 严格为 3 项。',
         '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
         'title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
       ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
@@ -326,7 +326,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
-        '输出 {title,premise,anchors,nodes,choices}。章节标题、开篇局势与三条世界锚点必填。',
+        '字段结构示意 {title,premise,anchors,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
         ...(string(options.direction?.title) && string(options.direction?.summary) ? [
           '【已选定剧情方向】',
           '以所选标题和简介作为本章开篇切入点和主基调。继续保留中远层迷雾，并为同章各终点设计不同的实际成果或取舍。',
