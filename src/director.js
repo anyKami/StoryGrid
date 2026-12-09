@@ -313,7 +313,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
     },
     async settleReply(board, replyText, signal) {
       const current = board.nodes[board.currentNodeId];
-      const exits = outgoing(board).map((edge) => ({ edge, node: board.nodes[edge.to] }));
+      const exits = outgoing(board).map((edge) => {
+        const target = board.nodes[edge.to];
+        const node = target.type === 'mystery' && !target.revealed
+          ? { id: target.id, type: 'mystery', revealed: false }
+          : target;
+        return { edge, node };
+      });
       const hiddenTargets = board.status === 'active' ? board.endingNodeIds.flatMap(id => {
         const node = board.nodes[id];
         if (!node.hiddenEnding || node.status === 'missed' || visibleEnding(board, node)) return [];
@@ -325,7 +331,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
-        '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}] 或 choices:[{id,actionTitle,actionPrompt,opportunityCost?}]。不能移动、创建新边或改写历史。',
+        board.status === 'active' && exits.length &&
+          '即使发前裁决为 stay，也要用正文结束时的实际位置、目标和阻碍核对现有行动。若玩家已完成旧行动（包括正文确认此前已完成），或已发生的事件改变局势、使旧行动失效，必须用 choices 改写受影响的可用出口。放弃重复已完成的步骤，从正文结尾的局势出发，仍通向同一个下格。',
+        board.status === 'active' && exits.length &&
+          '普通对话、回忆或设想没有改变行动条件时，保留原选项，不返回这些边的 choices。只改写受影响的可用边或本楼刚解锁的边。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，原样使用 exits 中的 edge.id。仍有具体代价时写新代价，旧代价已不适用且没有新代价时写 opportunityCost:null。',
+        '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
+        '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
         '以下是待提取事实的正文：' + replyText,
       ].filter(Boolean).join('\n');

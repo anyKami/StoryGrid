@@ -1,4 +1,4 @@
-import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, resolveTemplate } from './types.js';
+import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, resolveTemplate, string } from './types.js';
 import { routes, visibleEnding } from './board.js';
 
 export function buildPrompt(b, settings = {}) {
@@ -31,6 +31,7 @@ export function buildPrompt(b, settings = {}) {
     type[1] + ' · ' + n.title,
     resolveTemplate(settings, n.type, b.genre),
     n.situation,
+    string(n.recap) && '本格最新进展（以本段为准承接）：' + n.recap,
     n.script,
     '收束条件：' + n.goal,
     n.entryModifier && '特殊入场：' + n.entryModifier,

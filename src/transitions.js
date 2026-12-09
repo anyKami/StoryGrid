@@ -25,9 +25,16 @@ import {
 export function cleanActionText(action) {
   dropBlank(action, ['actionTitle', 'actionPrompt', 'opportunityCost']);
 }
-function cleanUpdates(r) {
+function cleanUpdates(r, { allowCostRemoval = false } = {}) {
   if (Array.isArray(r.details)) r.details.forEach((d) => dropBlank(d, ['title', 'situation']));
-  if (Array.isArray(r.choices)) r.choices.forEach(cleanActionText);
+  if (Array.isArray(r.choices)) for (const choice of r.choices) {
+    const cost = choice?.opportunityCost;
+    if (allowCostRemoval && object(choice) && Object.hasOwn(choice, 'opportunityCost') &&
+      (cost === null || (typeof cost === 'string' && !cost.trim()))) {
+      choice.opportunityCost = null;
+      dropBlank(choice, ['actionTitle', 'actionPrompt']);
+    } else cleanActionText(choice);
+  }
 }
 export function cleanDecision(raw) {
   const r = copyModelObject(raw);
@@ -98,12 +105,12 @@ function applyUpdates(board, target, result, allowTarget) {
   for (const e of result.choices) {
     fields(e, ['id', 'actionTitle', 'actionPrompt'], ['opportunityCost']);
     const existing = children.find((x) => x.id === e.id);
-    check(
-      existing && near.has(existing.to) && !used.has(e.id) && Object.values(e).every(string),
-      '路线填活内容无效',
-    );
+    const validText = Object.entries(e).every(([key, value]) =>
+      (key === 'opportunityCost' && value === null) || string(value));
+    check(existing && near.has(existing.to) && !used.has(e.id) && validText, '路线填活内容无效');
     used.add(e.id);
     Object.assign(existing, e);
+    if (e.opportunityCost === null) delete existing.opportunityCost;
     delete existing.pendingAction;
   }
   return { near, seen };
@@ -258,7 +265,7 @@ export function cleanSettlement(result) {
   check(string(r.recap), '缺少本格小结');
   r.details ??= [];
   r.choices ??= [];
-  cleanUpdates(r);
+  cleanUpdates(r, { allowCostRemoval: true });
   return r;
 }
 export function settleBoard(before, result) {

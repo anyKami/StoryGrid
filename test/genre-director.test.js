@@ -324,7 +324,7 @@ test('楼后结算在起点按远处两个隐藏终点的信物独立解锁', as
   for (let i = 0; i <= targets.length; i++) {
     model.answer = prompt => {
       const { hiddenTargets, exits } = promptData(prompt, '当前局势：');
-      assert.ok(exits.every(e => e.node.layer === 1));
+      assert.ok(exits.every(({ edge, node }) => node.id === edge.to && board.nodes[node.id].layer === 1));
       assert.deepEqual(hiddenTargets, i < 2 ? targets.slice(i) : undefined);
       if (i === 2) return { flags: [], recap: '信物已集齐。' };
       assert.match(prompt, /conditionFlag.*flag\.id.*hidden_key/);
@@ -337,6 +337,31 @@ test('楼后结算在起点按远处两个隐藏终点的信物独立解锁', as
     board = settleBoard(board, settlement);
     assert.ok(visibleEnding(board, board.nodes[hidden[0].id]));
     assert.equal(visibleEnding(board, board.nodes[hidden[1].id]), i >= 1);
+  }
+});
+
+test('楼后裁判只看到未翻牌未知格的公开信息，翻牌后可读取完整场景', async () => {
+  const { director, model } = directorMock();
+  const b = prepareBoard(fixture());
+  const target = b.nodes.ferry;
+  const secret = {
+    title: '暗舱代理人的真名',
+    situation: '守在暗舱的是伪装的船主。',
+    script: '谈判结束后亮出私印。',
+    goal: '查明船主的真实身份。',
+    foreshadowHook: '封漆刻着私印图案。',
+  };
+  Object.assign(target, secret);
+  model.answer = () => ({ flags: [], recap: '在岸边听见一阵水声。' });
+  for (const revealed of [false, true]) {
+    target.revealed = revealed;
+    await director.settleReply(b, '在岸边听见一阵水声。');
+    const prompt = model.prompts.at(-1);
+    const { edge, node } = promptData(prompt, '当前局势：').exits.find(exit => exit.edge.to === target.id);
+    assert.equal(edge.id, 'dock_ferry');
+    assert.match(prompt, /未翻牌未知格.*行动与代价只能描写可观察到的外部迹象.*严禁提前揭露/);
+    for (const value of Object.values(secret)) assert.equal(prompt.includes(value), revealed, value);
+    assert.deepEqual(node, revealed ? target : { id: target.id, type: 'mystery', revealed: false });
   }
 });
 

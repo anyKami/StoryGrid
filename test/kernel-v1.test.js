@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareBoard, routes, validateBoardGraph } from '../src/board.js';
 import { cleanDecision, settleBoard, transition } from '../src/transitions.js';
+import { buildPrompt } from '../src/prompt.js';
 import { advance, detail, edge, fixture, replan, verdict, wild, endingOutcome } from './fixture.js';
 
 test('开局清洗可选空值并保留严格的必填及未知字段校验', () => {
@@ -115,6 +116,41 @@ test('正文结算即时解锁，允许补直接后继并保留战报直至隐�
   const final = settleBoard(end, { flags: [], recap: '兑现密约。', details: null, choices: '' });
   assert.equal(final.nodes.cove.recap, '兑现密约。');
   assert.deepEqual(final.nodes.inn, end.nodes.inn);
+});
+
+test('楼后改写可以明确移除旧代价，省略代价仍保留原值', () => {
+  const b = prepareBoard(fixture());
+  const exit = routes(b)[0];
+  const choice = { id: exit.id, actionTitle: '从侧门前往钟楼', actionPrompt: '我从侧门绕向钟楼。' };
+  const result = { recap: '新路口已经打开。', flags: [], choices: [choice] };
+  assert.equal(routes(settleBoard(b, result))[0].opportunityCost, exit.opportunityCost);
+  for (const opportunityCost of [null, '', '   ']) {
+    const action = { ...choice, opportunityCost };
+    const cleared = settleBoard(b, { ...result, choices: [action] });
+    assert.equal(Object.hasOwn(routes(cleared)[0], 'opportunityCost'), false, JSON.stringify(opportunityCost));
+    assert.equal(action.opportunityCost, opportunityCost);
+    const refresh = transition(b, verdict('refresh', { choices: [action] }));
+    assert.equal(routes(refresh)[0].opportunityCost, exit.opportunityCost);
+  }
+  assert.equal(routes(b)[0].opportunityCost, '渡船会在交涉时离岸。');
+  for (const opportunityCost of [false, 10, {}])
+    assert.throws(() => settleBoard(b, { ...result, choices: [{ ...choice, opportunityCost }] }), /路线填活内容无效/);
+});
+
+test('继续留格时正文提示在旧局势后直接承接本格最新摘要', () => {
+  const b = transition(prepareBoard(fixture()), advance());
+  const n = b.nodes[b.currentNodeId];
+  const header = '本格最新进展（以本段为准承接）：';
+  const entryPrompt = buildPrompt(b);
+  assert.ok(!entryPrompt.includes(header));
+  assert.equal(buildPrompt({ ...b, nodes: { ...b.nodes, [n.id]: { ...n, recap: '   ' } } }), entryPrompt);
+
+  const initial = settleBoard(b, { flags: [], recap: '众人还在旧街。' });
+  const latest = '玩家已经离开旧街，正躲在木栅栏后。';
+  const settled = settleBoard(transition(initial, verdict('stay')), { flags: [], recap: latest });
+  const prompt = buildPrompt(transition(settled, verdict('stay')));
+  assert.ok(prompt.includes(n.situation + '\n' + header + latest + '\n' + n.script));
+  assert.ok(!prompt.includes(initial.nodes[n.id].recap));
 });
 
 test('楼后结算不能改写当前位置、历史、远端节点或外层出边', () => {

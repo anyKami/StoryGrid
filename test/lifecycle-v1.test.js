@@ -256,6 +256,111 @@ test('常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏�
   assert.equal(board().flags.find((flag) => flag.id === 'key').kind, 'hidden_key');
 });
 
+test('手机复现：自由输入留在旧货摊格，楼后只改写已经失效的行动', async (t) => {
+  const oldTitle = '清账收货并顺东侧灰篷车辙撤往雾线边缘';
+  const newTitle = '避开茶棚眼线，沿木栅栏外的坡道接近日晷';
+  const plotAdvance = '卡米已买下青铜护腕和弩矢，带菲碧离开旧货摊，抵达营地东侧木栅栏。茶棚的眼线正在逼近，栅栏外有通往日晷方尖碑的坡道和一座坍塌涵洞。';
+  const situations = [
+    { label: '买下护腕并离开后改写旧路线', text: plotAdvance, changed: true },
+    { label: '未执行原行动但阻碍已改变时改写', text: '茶棚眼线已经封锁灰篷车辙，退到东侧木栅栏后只剩通往日晷方尖碑的坡道可走。', changed: true },
+    { label: '只讨论菲碧的目的时保留原路线', text: '菲碧解释她仍是为探查遗物而来。两人仍在旧货摊，交易尚未开始，东侧去路未变。', changed: false },
+  ];
+  for (const sample of situations) await t.test(sample.label, async () => {
+    const raw = fixture();
+    raw.title = '雾起阿莫迪亚：外郭迷踪';
+    raw.nodes.n2_4 = { ...raw.nodes.inn, id: 'n2_4', title: '旧货摊角的断纹交易', situation: '旧货摊上摆着待出售的青铜护腕。' };
+    delete raw.nodes.inn;
+    for (const e of raw.edges) {
+      if (e.from === 'inn') e.from = 'n2_4';
+      if (e.to === 'inn') e.to = 'n2_4';
+    }
+    const exit = raw.edges.find(e => e.id === 'inn_beacon');
+    Object.assign(exit, {
+      id: 'n2_4-beacon',
+      actionTitle: oldTitle,
+      actionPrompt: '我付清护腕的账款，收货后带菲碧沿东侧灰篷车辙离开旧货摊。',
+      opportunityCost: '在摊位等候交货会被茶棚眼线盯上。',
+    });
+    const ctx = { chatId: 'amodia', chat: [{}] };
+    append(ctx.chat[0], { kind: 'start', id: 'start', board: raw });
+    const previousReply = { mes: sample.text === plotAdvance
+      ? '两人收好买下的青铜护腕，已经到了营地东侧木栅栏。'
+      : '菲碧和卡米在旧货摊查看青铜护腕。' };
+    ctx.chat.push(previousReply);
+    append(previousReply, {
+      kind: 'turn', id: 'arrive', base: 'start',
+      decision: verdict('skip', {
+        target: 'n2_4', recap: '从雾线抵达旧货摊。', details: [detail('n2_4'), detail('beacon'), detail('cove')]
+          .map(d => d.id === 'n2_4' ? { ...d, title: raw.nodes.n2_4.title, situation: raw.nodes.n2_4.situation } : d),
+      }),
+    });
+    const initial = replay(ctx.chat).board;
+    assert.deepEqual(routes(initial).map(e => e.actionTitle), [oldTitle]);
+    const topology = board => board.edges.map(({ id, from, to, flavor, conditionFlag }) => ({ id, from, to, flavor, conditionFlag }));
+
+    const report = { recap: sample.text, flags: [] };
+    const actionPrompt = '我带菲碧从东侧木栅栏撤开，避开茶棚眼线，沿坡道朝日晷方尖碑探路。';
+    const player = '（菲碧的目的是不是变了？我记得之前说的是要看看阿莫迪亚遗迹里出现的遗物，没有说要来找人啊）';
+    const calls = [], errors = [];
+    const d = createDirector(() => ctx, () => DEFAULTS, async (_ctx, _s, prompt) => {
+      const prefix = '当前局势：';
+      const scene = prompt.split('\n').find(line => line.startsWith(prefix));
+      if (!scene) {
+        calls.push('turn');
+        assert.ok(prompt.includes('玩家输入：' + player));
+        return verdict('stay', { flags: sample.text === plotAdvance
+          ? [{ id: 'bought_bracers', kind: 'state', text: '已购得青铜护腕与弩矢，并退至东侧木栅栏。' }] : [] });
+      }
+      calls.push('settle');
+      const { current, exits } = JSON.parse(scene.slice(prefix.length));
+      assert.equal(current.id, 'n2_4');
+      assert.equal(exits.find(({ edge }) => edge.id === exit.id).edge.actionTitle, oldTitle);
+      assert.ok(prompt.includes(sample.text));
+      assert.match(prompt, /已完成旧行动.*改变局势.*choices/);
+      assert.match(prompt, /普通对话.*保留原选项/);
+      return sample.changed ? {
+        ...report, choices: [{ id: exit.id, actionTitle: newTitle, actionPrompt, opportunityCost: null }],
+      } : report;
+    });
+    let sequence = 0;
+    const engine = createEngine({
+      context: () => ctx, settings: () => DEFAULTS, director: d,
+      inject() {}, save: async () => {}, changed() {},
+      onError: assert.fail, onSettlementError: err => errors.push(err),
+      uid: () => 'op' + ++sequence,
+    });
+    ctx.chat.push({ is_user: true, mes: player });
+    await engine.intercept();
+    const reply = { mes: sample.text, swipe_id: 0, swipe_info: [{}, {}] };
+    ctx.chat.push(reply);
+    await engine.received(ctx.chat.length - 1, 'normal');
+    await nextTask();
+    assert.deepEqual(calls, ['turn', 'settle']);
+    if (errors.length) throw errors[0];
+    const ops = metadata(reply).ops;
+    assert.deepEqual(ops.map(op => op.kind), ['turn', 'settle']);
+    assert.equal(ops[0].decision.route, 'stay');
+    assert.deepEqual(ops[0].decision.choices, []);
+    const { board } = replay(ctx.chat);
+    assert.equal(board.currentNodeId, 'n2_4');
+    assert.deepEqual(board.walkedEdges, initial.walkedEdges);
+    assert.deepEqual(topology(board), topology(initial));
+    assert.deepEqual(board.anchors, initial.anchors);
+    assert.equal(board.nodes.n2_4.recap, sample.text);
+    const [next] = routes(board);
+    if (sample.changed) {
+      assert.equal(next.actionTitle, newTitle);
+      assert.equal(next.actionPrompt, actionPrompt);
+      assert.doesNotMatch(next.actionTitle + next.actionPrompt, /清账|付清|收货/);
+      assert.equal(Object.hasOwn(next, 'opportunityCost'), false);
+      reply.swipe_id = 1;
+      assert.deepEqual(routes(replay(ctx.chat).board), routes(initial));
+    } else {
+      assert.deepEqual(routes(board), routes(initial));
+    }
+  });
+});
+
 test('发前裁判失败并选择跳过时，正文不补调楼后结算', async () => {
   const g = runGame({ startAtInn: false });
   // The mock returns stay for a locked fog route, so the director rejects it.
