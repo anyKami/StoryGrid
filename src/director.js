@@ -2,7 +2,7 @@ import { prepareBoard, outgoing, reachable, visibleEnding } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
-  check, DEFAULTS, FLAVORS, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
+  check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, object, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata } from './state.js';
@@ -229,7 +229,7 @@ export function isFastRoute(board, edge) {
 }
 
 export function createDirector(getContext, settings, request = requestJSON) {
-  async function ask(prompt, signal) {
+  async function ask(prompt, signal, prefix = formats) {
     const ctx = getContext(),
       s = settings();
     const context = await withDeadline(
@@ -242,12 +242,58 @@ export function createDirector(getContext, settings, request = requestJSON) {
     return request(
       ctx,
       s,
-      formats + '\n' + prompt + '\n角色、世界书及近期对话：' + JSON.stringify(context),
+      prefix + '\n' + prompt + '\n角色、世界书及近期对话：' + JSON.stringify(context),
       undefined,
       signal,
     );
   }
   return {
+    async recommend(options = {}, signal) {
+      const s = settings();
+      const baseGenre = getGenre(options.baseGenre ?? s.genre).id;
+      const baseGenreRule = baseGenre === 'custom'
+        ? (options.baseGenreRule ?? s.customGenreRule ?? '').trim() : '';
+      const candidates = Object.values(GENRES)
+        .filter(({ id }) => id !== 'custom' && id !== baseGenre)
+        .map(({ id, name, rule }) => ({ id, name, rule }));
+      const avoidTitles = Array.isArray(options.avoidTitles)
+        ? options.avoidTitles.filter(string).map(title => title.trim()) : [];
+      const raw = copyModelObject(await ask([
+        '【开局剧情方向推荐】',
+        '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准，从当前人物处境提出 3 种不同的开篇切入点。',
+        '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
+        '第 1 项的 genre 原样采用基准流派，延续其基调。第 2、3 项各选一种自然贴合故事的候选流派，两个 genre 必须不同。',
+        '基准流派 id：' + baseGenre + '；基调：' + (baseGenreRule || GENRES[baseGenre].rule),
+        '候选流派：' + JSON.stringify(candidates),
+        ...(options.carryOver ? [
+          '自然承接上一章的结局、余波与未解代价，避免重演已结束的情节。',
+          '跨章遗留：' + JSON.stringify(options.carryOver),
+        ] : []),
+        ...(avoidTitles.length ? [
+          '避开这些已经推荐过的方向，构思新的切入点：' + JSON.stringify(avoidTitles),
+        ] : []),
+        '输出结构为 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}，严格 3 项。',
+        '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
+        'title 约 4–14 字。summary 用 1–2 句、约 35–80 字，只写开篇可感知的局势、诱因与氛围。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
+      ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
+      fields(raw, ['recommendations']);
+      check(Array.isArray(raw.recommendations) && raw.recommendations.length === 3, '应返回恰好 3 条剧情方向');
+      const items = raw.recommendations.map(value => {
+        const item = copyModelObject(value);
+        fields(item, ['genre', 'title', 'summary']);
+        if (typeof item.genre === 'string') item.genre = item.genre.trim().toLowerCase();
+        check(string(item.title) && string(item.summary), '剧情方向缺少有效标题或简介');
+        return item;
+      });
+      const [first, second, third] = items;
+      check(first.genre === baseGenre, '第 1 条剧情方向须延续基准流派');
+      const allowed = candidates.map(({ id }) => id);
+      check(allowed.includes(second.genre) && allowed.includes(third.genre) && second.genre !== third.genre,
+        '第 2、3 条剧情方向须采用不同的候选流派');
+      return items.map(({ genre, title, summary }, index) => ({
+        genre, title: title.trim(), summary: summary.trim(), continued: index === 0,
+      }));
+    },
     async start(options = {}, signal) {
       const s = settings();
       const preference = (value, fallback) => (value === '' ? undefined : value) ?? fallback;
@@ -272,7 +318,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
         '输出 {title,premise,anchors,nodes,choices}。章节标题、开篇局势与三条世界锚点必填。',
-        '主题偏好：' + (options.theme || '自由推演'), '开局骨架：' + compactSkeleton(map),
+        ...(string(options.direction?.title) && string(options.direction?.summary) ? [
+          '【已选定剧情方向】',
+          '以所选标题和简介作为本章开篇切入点和主基调。继续保留中远层迷雾，并为同章各终点设计不同的实际成果或取舍。',
+          JSON.stringify({ title: options.direction.title.trim(), summary: options.direction.summary.trim() }),
+        ] : ['主题偏好：' + (options.theme || '自由推演')]),
+        '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal));
       fields(raw, ['title', 'premise', 'anchors', 'nodes', 'choices']);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');

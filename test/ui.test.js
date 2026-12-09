@@ -10,7 +10,7 @@ import '../index.js';
 test('入口清单、版本、零依赖与移动端断点', async () => {
   const json = async (name) => JSON.parse(await readFile(new URL('../' + name, import.meta.url)));
   const [m, p] = await Promise.all([json('manifest.json'), json('package.json')]);
-  assert.equal(m.version, '1.1.3');
+  assert.equal(m.version, '1.2.0');
   assert.equal(m.version, p.version);
   assert.equal(m.generate_interceptor, 'storyGridInterceptor');
   assert.equal(p.type, 'module');
@@ -72,4 +72,17 @@ test('卡片主体点击发送一次，编辑锁定路线、聚焦且保留输�
   fillRoute(edge, true, opts);
   assert.deepEqual(calls, [edge.id, 'input', 'focus']);
   assert.throws(() => fillRoute(edge, false, { ...opts, send: { disabled: true } }));
+});
+
+test('推荐卡片桌面三列，720px 及以下改为单列', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sg-rec-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.match(css, /@media \(max-width: 720px\)\s*\{\s*\.sg-rec-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(css, /\.sg-rec-card\[data-selected='true'\]\s*\{[^}]*border-color:\s*var\(--sg-accent\)/);
+});
+
+test('模态框禁用按钮使用不可操作的光标', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  const disabled = css.match(/\.sg-modal button:disabled\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(disabled, /cursor:\s*not-allowed;/);
 });
