@@ -1,5 +1,6 @@
 import { prepareBoard } from './board.js';
 import { settleBoard, transition } from './transitions.js';
+import { object } from './types.js';
 
 export function operationId(random = globalThis.crypto) {
   if (random.randomUUID) return random.randomUUID();
@@ -56,6 +57,20 @@ export function sameSettlementText(left, right) {
   const normalize = (text) => text.replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
   return normalize(left) === normalize(right);
 }
+export function resettlementReply(chat, { board, revision, staleSettlement }) {
+  if (!board || !staleSettlement || staleSettlement.index !== chat.length - 1 ||
+      staleSettlement.base !== revision) return null;
+  const reply = chat.at(-1);
+  if (!reply || reply.is_user || reply.is_system || typeof reply.mes !== 'string') return null;
+  const text = reply.mes.trim();
+  if (!text || text === '...' || text === '…') return null;
+  const ops = metadata(reply).ops ?? [];
+  const baseIndex = ops.findIndex(op => op.id === revision);
+  if (baseIndex < 0 || ops.slice(baseIndex + 1).some(op => op.kind !== 'settle' || op.base !== revision))
+    return null;
+  return reply;
+}
+
 // until is an inclusive message index. Receipts on user messages never advance the board.
 export function replay(chat, until = chat.length - 1) {
   let board = null,
@@ -69,7 +84,9 @@ export function replay(chat, until = chat.length - 1) {
     for (const op of metadata(msg).ops ?? []) {
       if (op.kind === 'start') {
         if (Object.hasOwn(op, 'base') && op.base !== revision) continue;
-        board = prepareBoard(op.board);
+        const snapshot = op.board;
+        board = prepareBoard(object(snapshot) && !Object.hasOwn(snapshot, 'genre')
+          ? { ...snapshot, genre: 'adventure' } : snapshot);
         moves = [];
         lastReview = null;
         completedAt = null;

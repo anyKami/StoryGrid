@@ -1,9 +1,9 @@
 import { DEFAULTS, GENRES, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
 import { createEngine } from './src/interceptor.js';
-import { append, metadata, operationId, replay, rollbackOperation, writeMetadata } from './src/state.js';
+import { append, metadata, operationId, replay, resettlementReply, rollbackOperation, writeMetadata } from './src/state.js';
 import { buildPrompt } from './src/prompt.js';
-import { transition } from './src/transitions.js';
+import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
@@ -71,6 +71,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   const director = substitute ?? createDirector(context, settings);
   let map,
     manualRequest = null,
+    retryFeedback = null,
+    resettleFeedback = null,
     recommendRequest = null,
     recommendRevision = 0,
     probe = null,
@@ -83,7 +85,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     inject,
     save,
     onError: judgeError,
-    onStale: notice,
+    onStale: message => notice(canResettle(context().chat, state())
+      ? '本楼结算等待更新。可点击「按当前正文重新结算」、恢复原文或手动开启新副本。'
+      : message),
     onPersistenceError: report,
     onSettlementError: (error) => notice('本楼结算未写入：' + error.message),
     changed(route) {
@@ -166,6 +170,23 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (recommendRequest === controller) recommendRequest = null;
     }
   }
+  function canResettle(chat, snapshot) {
+    return typeof director.settleReply === 'function' && resettlementReply(chat, snapshot);
+  }
+  function settlementStatus(snapshot) {
+    if (!settings().enabled) return null;
+    const { chat, chatId } = context();
+    const reply = chat.at(-1);
+    const feedback = resettleFeedback?.chatId === chatId && resettleFeedback?.reply === reply &&
+      resettleFeedback?.swipe === reply?.swipe_id && resettleFeedback?.text === reply?.mes
+      ? resettleFeedback : null;
+    if (!feedback?.pending && !canResettle(chat, snapshot)) return null;
+    return {
+      action: () => resettleHere(reply),
+      pending: !!feedback?.pending || engine.settlingReply(reply),
+      feedback,
+    };
+  }
   async function manual(kind, options, signal) {
     signal?.throwIfAborted();
     check(!manualRequest && !generating, '请等待本轮操作结束');
@@ -173,9 +194,16 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const initial = context(),
       chatId = initial.chatId,
       anchor = initial.chat.at(-1),
-      { board, revision, canUndo, staleSettlement } = state();
+      snapshot = state(),
+      { board, revision, canUndo, staleSettlement } = snapshot;
+    const resettle = kind === 'resettle';
     check(anchor && chatId, '请先打开含有消息的角色聊天');
-    check(kind === 'start' || !staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
+    check(resettle ? canResettle(initial.chat, snapshot) : kind === 'start' || !staleSettlement,
+      '结算等待更新，请恢复原文或手动开启新副本');
+    if (resettle) check(!engine.settlingReply(anchor), '请等待本轮结算结束');
+    const user = resettle && initial.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system);
+    const turn = resettle && (metadata(anchor).turn ?? metadata(user).receipt);
+    const userText = user?.mes;
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
     if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
     const retry = kind === 'retryTurn';
@@ -206,36 +234,64 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           controller.signal,
         );
       }
-      let prompt;
+      function confirmCurrent() {
+        controller.signal.throwIfAborted();
+        const now = context();
+        const latest = state();
+        check(
+          !generating &&
+            now.chatId === chatId &&
+            now.chat.at(-1) === anchor &&
+            latest.revision === revision &&
+            (resettle ? canResettle(now.chat, latest) : kind === 'start' || !latest.staleSettlement) &&
+            anchor.swipe_id === swipe &&
+            (!(retry || resettle) || anchor.mes === replyText),
+          '聊天或棋盘已改变，本次结果已放弃',
+        );
+        return now;
+      }
+      let prompt, settlement;
       if (retry) {
         op.kind = 'turn';
         op.decision = await director.decide(board, skipped.input, null, false, controller.signal, replyText);
-        prompt = buildPrompt(transition(board, op.decision), settings());
+        confirmCurrent();
+        const next = transition(board, op.decision);
+        prompt = buildPrompt(next, settings());
+        if (settings().postTurn && director.settleReply) {
+          options?.progress?.('正在按本楼正文结算与更新路线…');
+          const result = await director.settleReply(next, replyText, controller.signal);
+          settleBoard(next, result);
+          settlement = { kind: 'settle', id: operationId(), base: op.id, text: replyText, result };
+        }
       }
-      controller.signal.throwIfAborted();
-      const now = context();
-      const latest = state();
-      check(
-        !generating &&
-          now.chatId === chatId &&
-          now.chat.at(-1) === anchor &&
-          latest.revision === revision &&
-          (kind === 'start' || !latest.staleSettlement) &&
-          anchor.swipe_id === swipe &&
-          (!retry || anchor.mes === replyText),
-        '聊天或棋盘已改变，本次结果已放弃',
-      );
+      if (resettle) {
+        options?.progress?.('正在按当前正文重新结算…');
+        const result = await director.settleReply(board, replyText, controller.signal);
+        settleBoard(board, result);
+        Object.assign(op, { kind: 'settle', text: replyText, result });
+      }
+      const now = confirmCurrent();
+      if (retry) options?.progress?.('正在保存补判结果…');
       append(anchor, op);
       if (retry) writeMetadata(anchor, { turn: { ...skipped, op, prompt } });
+      if (settlement) append(anchor, settlement);
       saving = true;
       try {
-        await saveManual(now, now.chat.length - 1, swipe, op.id);
+        await saveManual(now, now.chat.length - 1, swipe, settlement?.id ?? op.id);
       } catch (error) {
-        if (!error?.unverified) rollbackOperation(anchor, swipe, op.id, skipped);
+        if (!error?.unverified) {
+          if (settlement) rollbackOperation(anchor, swipe, settlement.id);
+          rollbackOperation(anchor, swipe, op.id, skipped);
+        }
         if (context().chatId === chatId) render();
         throw error;
       }
       if (manualRequest === controller && context().chatId === chatId) {
+        if (user && context().chat.at(-1) === anchor && anchor.swipe_id === swipe && anchor.mes === replyText &&
+            user === context().chat.slice(0, -1).findLast(m => m.is_user && !m.is_system) &&
+            user.mes === userText && turn?.op?.id === revision && turn.input === userText) {
+          writeMetadata(user, { postCache: { base: revision, text: replyText, result: op.result } });
+        }
         if (!generating) engine.reset();
         render();
       }
@@ -247,6 +303,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   map = createMap({
     state,
     settings,
+    settlementStatus,
     actions: {
       choose,
       start: (o, signal) => manual('start', o, signal),
@@ -278,16 +335,68 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         },
       }),
   });
+  async function retryHere(reply) {
+    const { chat, chatId } = context();
+    if (chat.at(-1) !== reply || retryFeedback?.pending) return;
+    const feedback = { chatId, reply, swipe: reply.swipe_id, text: reply.mes, pending: true };
+    retryFeedback = feedback;
+    const progress = (message) => {
+      feedback.message = message;
+      if (retryFeedback === feedback) scheduleChoices();
+    };
+    progress('正在补判本楼路线…');
+    try {
+      await manual('retryTurn', { progress });
+      feedback.message = '本楼路线已补判。';
+    } catch (error) {
+      feedback.message = error?.unverified ? error.message : '补判失败：' + (error?.message || String(error));
+      feedback.failed = true;
+    } finally {
+      feedback.pending = false;
+      if (retryFeedback === feedback) scheduleChoices();
+    }
+  }
+  async function resettleHere(reply) {
+    const { chat, chatId } = context();
+    if (canResettle(chat, state()) !== reply || resettleFeedback?.pending || engine.settlingReply(reply)) return;
+    const feedback = { chatId, reply, swipe: reply.swipe_id, text: reply.mes, pending: true };
+    resettleFeedback = feedback;
+    const progress = () => {
+      if (resettleFeedback === feedback) render();
+    };
+    try {
+      await manual('resettle', { progress });
+    } catch (error) {
+      if (resettleFeedback === feedback) {
+        if (error?.unverified) report(error);
+        feedback.message = '重新结算失败：' + (error?.message || String(error));
+        feedback.failed = true;
+      }
+    } finally {
+      feedback.pending = false;
+      if (resettleFeedback === feedback) {
+        if (!feedback.failed) resettleFeedback = null;
+        render();
+      }
+    }
+  }
   function scheduleChoices() {
     // Preserve focus and uncommitted edits in the settings tab.
-    const { chat } = context(),
+    const { chat, chatId } = context(),
       idx = chat.findLastIndex((m) => !m.is_user && !m.is_system);
-    const { board, revision, completedAt, staleSettlement } = state();
+    const snapshot = state();
+    const { board, revision, completedAt, staleSettlement } = snapshot;
+    const recovery = settlementStatus(snapshot);
     const completedReply = Number.isInteger(completedAt) && chat[completedAt];
-    const targetIdx = board?.status === 'completed'
+    const targetIdx = recovery ? chat.length - 1 : board?.status === 'completed'
       ? (completedReply && !completedReply.is_user && !completedReply.is_system ? completedAt : -1)
       : idx;
-    const turn = metadata(chat[targetIdx]).turn;
+    const reply = chat[targetIdx];
+    const turn = metadata(reply).turn;
+    const feedback = retryFeedback;
+    const currentFeedback = feedback?.chatId === chatId && feedback?.reply === reply &&
+      feedback?.swipe === reply?.swipe_id && feedback?.text === reply?.mes && targetIdx === chat.length - 1
+      ? feedback : null;
     renderChoices(
       targetIdx < 0 ? null : document.querySelector('#chat .mes[mesid="' + targetIdx + '"] .mes_text'),
       settings().enabled && !staleSettlement ? board : null,
@@ -296,7 +405,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         actionMode: settings().actionMode,
         refresh: () => manual('refresh').catch(report),
         retryTurn: board?.status === 'active' && turn?.op === null && turn.base === revision && idx === chat.length - 1 &&
-          (() => manual('retryTurn').catch(report)),
+          (() => retryHere(reply)),
+        retryFeedback: currentFeedback,
+        settlementStatus: recovery,
         start: map.start,
         selection: engine.selectedEdge(board, revision),
         settling: engine.settling && targetIdx === idx,
@@ -361,6 +472,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     schedule();
   });
   function resetHost() {
+    retryFeedback = null;
+    resettleFeedback = null;
     map.cancelPending();
     recommendRequest?.abort();
     recommendRequest = null;

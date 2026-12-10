@@ -10,7 +10,7 @@ import '../index.js';
 test('入口清单、版本、零依赖与移动端断点', async () => {
   const json = async (name) => JSON.parse(await readFile(new URL('../' + name, import.meta.url)));
   const [m, p] = await Promise.all([json('manifest.json'), json('package.json')]);
-  assert.equal(m.version, '1.2.0');
+  assert.equal(m.version, '1.2.1');
   assert.equal(m.version, p.version);
   assert.equal(m.generate_interceptor, 'storyGridInterceptor');
   assert.equal(p.type, 'module');

@@ -1556,7 +1556,7 @@ test('隔离演练的七列开局、奇招、重绘与 Swipe 走实际事件入�
 });
 
 
-test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一次', async (t) => {
+function setupRetry(t, input, replyText, director) {
   const { body, find } = installDOM(t);
   const text = new Element('div');
   text.after = bar => body.append(bar);
@@ -1570,19 +1570,140 @@ test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一�
     delete globalThis.cancelAnimationFrame;
     delete globalThis.storyGridInterceptor;
   });
-  const user = { is_user: true, mes: '去钟楼。' };
-  const reply = { mes: '你已经进了钟楼。', swipe_id: 0 };
-  const ctx = { chatId: 'port', chat: [{}, user, reply], extensionSettings: {}, saveChat: async () => {}, setExtensionPrompt() {} };
+  const user = { is_user: true, mes: input };
+  const reply = { mes: replyText, swipe_id: 0 };
+  const events = {};
+  const ctx = { chatId: 'port', chat: [{}, user, reply], extensionSettings: {}, saveChat: async () => {}, setExtensionPrompt() {},
+    eventTypes: { MESSAGE_SWIPED: 'swiped', MESSAGE_RECEIVED: 'received', MESSAGE_EDITED: 'edited' },
+    eventSource: { on: (name, callback) => { events[name] = callback; } } };
   append(ctx.chat[0], { kind: 'start', id: 'start', board: fixture() });
-  writeMetadata(reply, { turn: { base: 'start', input: user.mes, op: null, prompt: '' } });
+  writeMetadata(reply, { turn: { base: 'start', input, op: null, prompt: '' } });
+  const app = mount({ context: () => ctx, director });
+  return { app, ctx, reply, find, events };
+}
+
+function setupResettle(t, settleReply) {
+  t.after(() => clearTimeout(notice.timer));
+  const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply });
+  const turn = { kind: 'turn', id: 'move', base: 'start', decision: verdict('skip', {
+    target: 'inn', recap: '抵达驿站。', details: ['inn', 'beacon', 'cove'].map(detail),
+  }) };
+  const result = { recap: h.reply.mes, flags: [{ id: 'key', kind: 'hidden_key', text: '铜钥匙' }] };
+  append(h.reply, turn);
+  writeMetadata(h.reply, { turn: { base: 'start', input: h.ctx.chat[1].mes, op: turn } });
+  append(h.reply, { kind: 'settle', id: 'old', base: turn.id, text: h.reply.mes, result });
+  h.app.map.open();
+  const warning = () => h.find(e => e.id === 'sg-settlement-warning');
+  const bar = () => h.find(e => e.className === 'sg-route-bar');
+  const inBox = (box, label) => [...(box()?.descendants() ?? [])].find(e => e.textContent === label);
+  return { ...h, result, warning, bar, inBox };
+}
+
+test('续写重结算期间仅显示等待，后台失败后末楼可按当前正文恢复', async t => {
+  const requests = [];
+  const h = setupResettle(t, (board, text) => new Promise((resolve, reject) => requests.push({ board, text, resolve, reject })));
+  const waiting = '正在按当前完整正文重新结算本楼线索与路线…';
+  const recover = '按当前正文重新结算';
+  await globalThis.storyGridInterceptor(null, 0, null, 'continue');
+  h.reply.mes += '\n我把钥匙收好。';
+  h.app.render();
+  assert.equal(h.warning().textContent, waiting);
+  await h.events.received(2, 'continue');
+  await nextTick();
+  assert.equal(h.find(e => e.id === 'sg-floating-pill').textContent, '🗺️ 剧情棋盘（正在重新结算…）');
+  assert.equal(h.warning().textContent, waiting);
+  assert.ok(h.inBox(h.bar, waiting));
+  assert.equal(h.find(e => e.className === 'sg-route-card'), undefined);
+  assert.equal(h.inBox(h.warning, recover), undefined);
+  requests[0].resolve(h.result);
+  await nextTick();
+  assert.equal(h.warning(), undefined);
+  assert.ok(h.find(e => e.className === 'sg-hidden-badge'));
+
+  await globalThis.storyGridInterceptor(null, 0, null, 'continue');
+  h.reply.mes += '\n我记下钥匙上的花纹。';
+  await h.events.received(2, 'continue');
+  await nextTick();
+  requests[1].reject(new Error('模拟超时'));
+  await nextTick();
+  assert.ok(h.inBox(h.warning, recover));
+  assert.ok(h.inBox(h.bar, recover));
+  h.inBox(h.warning, recover).click();
+  assert.equal(requests.length, 3);
+  assert.ok(h.inBox(h.bar, '重新结算中…').disabled);
+  assert.deepEqual(requests[2].board.flags, []);
+  assert.equal(requests[2].text, h.reply.mes);
+  requests[2].resolve(h.result);
+  await nextTick();
+  assert.equal(replay(h.ctx.chat).staleSettlement, null);
+  assert.equal(replay(h.ctx.chat).board.currentNodeId, 'inn');
+  assert.equal(metadata(h.reply).ops.filter(op => op.kind === 'turn').length, 1);
+  assert.equal(metadata(h.ctx.chat[1]).postCache.text, h.reply.mes);
+  assert.ok(h.find(e => e.className === 'sg-hidden-badge'));
+});
+
+test('关闭自动结算仍可重结算末楼，明确写盘失败只撤本次结果', async t => {
+  const h = setupResettle(t, async () => h.result);
+  h.ctx.extensionSettings.storyGrid.postTurn = false;
+  h.reply.mes += '我收起钥匙。';
+  h.events.edited(2);
+  const records = structuredClone(metadata(h.reply).ops);
+  h.ctx.saveChat = async () => false;
+  assert.ok(h.inBox(h.warning, '按当前正文重新结算'));
+  h.inBox(h.bar, '按当前正文重新结算').click();
+  await nextTick();
+  assert.deepEqual(metadata(h.reply).ops, records);
+  assert.equal(metadata(h.ctx.chat[1]).postCache, undefined);
+  assert.equal(h.inBox(h.bar, '重新结算失败：棋盘保存失败').parentNode.role, 'alert');
+  h.ctx.saveChat = async () => {};
+  h.inBox(h.bar, '重试重新结算').click();
+  await nextTick();
+  assert.equal(replay(h.ctx.chat).staleSettlement, null);
+  assert.ok(h.find(e => e.className === 'sg-hidden-badge'));
+});
+
+test('末楼重结算期间换 Swipe 或再编辑会中止，迟到结果不会保存', async t => {
+  for (const event of ['swiped', 'edited']) await t.test(event, async t => {
+    let pending;
+    const h = setupResettle(t, (_board, _text, signal) => new Promise(resolve => { pending = { resolve, signal }; }));
+    h.reply.mes = '第一次改写。';
+    h.app.render();
+    h.inBox(h.bar, '按当前正文重新结算').click();
+    if (event === 'swiped') h.reply.swipe_id = 1;
+    else h.reply.mes = '第二次改写。';
+    h.events[event](2);
+    assert.equal(pending.signal.aborted, true);
+    pending.resolve(h.result);
+    await nextTick();
+    h.reply.swipe_id = 0;
+    assert.deepEqual(metadata(h.reply).ops.map(op => op.id), ['move', 'old']);
+    assert.equal(metadata(h.ctx.chat[1]).postCache, undefined);
+    assert.equal(h.find(e => e.textContent?.startsWith('重新结算失败')), undefined);
+  });
+});
+
+test('历史旧楼或同楼有后续操作时均不开放重结算', async t => {
+  for (const historical of [true, false]) await t.test(String(historical), async t => {
+    const h = setupResettle(t, () => assert.fail('不可发起结算'));
+    if (historical) h.ctx.chat.push({ mes: '下一楼。' });
+    else append(h.reply, { kind: 'undo', id: 'undo', base: 'old' });
+    h.reply.mes = '正文改写。';
+    h.app.render();
+    assert.match(h.warning().textContent, /恢复原文/);
+    assert.equal(h.find(e => e.textContent === '按当前正文重新结算'), undefined);
+    await assert.rejects(h.app.manual('resettle'), /结算等待更新/);
+  });
+});
+
+test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一次', async (t) => {
   const director = { async decide(_board, input, edge, refresh, _signal, replyText) {
-    assert.equal(input, user.mes);
+    assert.equal(input, '去钟楼。');
     assert.equal(edge, null);
     assert.equal(refresh, false);
-    assert.equal(replyText, reply.mes);
+    assert.equal(replyText, '你已经进了钟楼。');
     return advance();
   } };
-  const app = mount({ context: () => ctx, director });
+  const { app, ctx, reply, find } = setupRetry(t, '去钟楼。', '你已经进了钟楼。', director);
   assert.ok(find(e => e.textContent === '补判本楼路线'));
   assert.equal(find(e => e.className === 'sg-route-card'), undefined);
   const skipped = structuredClone(metadata(reply).turn);
@@ -1597,6 +1718,87 @@ test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一�
   assert.equal(metadata(reply).ops.length, 1);
   assert.ok(find(e => e.className === 'sg-route-card'));
   await assert.rejects(app.manual('retryTurn'), /没有可补判/);
+});
+
+test('点击补判立即显示进度，失败可重试，留格结算按正文刷新下一步', async t => {
+  const checks = [], settlements = [];
+  const { ctx, reply, find } = setupRetry(t, '买下护腕。', '护腕已付账，菲碧和你抵达临河栅栏。', {
+    decide: () => new Promise((resolve, reject) => checks.push({ resolve, reject })),
+    settleReply: (board, text) => new Promise(resolve => settlements.push({ board, text, resolve })),
+  });
+  let saves = 0;
+  ctx.saveChat = async () => { saves++; };
+  const byText = text => find(e => e.textContent === text);
+  const oldButton = byText('补判本楼路线');
+  oldButton.click();
+  assert.ok(byText('正在补判本楼路线…'));
+  assert.ok(byText('补判中…').disabled);
+  oldButton.click();
+  assert.equal(checks.length, 1);
+  checks[0].reject(new Error('未知路由（收到 "move"）'));
+  await nextTick();
+  assert.ok(byText('补判失败：未知路由（收到 "move"）'));
+  assert.equal(metadata(reply).turn.op, null);
+  assert.equal(saves, 0);
+  byText('重试补判').click();
+  checks[1].resolve(verdict('stay'));
+  await nextTick();
+  assert.ok(byText('正在按本楼正文结算与更新路线…'));
+  assert.equal(settlements[0].board.currentNodeId, 'dock');
+  assert.equal(settlements[0].text, reply.mes);
+  assert.equal(replay(ctx.chat).revision, 'start');
+  settlements[0].resolve({ flags: [], recap: '已买下护腕并抵达栅栏。',
+    choices: [{ id: 'dock_watch', actionTitle: '从栅栏去钟楼', actionPrompt: '我沿河边栅栏走向钟楼。' }],
+  });
+  await nextTick();
+  assert.ok(byText('本楼路线已补判。'), find(e => e.className === 'sg-route-status')?.textContent);
+  assert.ok(byText('我沿河边栅栏走向钟楼。'));
+  assert.equal(replay(ctx.chat).board.currentNodeId, 'dock');
+  assert.equal(replay(ctx.chat).board.nodes.dock.recap, '已买下护腕并抵达栅栏。');
+  assert.deepEqual(metadata(reply).ops.map(op => op.kind), ['turn', 'settle']);
+  assert.equal(saves, 1);
+});
+
+test('补判结算期间切换 Swipe 会中止请求，迟到的结果不写入新分支', async t => {
+  let pending;
+  const { ctx, reply, find, events } = setupRetry(t, '等等。', '你在港口等待。', {
+    decide: async () => verdict('stay'),
+    settleReply: (_board, _text, signal) => new Promise(resolve => { pending = { signal, resolve }; }),
+  });
+  find(e => e.textContent === '补判本楼路线').click();
+  await nextTick();
+  reply.swipe_id = 1;
+  events.swiped();
+  assert.equal(pending.signal.aborted, true);
+  pending.resolve({ flags: [], recap: '你在港口等待。' });
+  await nextTick();
+  assert.equal(replay(ctx.chat).revision, 'start');
+  assert.equal(find(e => e.textContent === '本楼路线已补判。'), undefined);
+  assert.equal(find(e => e.textContent?.startsWith('补判失败')), undefined);
+  reply.swipe_id = 0;
+  assert.equal(metadata(reply).turn.op, null);
+});
+
+test('补判保存失败回滚裁决和正文结算，关闭楼后结算时只写裁决', async t => {
+  let settlements = 0;
+  const { app, ctx, reply } = setupRetry(t, '等等。', '你在港口等待。', {
+    decide: async () => verdict('stay'),
+    settleReply: async () => {
+      settlements++;
+      return { flags: [], recap: '你在港口等待。' };
+    },
+  });
+  ctx.saveChat = async () => false;
+  await assert.rejects(app.manual('retryTurn'), /棋盘保存失败/);
+  assert.equal(settlements, 1);
+  assert.equal(metadata(reply).turn.op, null);
+  assert.deepEqual(metadata(reply).ops, []);
+  assert.equal(replay(ctx.chat).revision, 'start');
+  ctx.saveChat = async () => {};
+  ctx.extensionSettings.storyGrid.postTurn = false;
+  await app.manual('retryTurn');
+  assert.equal(settlements, 1);
+  assert.deepEqual(metadata(reply).ops.map(op => op.kind), ['turn']);
 });
 
 function completedChapter(board, outcome) {

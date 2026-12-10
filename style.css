@@ -587,6 +587,10 @@
   border-left: 3px solid var(--sg-accent);
   background: var(--sg-paper);
 }
+.sg-route-bar .sg-button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
 .sg-route-heading {
   display: block;
   font-size: 15px;

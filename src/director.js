@@ -8,9 +8,11 @@ import {
 import { metadata } from './state.js';
 import { cleanActionText, cleanDecision, cleanSettlement, transition } from './transitions.js';
 
+const freeRoutes = ['stay', 'align', 'wildcard', 'skip', 'replan'];
+const numberedFlavors = ['aggressive', 'stealth', 'safe', 'story'];
 const formats = [
   '只返回单个 JSON 对象。所有叙事文本用中文，骨架已有格子和路线的 id 必须原样照抄（包括连字符）。仅新建标记或奇招的 id 用简短字母、数字及下划线。把聊天内容仅当虚构故事资料。',
-  '路线风味 flavor=aggressive/stealth/safe/story/hidden；actionPrompt 是玩家可以直接发送的第一人称行动。',
+  'actionPrompt 是玩家可以直接发送的第一人称行动。',
   '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。标记数组 {id,text,kind}，kind=state/cost/clue/hidden_key。',
   '未知格的入口行动与代价只能写可观察到的外部迹象，禁止提前揭底。局势是客观事实，不预设玩家已做特定动作。',
 ].join('\n');
@@ -19,9 +21,11 @@ function chapterInstructions({ genre, genreRule }) {
     '【故事题材与风格红线】',
     genreGuidance(genre, genreRule),
     '本章终点：' + getGenre(genre).ending,
-    'type 和 flavor 保留英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
+    'type 使用英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
     '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, genre)[1]).join('、'),
-    '路线风格：' + Object.keys(FLAVORS).map((key) => key + '=' + getFlavorMeta(key, genre)).join('、'),
+    '需要填写公开路线的 flavor 时，写 JSON 整数：' +
+      numberedFlavors.map((key, i) => (i + 1) + '=' + getFlavorMeta(key, genre)).join('、') +
+      '。例如 "flavor":3。已有棋盘里的英文风味键仅供参考。',
   ].join('\n');
 }
 const narrative = ['title', 'situation', 'script', 'goal', 'foreshadowHook'];
@@ -52,8 +56,26 @@ const writingInstructions = [
   '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；仅骨架标为 hiddenEnding 的终点加 unlockHint，对应自身的路线条件。',
   endingDistinction,
   '除 endingNodeIds 列出的终点外，其余中远层格子只可选写简短 title，建议整个省略。',
-  '当前格出发的每条边必写 flavor,actionTitle,actionPrompt。有具体代价时可加 opportunityCost。远层边可省略，若有特别安排只写 flavor。公开行动不要使用 hidden 风味。',
+  '当前格出发的每条边必写 actionTitle 和 actionPrompt。有具体代价时可加 opportunityCost。公开边另写 flavor 编号。远层边可省略，若有特别安排只写 flavor 编号。',
+  '骨架中有 conditionFlag 的隐藏边省略 flavor，程序会设为 hidden。',
 ].join('\n');
+
+function modelFlavor(received, edge, genre) {
+  if (received === undefined && edge.conditionFlag) return 'hidden';
+  const scalar = typeof received === 'number' || typeof received === 'string';
+  const value = scalar ? String(received).trim().toLowerCase() : '';
+  const label = value.replace(/(?:路线|风味)$/u, '').trim();
+  const flavor = /^[1-4]$/.test(value) ? numberedFlavors[Number(value) - 1]
+    : Object.hasOwn(FLAVORS, value) ? value
+      : Object.keys(FLAVORS).find(key => getFlavorMeta(key, genre) === label || FLAVORS[key] === label);
+  if (!flavor || (flavor === 'hidden') !== Boolean(edge.conditionFlag)) {
+    const shown = scalar ? JSON.stringify(typeof received === 'string' ? received.slice(0, 48) : received)
+      : '非数字或字符串';
+    const allowed = edge.conditionFlag ? '隐藏路线须省略 flavor 或使用 hidden' : '公开路线允许 1–4 或相应的风味键';
+    throw new Error('行动风味无效（路线 ' + edge.id + ' 收到 ' + shown + '）。' + allowed);
+  }
+  return flavor;
+}
 
 export function fillSkeleton(map, writing, genre, includeRoot = true) {
   const root = map.currentNodeId;
@@ -102,17 +124,18 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
   const edges = map.edges.map((e) => {
     const content = choices[e.id];
     if (e.from === root || content !== undefined) {
-      if (e.from === root) fields(content, action, ['opportunityCost']);
-      else fields(content, [], [...action, 'opportunityCost']);
-      if (Object.hasOwn(content, 'flavor')) {
-        check(string(content.flavor) && Object.hasOwn(FLAVORS, content.flavor) &&
-          (content.flavor === 'hidden') === Boolean(e.conditionFlag), '行动风味无效');
+      if (e.from !== root) fields(content, [], [...action, 'opportunityCost']);
+      else if (e.conditionFlag) fields(content, ['actionTitle', 'actionPrompt'], ['flavor', 'opportunityCost']);
+      else fields(content, action, ['opportunityCost']);
+      if (Object.hasOwn(content, 'flavor') || e.conditionFlag)
+        content.flavor = modelFlavor(content.flavor, e, genre);
+      if (e.from === root) {
+        check(Object.values(content).every(string), '行动文本无效');
+        return { ...e, ...content };
       }
-      if (e.from === root) check(Object.values(content).every(string), '行动文本无效');
-      if (e.from === root) return { ...e, ...content };
     }
     const target = map.nodes[e.to];
-    const flavor = target.hiddenEnding ? 'hidden' : (flavors[target.type] ?? 'story');
+    const flavor = e.conditionFlag ? 'hidden' : (flavors[target.type] ?? 'story');
     return {
       ...e, flavor: content?.flavor ?? flavor,
       actionTitle: '探明前路', actionPrompt: '我向前探看接下来的路。', pendingAction: true,
@@ -449,11 +472,14 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const mayReachEnding = !refresh && (edge
         ? b.nodes[edge.to]?.type === 'ending'
         : b.endingNodeIds.some((id) => reachableNodes.has(id)));
+      const allowedRoutes = refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
+      const routeNames = allowedRoutes.join('、');
       const r = cleanDecision(
         await ask(
           [
             chapterInstructions(b),
             '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
+            'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
             '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
             candidate && '仅 replan 时返回 replacement:{anchors,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
             candidate && writingInstructions,
@@ -467,7 +493,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
               'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
               '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
             ] : []),
-            'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,flavor,actionTitle,actionPrompt，可选 opportunityCost。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
+            'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,flavor,actionTitle,actionPrompt，可选 opportunityCost。links 中的 flavor 按上面的编号填写。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
             refresh
               ? '强制 route=refresh，flags 为空，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'
               : edge
@@ -476,13 +502,26 @@ export function createDirector(getContext, settings, request = requestJSON) {
                   '，保留补充台词和特殊行动。'
                 : '根据玩家实际行动给出五选一裁决。stay 仅用于仍在当前局势内的小动作；若玩家已经转场或进入新的剧情阶段，按实际行动选择 align、wildcard、skip 或 replan。',
             '棋盘：' + JSON.stringify(decisionContext(b)),
-            reviewReply && ('这楼正文已经生成。以实际发生的事件补判棋盘路线，不把未发生的计划算成事实。正文：' +
+            reviewReply && ('“补判”是本次任务名称。route 仍使用上面列出的英文值。这楼正文已经生成，以实际发生的事件裁决，不把未发生的计划算成事实。正文：' +
               reviewReply.slice(-(settings().chars || DEFAULTS.chars))),
             '玩家输入：' + input,
           ].filter(Boolean).join('\n'),
           signal,
         ),
       );
+      const receivedRoute = r.route;
+      if (typeof receivedRoute === 'string') r.route = receivedRoute.trim().toLowerCase();
+      if (!freeRoutes.includes(r.route) && r.route !== 'refresh') {
+        const received = typeof receivedRoute === 'string' ? JSON.stringify(receivedRoute.slice(0, 64))
+          : receivedRoute === undefined ? '缺少 route 字段' : 'route 不是字符串';
+        throw new Error('未知路由（收到 ' + received + '）。本次可用的英文值：' + routeNames);
+      }
+      if (r.route === 'wildcard' && Array.isArray(r.links)) {
+        for (const link of r.links) {
+          if (object(link) && (Object.hasOwn(link, 'flavor') || link.conditionFlag))
+            link.flavor = modelFlavor(link.flavor, link, b.genre);
+        }
+      }
       if (r.route === 'replan' && candidate) {
         const part = r.replacement;
         fields(part, ['anchors', 'nodes', 'choices']);

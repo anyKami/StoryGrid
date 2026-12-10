@@ -420,6 +420,44 @@ test('改写行动仅重合「前往」会走自由输入，四字连续或三�
   }
 });
 
+test('选卡后的轻微调整保留锁定，明确拒绝或替换行动交给自由裁判', async () => {
+  const original = '我走上石阶，向守卫出示封着火漆的信。';
+  const cases = [
+    [original, '我缓步走上石阶，向守卫出示封着火漆的信，再问起潮汐。', true],
+    [original, '我不打扰巡逻的人，走上石阶，向守卫出示封着火漆的信。', true],
+    [original, original + ' 我低声提醒菲碧：「别走西坡。」', true],
+    ['我不走正门，改走侧路前往海灯。', '我不走正门，改走侧路前往海灯，顺便留意脚印。', true],
+    ['我前往钟楼，查看守卫的情况。', '我现在前往钟楼，查看守卫的情况。', true],
+    ['我沿石阶前往海灯。', '我改从侧门前往海灯。', true],
+    ['我前往钟楼，查看守卫的情况。', '我改走西坡，查看守卫的情况。', false],
+    ['我沿石阶前往海灯。', '我改从侧门前往西坡。', false],
+    ['我前往钟楼，查看守卫的情况。', '我现在前往北塔，查看守卫的情况。', false],
+    ['我沿石阶前往点亮海灯。', '我改从侧门前往点亮海灯。', true],
+    ['我沿石阶前往点亮海灯。', '我改走侧门前往点亮海灯。', true],
+    [original, '不要走上石阶，也不向守卫出示封着火漆的信，我改走西坡。', false],
+    [original, '我不再走上石阶，留下来等菲碧。', false],
+    [original, '我走上石阶，然后转而前往山寺敲钟。', false],
+    [original, '我走上石阶，前往西坡采药。', false],
+    [original, '我走上石阶，改去西坡向守卫出示封着火漆的信。', false],
+    ['清账收货并顺东侧灰篷车辙撤往雾线边缘。', '不走灰篷车辙。', false],
+    ['先去西岸探路，再回营地向船长报告。', '先去西岸探路，再改去城里的铁匠铺。', false],
+    ['I head to the lighthouse and signal the ferry.', 'I will not head to the lighthouse. Instead I go to the market.', false],
+  ];
+  for (const [actionPrompt, draft, locked] of cases) {
+    const g = runGame();
+    const edge = { ...g.find('inn_beacon'), actionPrompt };
+    g.engine.select(edge, true);
+    assert.equal(g.engine.updateDraft(draft), !locked, '编辑时：' + draft);
+    assert.equal(g.engine.selectedEdge(g.state().board, g.state().revision)?.id, locked ? edge.id : undefined, draft);
+    await g.send(draft);
+    assert.deepEqual(g.calls, [locked ? 'pre:ending' : 'pre'], '发送时：' + draft);
+  }
+  const g = runGame();
+  const edge = { ...g.find('inn_beacon'), actionPrompt: original };
+  await g.send('我走上石阶，后来决定改走西坡。', edge, true);
+  assert.deepEqual(g.calls, ['pre'], '没有输入事件时，发送前也会复核');
+});
+
 test('重置终止发前在途 fetch，跳过恢复窗，不写 receipt', async () => {
   const ctx = { chat: [{}], chatId: 'c' },
     prefs = { ...DEFAULTS, mode: 'custom', model: 'test', url: 'http://localhost/v1' };
@@ -472,7 +510,14 @@ test('记忆包装和引用内的本轮指令不参与路线裁决，角色正�
     assert.ok(prompt.includes('玩家输入：' + action));
     assert.ok(prompt.includes('正文：她进屋之后，你们约好天亮出发。'));
     assert.doesNotMatch(prompt, /历史记忆索引|标签规则/);
-    return verdict('stay');
+    assert.match(prompt, /route 必须原样使用以下英文值之一：stay、align、wildcard、skip、replan/);
+    assert.match(prompt, /“补判”是本次任务名称/);
+    return verdict(' STAY ');
   });
-  await director.decide(prepareBoard(fixture()), input, null, false, undefined, '她进屋之后，你们约好天亮出发。');
+  const board = prepareBoard(fixture());
+  const result = await director.decide(board, input, null, false, undefined, '她进屋之后，你们约好天亮出发。');
+  assert.equal(result.route, 'stay');
+  const invalid = createDirector(() => ctx, () => DEFAULTS, async () => verdict('move'));
+  await assert.rejects(invalid.decide(board, input, null, false, undefined, '她进屋了。'),
+    /未知路由（收到 "move"）.*stay/);
 });

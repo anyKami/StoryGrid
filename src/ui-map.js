@@ -1,7 +1,7 @@
 import { getGenre, getNodeMeta, normalizeLayers } from './types.js';
 import { routes, visibleEnding } from './board.js';
 import { el, button, notice } from './dom.js';
-import { chapterCarryOver, outcomeBadge } from './ui-choices.js';
+import { chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
 const states = {
@@ -40,7 +40,7 @@ export function presentation(b, n) {
             : '仅能辨认远处的轮廓。',
   };
 }
-export function createMap({ state, actions, settings, settingsView }) {
+export function createMap({ state, actions, settings, settingsView, settlementStatus }) {
   const pill = button('🗺️ 剧情棋盘', () => open(), 'pill');
   pill.id = 'sg-floating-pill';
   pill.setAttribute('aria-haspopup', 'dialog');
@@ -638,8 +638,10 @@ export function createMap({ state, actions, settings, settingsView }) {
     body.append(box);
   }
   function render(userAction = false) {
-    const { board: b, canUndo, lastReview, staleSettlement } = state(),
+    const snapshot = state();
+    const { board: b, canUndo, lastReview, staleSettlement } = snapshot,
       n = b?.nodes[b.currentNodeId];
+    const recovery = settlementStatus?.(snapshot);
     const showingChapter = tab === 'map' && (!b || drawer !== null);
     if (chapterProgressButton) {
       chapterProgressButton.hidden = !chapterView || showingChapter;
@@ -647,7 +649,11 @@ export function createMap({ state, actions, settings, settingsView }) {
     }
     if (undoButton) undoButton.disabled = !canUndo || Boolean(staleSettlement);
     alerts.replaceChildren();
-    if (staleSettlement) {
+    if (recovery) {
+      const warning = settlementNotice(recovery);
+      warning.id = 'sg-settlement-warning';
+      alerts.append(warning);
+    } else if (staleSettlement) {
       const warning = el('p', 'route-status',
         `第 ${staleSettlement.index + 1} 条消息正文已改写，结算等待更新。依赖这次结算的后续棋盘进度暂不回放，原记录仍保留。恢复原文后可继续重放，或手动开启新副本。`);
       warning.id = 'sg-settlement-warning';
@@ -661,11 +667,13 @@ export function createMap({ state, actions, settings, settingsView }) {
     pill.dataset.paused = String(paused);
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
-      : staleSettlement
-        ? '🗺️ 剧情棋盘（结算等待更新）'
-        : n
-          ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
-          : '🗺️ 剧情棋盘';
+      : recovery?.pending
+        ? '🗺️ 剧情棋盘（正在重新结算…）'
+        : staleSettlement
+          ? '🗺️ 剧情棋盘（结算等待更新）'
+          : n
+            ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
+            : '🗺️ 剧情棋盘';
     floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
     overviewBody.replaceChildren();
     if (!floating.hidden) {
@@ -752,7 +760,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     inspector.id = 'sg-node-intel';
     const inspect = () => {
       inspector.replaceChildren();
-      intel(inspector, b, lastReview, staleSettlement);
+      intel(inspector, b, lastReview, staleSettlement || recovery?.pending);
     };
     chart(body, b, inspect);
     body.append(inspector);

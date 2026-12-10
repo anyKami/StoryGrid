@@ -13,11 +13,63 @@ function hasCompletedReply(ctx, reply, index) {
   return stream?.messageId !== index || !(stream.isStopped || stream.isFinished === false || stream.abortController?.signal?.aborted);
 }
 const operationIds = (reply) => (metadata(reply).ops ?? []).map(op => op.id).join('\n');
-function relatedDraft(original, draft) {
-  const words = (text) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const source = Array.from(words(original));
-  const edited = words(draft);
-  if (!source.length || !edited) return false;
+const actionWords = (text) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+function changesRoute(original, draft, destination) {
+  // Only inspect new action clauses. An unchanged route can itself contain a
+  // detour or a negative instruction, and appended dialogue may mention them.
+  const existing = actionWords(original);
+  const target = actionWords(destination);
+  const narration = draft.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, '');
+  for (const clause of narration.split(/[，。！？；、,.!?;：:\n]+/u)) {
+    const text = clause.trim();
+    const normalized = actionWords(text);
+    if (!normalized || existing.includes(normalized)) continue;
+    const intent = normalized.replace(/^(?:(?:我(?:们)?|然后|接着|后来|于是|再|先|现在|决定|打算|还是|也|暂时))+/u, '');
+    const refused = /^(?:不要|不再|不想|不打算|不会|并不|暂不|别|不|放弃|拒绝)(.+)$/u.exec(intent)?.[1]
+      ?? /^(?:(?:i|we)\s+)?(?:(?:will|do)\s+)?(?:not|don['’]t|won['’]t)\s+(.+)$/iu.exec(text)?.[1];
+    if (refused) {
+      const named = actionWords(refused).replace(/^(?:走|去|前往|沿着|进入|回到)/u, '');
+      if (/^(?:原(?:路|计划|行动)|这(?:条路|个选项))/u.test(named)) return true;
+      // Match the start of what was refused, rather than a later incidental
+      // reference to a place or person in the same clause.
+      if ([actionWords(refused), named].some(part => {
+        const head = part.length < 4 ? part.replace(/了$/u, '') : part.slice(0, 4);
+        return head.length >= 2 && (existing.includes(head) || target.includes(head));
+      })) return true;
+    }
+    const movement = /^(改走|改去|改往|改道|改从|另走|前往|赶往|奔向|走向|返回|撤往)(.*)$/u.exec(intent);
+    if (movement) {
+      const [, verb, next] = movement;
+      const goal = Array.from(next).slice(0, 4).join('');
+      const sameDestination = target.length >= 2 && next.startsWith(target);
+      const sameShortGoal = next.length >= 2 &&
+        (existing.includes(verb + next) || (target.length >= 2 && target.startsWith(next)));
+      const detourGoal = (verb === '改从' || verb === '改走')
+        ? /前往(.{2,4})/u.exec(next)?.[1] : undefined;
+      const sameDetourGoal = Boolean(detourGoal && (existing.includes('前往' + detourGoal) ||
+        (detourGoal.length >= 4 && existing.includes(detourGoal)) ||
+        (target.length >= 2 && (target.startsWith(detourGoal) || detourGoal.startsWith(target)))));
+      // A shared action later in the sentence doesn't cancel a change of destination.
+      if (!sameDestination && !sameShortGoal && !(goal.length >= 4 && existing.includes(goal)) &&
+          !sameDetourGoal) return true;
+      continue;
+    }
+    const replacement = /^(?:改(?:为|做|成|用)|转而|转身(?=去|离开|前往)|而是|换(?:一)?条路)(.*)$/u.exec(intent)?.[1]
+      ?? /^instead\b\s*(.*)$/iu.exec(text)?.[1];
+    if (replacement === undefined) continue;
+    const phrases = Array.from(replacement);
+    const retainsAction = phrases.some((_, i) =>
+      i + 4 <= phrases.length && existing.includes(phrases.slice(i, i + 4).join('')));
+    if (!retainsAction) return true;
+  }
+  return false;
+}
+
+function relatedDraft(original, draft, destination) {
+  const source = Array.from(actionWords(original));
+  const edited = actionWords(draft);
+  if (!source.length || !edited || changesRoute(original, draft, destination)) return false;
   if (source.length === 1) return source[0] === edited;
 
   const pairs = new Map();
@@ -75,11 +127,13 @@ export function createEngine({
   }
   function select(edge, edit = false) {
     const ctx = context();
+    const { board, revision } = replay(ctx.chat);
     selection = {
       chatId: ctx.chatId,
-      base: replay(ctx.chat).revision,
+      base: revision,
       edgeId: edge.id,
       actionPrompt: edge.actionPrompt,
+      destination: board?.nodes[edge.to]?.title,
       edit,
     };
   }
@@ -89,7 +143,7 @@ export function createEngine({
       : null;
   }
   function updateDraft(text) {
-    if (selection?.edit && !relatedDraft(selection.actionPrompt, text)) {
+    if (selection?.edit && !relatedDraft(selection.actionPrompt, text, selection.destination)) {
       selection = null;
       return true;
     }
@@ -336,6 +390,10 @@ export function createEngine({
     selectedEdge,
     updateDraft,
     cancelSettlement,
+    settlingReply(reply) {
+      const task = settlement ?? (settings().postTurn && continuation);
+      return Boolean(task && task.reply === reply && task.swipe === (reply.swipe_id ?? 0));
+    },
     get settling() {
       return !!settlement;
     },

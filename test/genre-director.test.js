@@ -45,7 +45,7 @@ test('开局题材快照贯穿裁判、重绘、结算和正文，设置变更�
     for (const prompt of model.prompts) {
       assert.ok(prompt.includes(genreGuidance(genre, customRule)));
       assert.ok(prompt.includes('crisis=' + getNodeMeta('crisis', genre)[1]));
-      assert.ok(prompt.includes('aggressive=' + getFlavorMeta('aggressive', genre)));
+      assert.ok(prompt.includes('1=' + getFlavorMeta('aggressive', genre)));
       assert.ok(prompt.includes(getGenre(genre).ending));
       assert.doesNotMatch(prompt, /别局写法|另一局的规则/);
     }
@@ -145,6 +145,24 @@ function legacyEndings(count = 3) {
   }
   return raw;
 }
+
+test('缺少 genre 的旧棋盘回放为 adventure，存档和显式题材保留', () => {
+  const old = fixture();
+  delete old.genre;
+  const chat = [{}];
+  append(chat[0], { id: 'legacy', kind: 'start', board: old });
+  append(chat[0], { id: 'step', kind: 'turn', base: 'legacy', decision: advance() });
+  const saved = JSON.parse(JSON.stringify(chat));
+  const { board, revision } = replay(saved);
+  assert.equal(board.genre, 'adventure');
+  assert.equal(board.currentNodeId, 'watch');
+  assert.equal(revision, 'step');
+  assert.match(buildPrompt(board), /冒险探索/);
+  assert.equal(Object.hasOwn(saved[0].extra.storyGridMap.ops[0].board, 'genre'), false);
+  assert.equal(prepareBoard({ ...old, genre: 'romance' }).genre, 'romance');
+  for (const genre of ['', null, 'unsupported'])
+    assert.throws(() => prepareBoard({ ...old, genre }), /故事类型无效/);
+});
 
 test('旧档仍可回放 2 含 1 隐藏和 3 含 2 隐藏，公开保底不依赖解锁标记', () => {
   for (const count of [2, 3]) {
@@ -253,6 +271,115 @@ test('开局与重绘清洗模型附言和空字段，保留原响应与无代�
   for (const board of [opened, redrawn]) {
     for (const e of outgoing(board).slice(0, 2)) assert.ok(!Object.hasOwn(e, 'opportunityCost'));
     for (const id of board.endingNodeIds) assert.ok(!Object.hasOwn(board.nodes[id], 'unlockHint'));
+  }
+});
+
+test('开局与重绘把英文变体和题材中文风味还原为协议键', async () => {
+  const { director, model } = directorMock({ genre: 'romance' });
+  function localize(writing, map) {
+    const [first, second] = map.edges.filter(e => e.from === map.currentNodeId);
+    writing.choices[first.id].flavor = '  SAFE ';
+    writing.choices[second.id].flavor = '直球路线';
+    for (const e of map.edges.filter(e => e.conditionFlag)) writing.choices[e.id] = { flavor: '隐藏' };
+    return [first.id, second.id];
+  }
+  let startIds, redrawIds, original;
+  model.answer = prompt => {
+    const map = promptSkeleton(prompt);
+    original = writeSkeleton(map);
+    startIds = localize(original, map);
+    return original;
+  };
+  const opened = await director.start({ seed: 23, endings: 3, layers: 8 });
+  assert.deepEqual(startIds.map(id => opened.edges.find(e => e.id === id).flavor), ['safe', 'aggressive']);
+  assert.equal(original.choices[startIds[0]].flavor, '  SAFE ');
+  assert.ok(opened.edges.some(e => e.conditionFlag && e.flavor === 'hidden'));
+  assert.match(model.prompts[0], /conditionFlag.*hidden/);
+
+  model.answer = prompt => {
+    const map = promptSkeleton(prompt, '重绘候选：');
+    const result = redrawAnswer(prompt);
+    redrawIds = localize(result.replacement, map);
+    return result;
+  };
+  const decision = await director.decide(opened, '她决定改变今晚的安排。');
+  const redrawn = transition(opened, decision);
+  assert.deepEqual(redrawIds.map(id => redrawn.edges.find(e => e.id === id).flavor), ['safe', 'aggressive']);
+});
+
+test('开局与重绘接受 1–4 数字风味，隐藏边省略风味也能还原', async () => {
+  const { director, model } = directorMock({ genre: 'romance' });
+  function numberedChoices(writing, map) {
+    const open = map.edges.filter(e => !e.conditionFlag);
+    const root = open.filter(e => e.from === map.currentNodeId);
+    const [first, second] = root;
+    const [third, fourth] = open.filter(e => e.from !== map.currentNodeId);
+    writing.choices[first.id].flavor = 1;
+    writing.choices[second.id].flavor = '2';
+    writing.choices[third.id] = { flavor: 3 };
+    writing.choices[fourth.id] = { flavor: '4' };
+    for (const e of map.edges.filter(e => e.conditionFlag))
+      writing.choices[e.id] = { opportunityCost: '' };
+    return [first.id, second.id, third.id, fourth.id];
+  }
+  let ids;
+  model.answer = prompt => {
+    const map = promptSkeleton(prompt);
+    const writing = writeSkeleton(map);
+    ids = numberedChoices(writing, map);
+    return writing;
+  };
+  const opened = await director.start({ seed: 23, endings: 3, layers: 8 });
+  const flavors = ['aggressive', 'stealth', 'safe', 'story'];
+  assert.deepEqual(ids.map(id => opened.edges.find(e => e.id === id).flavor), flavors);
+  assert.ok(opened.edges.some(e => e.conditionFlag && e.flavor === 'hidden'));
+  assert.match(model.prompts[0], /1=直球、2=婉转、3=温柔、4=顺势/);
+  assert.match(model.prompts[0], /conditionFlag.*省略 flavor/);
+
+  model.answer = prompt => {
+    const map = promptSkeleton(prompt, '重绘候选：');
+    const result = redrawAnswer(prompt);
+    ids = numberedChoices(result.replacement, map);
+    return result;
+  };
+  const result = await director.decide(opened, '我决定另找一条路。');
+  assert.deepEqual(ids.map(id => result.replacement.edges.find(e => e.id === id).flavor), flavors);
+});
+
+test('奇招连线可以用数字风味，最终裁决和棋盘仍保存英文键', async () => {
+  const { director, model } = directorMock({ genre: 'romance' });
+  const answer = wild();
+  answer.links[0].flavor = 3;
+  model.answer = () => answer;
+  const board = prepareBoard(fixture());
+  const result = await director.decide(board, '我临时找了一条岔路。');
+  assert.match(model.prompts[0], /links 中的 flavor 按上面的编号填写/);
+  assert.equal(answer.links[0].flavor, 3);
+  assert.equal(result.links[0].flavor, 'safe');
+  assert.equal(transition(board, result).edges.find(e => e.id === result.links[0].id).flavor, 'safe');
+});
+
+test('未知风味和公开隐藏冲突保留拦截并指出路线及实际返回值', async () => {
+  for (const [value, conditional, expected] of [
+    ['浪漫攻略', false, /未知风味|允许/],
+    [0, false, /1–4/],
+    ['5', false, /1–4/],
+    [2.5, false, /1–4/],
+    [true, false, /1–4/],
+    ['隐藏路线', false, /公开路线/],
+    ['safe', true, /隐藏路线/],
+  ]) {
+    const { director, model } = directorMock();
+    let id;
+    model.answer = prompt => {
+      const map = promptSkeleton(prompt), writing = writeSkeleton(map);
+      id = map.edges.find(e => conditional ? e.conditionFlag : e.from === map.currentNodeId && !e.conditionFlag).id;
+      writing.choices[id] = { ...writing.choices[id], flavor: value };
+      return writing;
+    };
+    await assert.rejects(director.start({ seed: 23, endings: 3, layers: 8 }),
+      error => error.message.includes('行动风味无效') && error.message.includes(id) &&
+        error.message.includes(typeof value === 'boolean' ? '非数字或字符串' : String(value)) && expected.test(error.message));
   }
 });
 

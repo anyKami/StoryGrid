@@ -79,21 +79,50 @@ export function fillRoute(edge, edit, { textarea, send, select, close }) {
   if (edit) textarea.focus();
   else send.click();
 }
+export function settlementNotice({ action, pending, feedback }) {
+  const message = pending ? '正在按当前完整正文重新结算本楼线索与路线…'
+    : feedback?.message ?? '本楼正文已变更，结算尚未更新。';
+  const status = el('div', 'route-status');
+  status.setAttribute('role', !pending && feedback?.failed ? 'alert' : 'status');
+  if (pending && !feedback?.pending) {
+    status.textContent = message;
+  } else {
+    const label = pending ? '重新结算中…' : feedback?.failed ? '重试重新结算' : '按当前正文重新结算';
+    const retry = button(label, action);
+    retry.disabled = pending;
+    status.append(el('span', null, message), retry);
+  }
+  return status;
+}
+
 export function renderChoices(anchor, b, actions) {
   for (const old of document.querySelectorAll('.sg-route-bar')) old.remove();
-  if (!anchor || !b) return;
+  if (!anchor || (!b && !actions.settlementStatus)) return;
   const bar = el('section', 'route-bar');
+  if (actions.settlementStatus) {
+    bar.append(settlementNotice(actions.settlementStatus));
+    anchor.after(bar);
+    return;
+  }
   if (actions.settling) {
     const pending = el('div', 'route-status', '正在结算本楼线索与路线…');
     pending.setAttribute('role', 'status');
     bar.append(pending);
   }
-  if (actions.retryTurn) {
-    const status = el('div', 'route-status', '本楼跳过了棋盘裁判，补判后可查看当前路线。');
-    status.setAttribute('role', 'status');
-    bar.append(status, button('补判本楼路线', actions.retryTurn));
-    anchor.after(bar);
-    return;
+  const feedback = actions.retryFeedback;
+  if (feedback || actions.retryTurn) {
+    const status = el('div', 'route-status', feedback?.message ?? '本楼跳过了棋盘裁判，补判后可查看当前路线。');
+    status.setAttribute('role', feedback?.failed ? 'alert' : 'status');
+    bar.append(status);
+    if (feedback?.pending || actions.retryTurn) {
+      const label = feedback?.pending ? '补判中…' : feedback?.failed ? '重试补判' : '补判本楼路线';
+      const retry = feedback?.pending ? el('button', 'button', label) : button(label, actions.retryTurn);
+      retry.type = 'button';
+      retry.disabled = !!feedback?.pending;
+      bar.append(retry);
+      anchor.after(bar);
+      return;
+    }
   }
   if (b.status === 'completed') {
     bar.append(endingReport(b, actions.start));
