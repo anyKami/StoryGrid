@@ -624,9 +624,10 @@ test('开局推荐区分左卡正统延续与中右换轨，延续世界观并�
 
 test('开局推荐拒绝数量、流派、字段或内容不合法的模型输出', async () => {
   const { director, model } = directorMock({ genre: 'growth' });
-  const item = genre => ({ genre, title: '晨雾靠岸', summary: '礁石上亮起一盏灯。' });
+  const item = genre => ({ genre, title: '晨雾靠岸' + genre, summary: '礁石上亮起一盏灯。' });
   const valid = [item('growth'), item('mystery'), item('daily')];
   for (const [items, error] of [
+    [[valid[0], { ...valid[1], title: '  ' + valid[0].title }, valid[2]], /标题重复/],
     [valid.slice(0, 2), /3 条/],
     [[...valid, item('adventure')], /3 条/],
     [[item('survival'), ...valid.slice(1)], /延续基准/],
@@ -642,6 +643,8 @@ test('开局推荐拒绝数量、流派、字段或内容不合法的模型输�
     model.answer = () => ({ recommendations: items });
     await assert.rejects(director.recommend(), error);
   }
+  model.answer = () => ({ recommendations: valid });
+  await assert.rejects(director.recommend({ avoidTitles: ['  ' + valid[2].title + '  '] }), /标题重复/);
 });
 
 test('选择推荐方向时将标题和简介注入开局，手动主题继续生效', async () => {

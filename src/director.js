@@ -283,7 +283,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ] : []),
         '字段结构示意 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}。实际输出的键名和字符串值必须使用双引号，recommendations 严格为 3 项。',
         '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
-        'title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
+        '三项标题各不相同。title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
       ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
       fields(raw, ['recommendations']);
       check(Array.isArray(raw.recommendations) && raw.recommendations.length === 3, '应返回恰好 3 条剧情方向');
@@ -299,9 +299,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const allowed = candidates.map(({ id }) => id);
       check(allowed.includes(second.genre) && allowed.includes(third.genre) && second.genre !== third.genre,
         '第 2、3 条剧情方向须采用不同的候选流派');
-      return items.map(({ genre, title, summary }, index) => ({
-        genre, title: title.trim(), summary: summary.trim(), continued: index === 0,
-      }));
+      const seen = new Set(avoidTitles);
+      return items.map(({ genre, title, summary }, index) => {
+        title = title.trim();
+        check(!seen.has(title), '剧情方向标题重复，请重新推荐：' + title);
+        seen.add(title);
+        return { genre, title, summary: summary.trim(), continued: index === 0 };
+      });
     },
     async start(options = {}, signal) {
       const s = settings();

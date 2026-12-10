@@ -946,6 +946,94 @@ test('开局推演跨页面保留，明确取消和后续请求互不串扰', as
     assert.equal(h.find(e => e.id === 'sg-notice'), undefined);
   });
 
+  await t.test('保存被拒绝后回滚本次开局，保留同时写入的元数据并可重试', async t => {
+    const h = pendingChapter(t);
+    const save = h.ctx.saveChat;
+    h.ctx.saveChat = async () => {
+      writeMetadata(h.anchor, { note: '同时写入的备注' });
+      throw new Error('写盘失败');
+    };
+    const first = h.app.manual('start', {});
+    h.complete(0, 'unsaved');
+    await assert.rejects(first, /写盘失败/);
+    assert.equal(replay(h.ctx.chat).board.id, 'harbor');
+    assert.deepEqual(metadata(h.anchor).ops.map(op => op.id), ['first']);
+    assert.equal(metadata(h.anchor).note, '同时写入的备注');
+    h.ctx.saveChat = save;
+    const retry = h.app.manual('start', {});
+    h.complete(1, 'accepted');
+    await retry;
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(metadata(h.anchor).ops.length, 2);
+  });
+
+  for (const group of [false, true]) {
+    await t.test('酒馆静默保存失败后核对原存档和 Swipe：' + (group ? '群聊' : '角色'), async t => {
+      const h = pendingChapter(t);
+      h.anchor.swipe_id = 0;
+      append(h.anchor, { id: 'original', kind: 'start', board: fixture() });
+      h.ctx.characterId = 0;
+      h.ctx.characters = [{ name: '守卫', avatar: 'guard.png' }];
+      h.ctx.getRequestHeaders = () => ({});
+      if (group) h.ctx.groupId = 'team';
+      const disk = structuredClone(h.ctx.chat);
+      t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, group ? '/api/chats/group/get' : '/api/chats/get');
+        assert.deepEqual(JSON.parse(options.body), group ? { id: 'port' } :
+          { ch_name: '守卫', file_name: 'port', avatar_url: 'guard.png' });
+        return Response.json([{ chat_metadata: {} }, ...disk]);
+      });
+      h.ctx.saveChat = () => {
+        h.anchor.swipe_id = 1;
+        writeMetadata(h.anchor, { note: '另一条回复' });
+      };
+      const first = h.app.manual('start', {});
+      h.complete(0, 'unsaved');
+      await assert.rejects(first, /未写入/);
+      assert.equal(metadata(h.anchor).note, '另一条回复');
+      h.anchor.swipe_id = 0;
+      assert.deepEqual(metadata(h.anchor).ops.map(op => op.id), ['first', 'original']);
+      h.ctx.saveChat = () => { disk[0] = structuredClone(h.anchor); };
+      const retry = h.app.manual('start', {});
+      h.complete(1, 'accepted');
+      await retry;
+      assert.equal(replay(disk).board.id, 'accepted');
+    });
+  }
+
+  for (const failure of ['HTTP 500', '网络异常', '无效 JSON', '非数组', '超时']) {
+    await t.test('核对' + failure + '保留内存操作并释放操作锁', async t => {
+      const h = pendingChapter(t);
+      Object.assign(h.ctx, { characterId: 0, characters: [{ name: '守卫', avatar: 'guard.png' }], getRequestHeaders: () => ({}) });
+      let started;
+      const reading = new Promise(resolve => { started = resolve; });
+      let readSignal;
+      const read = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+        readSignal = signal;
+        started();
+        if (failure === 'HTTP 500') return new Response(null, { status: 500 });
+        if (failure === '网络异常') throw new Error('断线');
+        if (failure === '无效 JSON') return new Response('{');
+        if (failure === '非数组') return Response.json({});
+        return { ok: true, json: () => new Promise(() => {}) };
+      });
+      if (failure === '超时') t.mock.timers.enable({ apis: ['setTimeout'] });
+      const first = h.app.manual('start', {});
+      h.complete(0, 'unverified');
+      await reading;
+      if (failure === '超时') t.mock.timers.tick(10000);
+      await assert.rejects(first, { message: '无法确认棋盘已保存，请刷新聊天核对', unverified: true });
+      assert.equal(readSignal.aborted, failure === '超时');
+      assert.equal(replay(h.ctx.chat).board.id, 'unverified');
+      assert.equal(metadata(h.anchor).ops.length, 2);
+      read.mock.mockImplementation(async () => Response.json([{ user_name: '玩家', character_name: '守卫' }, ...h.ctx.chat]));
+      const next = h.app.manual('start', {});
+      h.complete(1, 'confirmed');
+      await next;
+      assert.equal(replay(h.ctx.chat).board.id, 'confirmed');
+    });
+  }
+
   await t.test('关闭、Escape、切面板和重复进入均保留同一次推演', async t => {
     for (const leave of ['close', 'escape', 'map', 'settings', 'repeat']) {
       await t.test(leave, async t => {
@@ -1497,6 +1585,12 @@ test('跳过裁判的末楼可按原正文补判，重绘路线且只写入一�
   const app = mount({ context: () => ctx, director });
   assert.ok(find(e => e.textContent === '补判本楼路线'));
   assert.equal(find(e => e.className === 'sg-route-card'), undefined);
+  const skipped = structuredClone(metadata(reply).turn);
+  ctx.saveChat = () => { throw new Error('写盘失败'); };
+  await assert.rejects(app.manual('retryTurn'), /写盘失败/);
+  assert.deepEqual(metadata(reply).turn, skipped);
+  assert.equal(metadata(reply).ops.length, 0);
+  ctx.saveChat = async () => {};
   await app.manual('retryTurn');
   assert.equal(reply.mes, '你已经进了钟楼。');
   assert.equal(replay(ctx.chat).board.currentNodeId, 'watch');
@@ -1952,7 +2046,7 @@ test('正文重生成和裁判配置更新使推荐缓存失效，界面设置�
   const reply = { mes: '第一版正文。', swipe_id: 0 };
   const ctx = {
     chatId: 'port', chat: [reply],
-    extensionSettings: { storyGrid: { model: 'logic-old', lore: true } },
+    extensionSettings: { storyGrid: { mode: 'custom', url: 'https://one.test/v1', model: 'logic-old', lore: true } },
     eventTypes: { MESSAGE_RECEIVED: 'received' },
     eventSource: { on: (_name, callback) => { received = callback; } },
     setExtensionPrompt() {},
@@ -2002,6 +2096,13 @@ test('正文重生成和裁判配置更新使推荐缓存失效，界面设置�
     { model: 'logic-old', lore: true }, { model: 'logic-old', lore: true },
     { model: 'logic-new', lore: true }, { model: 'logic-new', lore: false },
   ]);
+  s.url = 'https://two.test/v1';
+  await reopen();
+  assert.ok(byText('码头旧友5'));
+  s.url = ' https://two.test/v1/chat/completions ';
+  await reopen();
+  assert.equal(requests.length, 5);
+  assert.ok(byText('码头旧友5'));
 });
 
 test('推演时禁用章节继承，失败后立即移除过时推荐并恢复复选框', async (t) => {

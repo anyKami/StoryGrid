@@ -1,16 +1,53 @@
 import { DEFAULTS, GENRES, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
 import { createEngine } from './src/interceptor.js';
-import { append, metadata, operationId, replay, writeMetadata } from './src/state.js';
+import { append, metadata, operationId, replay, rollbackOperation, writeMetadata } from './src/state.js';
 import { buildPrompt } from './src/prompt.js';
 import { transition } from './src/transitions.js';
 import { routes } from './src/board.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
 import { renderSettings } from './src/ui-settings.js';
-import { testConnection, listModels } from './src/llm.js';
+import { resolveHostModule } from './src/main-request.js';
+import { endpoint, testConnection, listModels, withDeadline } from './src/llm.js';
 import { chatPresetList } from './src/presets.js';
 import { el, notice, judgeError } from './src/dom.js';
+
+// saveChatConditional in SillyTavern may resolve even when the server refused
+// the write. Check the original chat and swipe, including after navigation.
+async function saveManual(ctx, index, swipe, id) {
+  const character = ctx.characters?.[ctx.characterId];
+  const group = ctx.groupId != null && ctx.groupId !== '';
+  const target = group ? { id: ctx.chatId } : character && {
+    ch_name: character.name, avatar_url: character.avatar, file_name: ctx.chatId,
+  };
+  const saved = await ctx.saveChat();
+  check(saved !== false, '棋盘保存失败');
+  if (!target || !ctx.getRequestHeaders) return;
+  let file;
+  try {
+    file = await withDeadline(async signal => {
+      const url = resolveHostModule(group ? '/api/chats/group/get' : '/api/chats/get');
+      const response = await fetch(url, {
+        method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-store', body: JSON.stringify(target), signal,
+      });
+      check(response.ok, '读取聊天存档 HTTP ' + response.status);
+      const rows = await response.json();
+      check(Array.isArray(rows), '聊天存档格式异常');
+      return rows;
+    }, 10000, '读取聊天存档超时');
+  } catch (cause) {
+    const error = new Error('无法确认棋盘已保存，请刷新聊天核对', { cause });
+    error.unverified = true;
+    throw error;
+  }
+  const first = file[0];
+  const hasHeader = first && (first.chat_metadata !== undefined ||
+    (first.mes === undefined && (first.user_name !== undefined || first.character_name !== undefined)));
+  const message = file[index + (hasHeader ? 1 : 0)];
+  const record = metadata({ ...message, swipe_id: swipe });
+  check(record.ops?.some(op => op.id === id), '存档未写入本次棋盘操作');
+}
 
 export function mount({ context, director: substitute, connectionTest, loadModels = listModels }) {
   const ctx = context();
@@ -97,9 +134,13 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   function recommendKey() {
     const { chatId, chat } = context();
     const s = settings();
+    let customUrl;
+    if (s.mode === 'custom' && s.url?.trim()) {
+      try { customUrl = endpoint(s.url.trim()); } catch { /* Invalid settings cannot generate recommendations. */ }
+    }
     return JSON.stringify([
       chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
-      s.mode, s.profile, s.model, s.chatPreset, s.character, s.lore, s.recent, s.chars,
+      s.mode, customUrl, s.profile, s.model, s.chatPreset, s.character, s.lore, s.recent, s.chars,
     ]);
   }
   async function recommend(options, signal) {
@@ -145,9 +186,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (kind === 'start') recommendRequest?.abort();
     engine.cancelSettlement();
     const controller = new AbortController();
+    let saving = false;
     const abort = () => {
       controller.abort();
-      if (manualRequest === controller) manualRequest = null;
+      if (!saving && manualRequest === controller) manualRequest = null;
     };
     signal?.addEventListener('abort', abort, { once: true });
     manualRequest = controller;
@@ -179,14 +221,24 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           now.chat.at(-1) === anchor &&
           latest.revision === revision &&
           (kind === 'start' || !latest.staleSettlement) &&
-          (!retry || (anchor.swipe_id === swipe && anchor.mes === replyText)),
+          anchor.swipe_id === swipe &&
+          (!retry || anchor.mes === replyText),
         '聊天或棋盘已改变，本次结果已放弃',
       );
       append(anchor, op);
       if (retry) writeMetadata(anchor, { turn: { ...skipped, op, prompt } });
-      engine.reset();
-      await save();
-      render();
+      saving = true;
+      try {
+        await saveManual(now, now.chat.length - 1, swipe, op.id);
+      } catch (error) {
+        if (!error?.unverified) rollbackOperation(anchor, swipe, op.id, skipped);
+        if (context().chatId === chatId) render();
+        throw error;
+      }
+      if (manualRequest === controller && context().chatId === chatId) {
+        if (!generating) engine.reset();
+        render();
+      }
     } finally {
       signal?.removeEventListener('abort', abort);
       if (manualRequest === controller) manualRequest = null;

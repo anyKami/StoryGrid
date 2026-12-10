@@ -38,6 +38,19 @@ export function append(message, record) {
       ops: [...(metadata(message).ops ?? []), record],
     });
 }
+// The active swipe can change while saveChat is pending. Undo only our write
+// in each copy that still contains it, preserving concurrent metadata changes.
+export function rollbackOperation(message, swipe, id, previousTurn) {
+  for (const extra of [message.extra, message.swipe_info?.[swipe]?.extra]) {
+    const saved = extra?.storyGridMap;
+    if (!saved?.ops?.some(op => op.id === id)) continue;
+    extra.storyGridMap = {
+      ...saved, ops: saved.ops.filter(op => op.id !== id),
+      ...(saved.turn?.op?.id === id && { turn: previousTurn }),
+    };
+  }
+}
+
 export function sameSettlementText(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
   const normalize = (text) => text.replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();

@@ -13,10 +13,11 @@ import {
   replay,
   writeMetadata,
 } from '../src/state.js';
+import { requestMain, resolveHostModule } from '../src/main-request.js';
 import { requestJSON, testConnection, listModels } from '../src/llm.js';
 import { createDirector } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
-import { fixture, detail, advance, wild, verdict, replan, node, edge, endingOutcome } from './fixture.js';
+import { mainConnection, fixture, detail, advance, wild, verdict, replan, node, edge, endingOutcome } from './fixture.js';
 
 test('HTTP 局域网浏览器缺少 randomUUID 时仍能创建操作编号', () => {
   const random = { getRandomValues: (buffer) => buffer.fill(171) };
@@ -168,12 +169,10 @@ test('输出上限为 0 时沿用接口默认，显式整数在三种连接中�
   for (const tokens of [0, 32, 131072]) {
     const s = { ...settings, tokens };
     const expected = tokens || undefined;
-    await requestJSON({
-      generateRaw: async (options) => {
-        assert.equal(options.responseLength, expected);
-        return '{}';
-      },
-    }, s, 'test');
+    await requestJSON(mainConnection((_prompt, payload) => {
+      assert.equal(payload.max_tokens, expected);
+      return '{}';
+    }), s, 'test');
     await requestJSON({
       ConnectionManagerRequestService: {
         sendRequest: async (_id, _prompt, maxTokens) => {
@@ -191,6 +190,138 @@ test('输出上限为 0 时沿用接口默认，显式整数在三种连接中�
   }
   for (const tokens of [1, 31, 32.5, 131073])
     await assert.rejects(requestJSON({}, { ...settings, tokens }, 'test'), /输出 Token/);
+});
+
+test('主连接手动取消和超时均断开各自的 HTTP 请求，随后可重试', { timeout: 10000 }, async t => {
+  let arrived, closed;
+  const server = createServer((req, res) => {
+    if (req.url === '/retry') return res.end('{}');
+    res.once('close', () => closed());
+    arrived();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const ctx = mainConnection(async (prompt, _payload, signal) =>
+    (await fetch(origin + prompt, { signal })).text());
+  const settings = { ...DEFAULTS, chatPreset: '', timeout: 1 };
+  for (const timeout of [false, true]) {
+    const controller = new AbortController();
+    const started = new Promise(resolve => { arrived = resolve; });
+    const stopped = new Promise(resolve => { closed = resolve; });
+    const result = requestJSON(ctx, settings, '/pending', undefined, controller.signal);
+    const rejected = assert.rejects(result, timeout ? /超时/ : { name: 'AbortError' });
+    await started;
+    if (!timeout) controller.abort();
+    await rejected;
+    await stopped;
+    assert.deepEqual(await requestJSON(ctx, settings, '/retry'), {});
+  }
+});
+
+test('主连接隔离正文钩子和宏，在预设、请求和最终载荷上关闭流式', async () => {
+  const signal = new AbortController().signal;
+  const text = '资料 {{setvar::x::1}} {{incvar::y}}';
+  const ctx = mainConnection(prompt => {
+    assert.equal(prompt, text);
+    return '{"ok":true}';
+  });
+  ctx.substituteParams = assert.fail;
+  ctx.eventTypes = { CHAT_COMPLETION_PROMPT_READY: 'prompt', CHAT_COMPLETION_SETTINGS_READY: 'settings' };
+  ctx.eventSource = { emit: assert.fail };
+  const service = ctx.ChatCompletionService;
+  const build = service.presetToGeneratePayload;
+  service.presetToGeneratePayload = async (settings, overrides, request) => {
+    assert.equal(settings.stream_openai, true);
+    assert.deepEqual(overrides, { stream_openai: false, openai_max_tokens: 128 });
+    assert.equal(request.stream, false);
+    assert.deepEqual(request.messages, [{ role: 'user', content: text }]);
+    return { ...await build(settings, overrides, request), stream: true };
+  };
+  const run = () => requestMain(ctx, text, 128, signal);
+  assert.deepEqual(JSON.parse(await run()), { ok: true });
+  service.sendRequest = async () => '{}';
+  assert.equal(await run(), '{}');
+  service.sendRequest = async () => async function* () {};
+  await assert.rejects(run(), /返回了流式响应/);
+  for (const override of [{ ChatCompletionService: undefined }, { ChatCompletionService: {} }, { getChatCompletionModel: null }]) {
+    await assert.rejects(requestMain({ ...ctx, ...override }, text, 0, signal), /升级酒馆或改用独立兼容端点/);
+  }
+});
+
+test('宿主模块按页面根目录或部署子路径解析', t => {
+  for (const base of ['https://example.test/', 'https://example.test/st/']) {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { baseURI: base } });
+    assert.equal(resolveHostModule('/scripts/textgen-settings.js'), base + 'scripts/textgen-settings.js');
+  }
+  t.after(() => { delete globalThis.document; });
+});
+
+test('主连接在酒馆组装提示词期间取消，不派发迟到请求', async () => {
+  let release, began;
+  const ready = new Promise(resolve => { began = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const ctx = mainConnection(() => { calls++; return '{}'; });
+  const build = ctx.ChatCompletionService.presetToGeneratePayload;
+  ctx.ChatCompletionService.presetToGeneratePayload = async (...args) => {
+    began();
+    await gate;
+    return build(...args);
+  };
+  const controller = new AbortController();
+  const request = requestJSON(ctx, DEFAULTS, 'test', undefined, controller.signal);
+  await ready;
+  controller.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 0);
+});
+
+test('文本类主连接保留宿主格式与输出上限，按请求传递取消信号', async () => {
+  for (const api of ['textgenerationwebui', 'novel', 'kobold', 'koboldhorde']) {
+    const signal = new AbortController().signal;
+    const text = '任务 {{setvar::x::1}} $&';
+    const expectedPrompt = '宿主格式 ' + text;
+    const modules = {
+      '/script.js': { createRawPrompt: slot => {
+        assert.ok(!slot.includes('{{'), '宿主的宏处理器只能接触占位符');
+        return '宿主格式 ' + slot;
+      }, amount_gen: 432, getGenerateUrl: name => '/' + name },
+      '/scripts/textgen-settings.js': { getTextGenGenerationData: (prompt, length) => ({ prompt, length, stream: true, streaming: true }) },
+      '/scripts/nai-settings.js': { nai_settings: {}, novelai_settings: [], novelai_setting_names: {},
+        getNovelGenerationData: (prompt, _preset, length) => ({ prompt, length }) },
+      '/scripts/kai-settings.js': { kai_settings: {}, koboldai_settings: [], koboldai_setting_names: {},
+        getKoboldGenerationData: (prompt, _preset, length) => ({ prompt, length }) },
+      '/scripts/horde.js': { generateHorde: (_prompt, data, received) => {
+        assert.equal(received, signal);
+        assert.deepEqual(data, { prompt: expectedPrompt, length: 432 });
+        return { text: '{}' };
+      } },
+    };
+    const ctx = { mainApi: api, eventTypes: { GENERATE_AFTER_COMBINE_PROMPTS: 'combine' },
+      eventSource: { emit: assert.fail }, getRequestHeaders: () => ({}), extractMessageFromData: result => result.text };
+    const fetcher = (url, options) => {
+      assert.equal(url, '/' + api);
+      assert.equal(options.signal, signal);
+      assert.deepEqual(JSON.parse(options.body), { prompt: expectedPrompt, length: 432, stream: false,
+        ...(api === 'textgenerationwebui' && { streaming: false }) });
+      return Response.json({ text: '{}' });
+    };
+    assert.equal(await requestMain(ctx, text, 0, signal, fetcher, path => modules[path]), '{}');
+  }
+});
+
+test('独立接口报告模型输出截断，普通格式错误保留 JSON 诊断', async () => {
+  const s = { ...DEFAULTS, mode: 'custom', model: 'logic', url: 'https://example.test/v1' };
+  const call = (reason, content) => requestJSON({}, s, '任务', async () =>
+    Response.json({ choices: [{ finish_reason: reason, message: { content } }] }));
+  await assert.rejects(call('length', '{"recommendations":['), /Token 上限.*截断.*finish_reason=length/);
+  await assert.rejects(call('stop', '{"recommendations":['), /括号不完整/);
+  assert.deepEqual(await call('stop', '{}'), {});
+  assert.deepEqual(await call('length', '{}'), {});
 });
 
 test('独立接口报错附带 JSON 消息、截断纯文本，或在读取失败时保留状态码', async () => {
@@ -260,7 +391,7 @@ test('主连接超时放行，世界书读取超时不会发起迟到的裁判�
     },
   );
   await Promise.all([
-    assert.rejects(requestJSON({ generateRaw: () => forever }, s, 'test'), /超时/),
+    assert.rejects(requestJSON(mainConnection(() => forever), s, 'test'), /超时/),
     assert.rejects(director.start(), /上下文超时/),
   ]);
   assert.equal(calls, 0);

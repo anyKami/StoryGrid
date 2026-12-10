@@ -1,4 +1,5 @@
 import { check, fields, object } from './types.js';
+import { requestMain } from './main-request.js';
 import { withChatPreset } from './presets.js';
 
 function decode(text) {
@@ -138,14 +139,11 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
       temperature <= 2,
     '请检查超时、温度和输出 Token',
   );
+  let finishReason;
   async function run(requestSignal) {
     const requestPrompt = withChatPreset(ctx, s, prompt);
     if (s.mode === 'main')
-      return ctx.generateRaw({
-        prompt: requestPrompt,
-        ...(tokens > 0 ? { responseLength: tokens } : {}),
-        trimNames: false,
-      });
+      return requestMain(ctx, requestPrompt, tokens, requestSignal, fetcher);
     if (s.mode === 'profile') {
       check(
         s.profile && ctx.ConnectionManagerRequestService,
@@ -182,9 +180,18 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
       }),
     });
     await checkResponse(response, '逻辑接口');
-    return (await response.json()).choices?.[0]?.message?.content;
+    const choice = (await response.json()).choices?.[0];
+    finishReason = choice?.finish_reason;
+    return choice?.message?.content;
   }
-  return parseJSON(await withDeadline(run, timeout * 1000, '逻辑模型请求超时', signal));
+  const text = await withDeadline(run, timeout * 1000, '逻辑模型请求超时', signal);
+  try {
+    return parseJSON(text);
+  } catch (error) {
+    if (finishReason === 'length')
+      throw new Error('模型输出达到 Token 上限而被截断（finish_reason=length），请检查输出上限或精简上下文', { cause: error });
+    throw error;
+  }
 }
 export async function listModels(s, signal, fetcher = globalThis.fetch) {
   const url = s.url?.trim();

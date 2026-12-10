@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mainConnection } from './fixture.js';
 import { requestJSON, parseJSON, endpoint, testConnection } from '../src/llm.js';
 import { createDirector, storyContext } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
@@ -88,7 +89,7 @@ test('单对象 JSON，主连接、Profile 与独立兼容端点', async () => {
   assert.deepEqual(parseJSON('\x60\x60\x60json\n{"ok":true}\n\x60\x60\x60'), { ok: true });
   assert.equal(endpoint('https://example.test/v1/'), 'https://example.test/v1/chat/completions');
   const s = { ...DEFAULTS, chatPreset: '', model: 'mock', url: 'https://example.test/v1' };
-  assert.deepEqual(await requestJSON({ generateRaw: async ({ prompt }) => prompt }, s, '{}'), {});
+  assert.deepEqual(await requestJSON(mainConnection(prompt => prompt), s, '{}'), {});
   assert.deepEqual(
     await requestJSON(
       {
@@ -131,6 +132,7 @@ test('裁判三种连接只加入当前预设启用的文本，支持指定预�
   const saved = make('指定预设的原文');
   const requests = [];
   const ctx = {
+    ...mainConnection(prompt => { requests.push(prompt); return '{"ok":true}'; }),
     name1: '玩家', name2: '角色',
     chatCompletionSettings: make('当前 A 的原文给 {{user}} 和 {{char}}。{{setvar::marker::1}}'),
     getPresetManager(api) {
@@ -141,7 +143,7 @@ test('裁判三种连接只加入当前预设启用的文本，支持指定预�
         getCompletionPresetByName: name => name === '指定' ? saved : undefined,
       };
     },
-    generateRaw: async ({ prompt }) => { requests.push(prompt); return '{"ok":true}'; },
+
     ConnectionManagerRequestService: {
       sendRequest: async (_id, prompt) => { requests.push(prompt); return { content: '{"ok":true}' }; },
     },
@@ -250,8 +252,9 @@ test('改变默认预设仍能显式选择内置神谕', () => {
 test('默认内置神谕 1.2，无需宿主读取预设，并保留裁判 JSON 格式', async () => {
   const requests = [];
   const ctx = {
+    ...mainConnection(prompt => { requests.push(prompt); return '{"ok":true}'; }),
     name1: '测试玩家',
-    generateRaw: async ({ prompt }) => { requests.push(prompt); return '{"ok":true}'; },
+
     chatCompletionSettings: { prompts: [{ identifier: 'main', enabled: true, content: '酒馆文本' }] },
     getPresetManager: () => assert.fail('内置预设和实时配置无需读取预设管理器'),
   };
@@ -314,12 +317,12 @@ test('默认预设在推荐与开局实际请求中重申任务格式，连接�
     ({ genre, title: '雾港方向' + i, summary: '潮雾笼罩港口。' }));
   const ctx = {
     chat: [],
-    generateRaw: async ({ prompt }) => {
+    ...mainConnection(prompt => {
       prompts.push(prompt);
       if (prompt.includes('【开局剧情方向推荐】')) return JSON.stringify({ recommendations: recs });
       if (prompt.includes('开局骨架：')) return JSON.stringify(chapterAnswer(prompt));
       return '{"ok":true}';
-    },
+    }),
   };
   const settings = { ...DEFAULTS };
   const director = createDirector(() => ctx, () => settings);

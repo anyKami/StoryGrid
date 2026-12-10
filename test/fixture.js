@@ -118,3 +118,22 @@ export function replan(parent = 'dock', layer = 0) {
     },
   });
 }
+
+export function mainConnection(reply) {
+  return {
+    mainApi: 'openai',
+    chatCompletionSettings: { stream_openai: true },
+    getChatCompletionModel: () => 'fixture',
+    substituteParams: text => text,
+    ChatCompletionService: {
+      presetToGeneratePayload: async (settings, overrides, request) => ({
+        ...request, stream: request.stream ?? overrides.stream_openai ?? settings.stream_openai,
+        max_tokens: overrides.openai_max_tokens ?? settings.openai_max_tokens,
+      }),
+      sendRequest: async (payload, extract, signal) => {
+        if (payload.stream) return async function* () {};
+        return { content: await reply(payload.messages[0].content, payload, signal) };
+      },
+    },
+  };
+}

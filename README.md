@@ -60,7 +60,7 @@
 
 | 连接方式 | 如何填写 |
 | --- | --- |
-| 酒馆当前主连接 | 先在酒馆连接正文模型，再选此项。通过 `generateRaw` 单独生成裁判 JSON。 |
+| 酒馆当前主连接 | 先在酒馆连接正文模型，再选此项。裁判使用当前主连接单独请求 JSON。取消或超时只中止本次裁判请求。 |
 | Connection Manager Profile | 先在酒馆的连接管理器保存配置，再从扩展下拉列表选中它。裁判请求按 Profile ID 发送。 |
 | 独立 OpenAI 兼容接口 | 填写供应商给出的基础地址（如 `/v1`，也可填完整的 `/chat/completions` 地址）和所需的 API Key。点击 **读取模型**，再从 **可用模型** 下拉框选择。未提供模型列表的接口可手动填写模型名。可设置温度、超时与最大输出 Token。 |
 
@@ -94,6 +94,7 @@ StoryGrid/
 │   ├── types.js / board.js / mapgen.js    题材、棋盘校验、列坐标生成器与迷雾初始化
 │   ├── transitions.js / state.js          五种路由、历史增量、撤销与 Swipe 重放
 │   ├── director.js / llm.js               上下文、裁判请求、超时和 JSON 解析
+│   ├── main-request.js                    酒馆主连接的独立非流式裁判请求
 │   ├── presets.js                         聊天预设读取与提示词拼装
 │   ├── interceptor.js / prompt.js         发前裁判、快照、三层视野剧本单
 │   └── ui-map.js / ui-choices.js / ui-settings.js / dom.js
