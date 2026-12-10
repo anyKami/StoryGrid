@@ -260,13 +260,17 @@ export function id(v) {
     v !== 'prototype'
   );
 }
-export function fields(v, required, optional = []) {
-  check(
-    object(v) &&
-      required.every((k) => Object.hasOwn(v, k)) &&
-      Object.keys(v).every((k) => required.includes(k) || optional.includes(k)),
-    'JSON 字段缺失或含未知字段：' + required.join('、'),
-  );
+// Only trim private copies of model output. Board and history validation stays strict.
+export function retainFields(v, allowed) {
+  if (!object(v)) return;
+  for (const key of Object.keys(v)) if (!allowed.includes(key)) delete v[key];
+}
+export function fields(v, required, optional = [], path = 'JSON') {
+  check(object(v), path + ' 应为 JSON 对象');
+  const missing = required.filter(k => !Object.hasOwn(v, k));
+  check(!missing.length, path + ' 缺少必填字段：' + missing.join('、'));
+  const unknown = Object.keys(v).filter(k => !required.includes(k) && !optional.includes(k));
+  check(!unknown.length, path + ' 含未知字段：' + unknown.join('、').slice(0, 120));
 }
 export function anchors(v) {
   check(
@@ -275,15 +279,15 @@ export function anchors(v) {
       ['stage', 'goal', 'bottleneck'].every((k) => v.some((a) => a?.id === k)),
     '必须包含三种世界锚点',
   );
-  for (const a of v) {
-    fields(a, ['id', 'label', 'description']);
+  for (const [i, a] of v.entries()) {
+    fields(a, ['id', 'label', 'description'], [], 'anchors[' + i + ']');
     check(string(a.label) && string(a.description), '锚点说明为空');
   }
 }
 export function flags(v) {
   check(Array.isArray(v) && new Set(v.map((f) => f?.id)).size === v.length, '标记列表无效');
-  for (const f of v) {
-    fields(f, ['id', 'kind', 'text']);
+  for (const [i, f] of v.entries()) {
+    fields(f, ['id', 'kind', 'text'], [], 'flags[' + i + ']');
     check(
       id(f.id) && string(f.text) && ['state', 'cost', 'clue', 'hidden_key'].includes(f.kind),
       '世界标记无效',

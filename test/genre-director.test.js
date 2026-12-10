@@ -45,7 +45,7 @@ test('开局题材快照贯穿裁判、重绘、结算和正文，设置变更�
     for (const prompt of model.prompts) {
       assert.ok(prompt.includes(genreGuidance(genre, customRule)));
       assert.ok(prompt.includes('crisis=' + getNodeMeta('crisis', genre)[1]));
-      assert.ok(prompt.includes('1=' + getFlavorMeta('aggressive', genre)));
+      assert.equal(prompt.includes('1=' + getFlavorMeta('aggressive', genre)), !prompt.includes('只结算这段'));
       assert.ok(prompt.includes(getGenre(genre).ending));
       assert.doesNotMatch(prompt, /别局写法|另一局的规则/);
     }
@@ -201,7 +201,7 @@ test('七列长篇仅补写遗漏的终点字段，保留已有标题和路线',
       assert.ok(!prompt.includes(intact));
       assert.match(prompt, /同章各终点.*含隐藏终点.*不同的阶段成果或取舍/);
       assert.deepEqual(promptData(prompt, '已写好的公开终点：'), [intactScene]);
-      return { nodes: { [omitted]: { title: '归潮', situation: '渡船返航。' }, [partial]: { situation: '钟声停了。' } } };
+      return { note: '已补写', nodes: { [omitted]: { title: '归潮', situation: '渡船返航。', score: 3 }, [partial]: { situation: '钟声停了。' } } };
     }
     const map = promptSkeleton(prompt);
     const writing = writeSkeleton(map);
@@ -215,6 +215,7 @@ test('七列长篇仅补写遗漏的终点字段，保留已有标题和路线',
   const board = await director.start({ layers: 'long', maxPerLayer: 7, endings: 3, includeHidden: false, seed: 108 });
   assert.equal(model.prompts.length, 2);
   assert.equal(board.nodes[omitted].title, '归潮');
+  assert.ok(!Object.hasOwn(board.nodes[omitted], 'score'));
   assert.equal(board.nodes[partial].title, title);
   assert.equal(board.nodes[partial].situation, '钟声停了。');
   assert.match(board.nodes[intact].title, /^终点/);
@@ -225,8 +226,9 @@ test('开局拒绝遗漏近景、行动正文和模型擅改拓扑', async () =>
   for (const corrupt of [
     (w, m) => { delete w.nodes[m.currentNodeId]; },
     (w) => { Object.values(w.choices)[0].actionPrompt = '   '; },
-    (w, m) => { w.nodes[m.nodes.find(n => n.layer === 2).id] = { title: '钟楼', col: 4 }; },
+    (w, m) => { const n = m.nodes.find(n => n.layer === 2); w.nodes[n.id] = { title: '钟楼', col: n.col + 1 }; },
     (w, m) => { w.nodes[m.currentNodeId].col = 4; },
+    (w) => { Object.values(w.choices)[0].to = 'fake'; },
     (w) => { w.nodes.fake = { title: '新点' }; },
     (w) => { w.choices.fake = {}; },
     (w) => { w.edges = []; },
@@ -241,9 +243,16 @@ test('开局与重绘清洗模型附言和空字段，保留原响应与无代�
   const { director, model } = directorMock();
   let original, snapshot;
   function noisy(writing, map) {
+    writing.modelNote = '附言';
+    writing.anchors[0].modelNote = '锚点附言';
+    for (const scene of Object.values(writing.nodes)) scene.modelNote = '场景附言';
+    const exit = map.edges.find(edge => edge.from === map.currentNodeId);
+    Object.assign(writing.choices[exit.id], exit);
+    Object.assign(writing.nodes[exit.to], map.nodes.find(n => n.id === exit.to));
     const end = map.nodes.find(n => n.type === 'ending' && !n.hiddenEnding);
     Object.assign(writing.nodes[end.id], { unlockHint: null, entryModifier: '  ', recap: '' });
     const [first, second] = Object.values(writing.choices);
+    first.modelNote = { score: 1 };
     delete first.opportunityCost;
     second.opportunityCost = '';
   }
@@ -269,6 +278,7 @@ test('开局与重绘清洗模型附言和空字段，保留原响应与无代�
   assert.deepEqual(original, snapshot);
   assert.equal(redrawn.nodes[redrawn.currentNodeId].title, opened.nodes[opened.currentNodeId].title);
   for (const board of [opened, redrawn]) {
+    assert.doesNotMatch(JSON.stringify(board), /modelNote/);
     for (const e of outgoing(board).slice(0, 2)) assert.ok(!Object.hasOwn(e, 'opportunityCost'));
     for (const id of board.endingNodeIds) assert.ok(!Object.hasOwn(board.nodes[id], 'unlockHint'));
   }
@@ -378,7 +388,8 @@ test('奇招先规范路由再清理空条件，保留模型返回的原始文�
   const answer = wild();
   answer.route = ' WILDCARD ';
   answer.choices = null;
-  Object.assign(answer.links[0], { flavor: 3, conditionFlag: ' ' });
+  answer.node.note = '新格说明';
+  Object.assign(answer.links[0], { flavor: 3, conditionFlag: ' ', note: '路线说明' });
   const original = structuredClone(answer);
   model.answer = () => answer;
   const result = await director.decide(prepareBoard(fixture()), '我打算混进城。');
@@ -386,6 +397,7 @@ test('奇招先规范路由再清理空条件，保留模型返回的原始文�
   assert.deepEqual(result.choices, []);
   assert.equal(result.links[0].flavor, 'safe');
   assert.ok(!Object.hasOwn(result.links[0], 'conditionFlag'));
+  assert.ok(!Object.hasOwn(result.links[0], 'note') && !Object.hasOwn(result.node, 'note'));
   assert.deepEqual(answer, original);
   model.answer = () => verdict(' MOVE ');
   await assert.rejects(director.decide(prepareBoard(fixture()), '出发。'), /收到 " MOVE "/);
@@ -776,10 +788,10 @@ test('开局推荐区分左卡正统延续与中右换轨，延续世界观并�
     const base = { genre: baseGenre, title: '  晨雾靠岸  ', summary: '  礁石上亮起一盏灯。 ' };
     const middle = { genre: 'thriller', title: '潮声忽止', summary: '船头听不见水声。' };
     const right = { genre: 'daily', title: '栈桥茶摊', summary: '摊主临时缺人招呼船客。' };
-    const response = { reasoning: '模型附言', recommendations: [
+    const response = { reasoning: '模型附言', note: '备注', recommendations: [
       { ...base, genre: '  ' + baseGenre.toUpperCase() + '\t', comment: '左卡附言' },
       { ...middle, genre: ' THRILLER ' },
-      { ...right, genre: '\nDaily ' },
+      { ...right, genre: '\nDaily ', bonus: '额外字段' },
     ] };
     model.answer = () => response;
     const options = baseGenre === 'growth' ? {} : { baseGenre, baseGenreRule: '只写港口生活。' };
@@ -829,7 +841,6 @@ test('开局推荐拒绝数量、流派、字段或内容不合法的模型输�
     [[valid[0], valid[1], valid[0]], /候选流派/],
     [[valid[0], valid[1], { genre: 'daily', title: '无简介' }], /summary/],
     [[valid[0], valid[1], { ...valid[2], summary: ' ' }], /有效标题或简介/],
-    [[valid[0], valid[1], { ...valid[2], bonus: '额外字段' }], /未知字段/],
   ]) {
     model.answer = () => ({ recommendations: items });
     await assert.rejects(director.recommend(), error);

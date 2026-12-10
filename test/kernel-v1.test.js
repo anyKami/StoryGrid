@@ -207,11 +207,11 @@ test('终点裁决必填且仅终点可用，清洗可选空值但拒绝非法�
   }
   assert.throws(() => transition(first, { ...advance(), outcome: endingOutcome() }), /outcome|终点/);
   for (const patch of [{ tone: 'mixed' }, { tone: ['complete'] }, { payoffs: ['', null] }, { payoffs: [42] }, { payoffs: ['1', '2', '3', '4'] },
-    { summary: ' ' }, { aftermath: false }, { extra: '不应接受' }]) {
+    { summary: ' ' }, { aftermath: false }]) {
     assert.throws(() => transition(b, { ...move, outcome: { ...endingOutcome(), ...patch } }));
   }
   for (const aftermath of [null, '  ']) {
-    const raw = { ...move, outcome: { ...endingOutcome(), aftermath, payoffs: [null, ' ', '海灯重亮。'] } };
+    const raw = { ...move, outcome: { ...endingOutcome(), extra: '附言', aftermath, payoffs: [null, ' ', '海灯重亮。'] } };
     const snapshot = structuredClone(raw);
     const done = transition(b, raw);
     assert.deepEqual(done.outcome, { tone: 'bittersweet', summary: endingOutcome().summary, payoffs: ['海灯重亮。'] });

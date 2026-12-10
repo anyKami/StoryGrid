@@ -1,4 +1,4 @@
-import { check, fields, object } from './types.js';
+import { check, object } from './types.js';
 import { requestMain } from './main-request.js';
 import { withChatPreset } from './presets.js';
 
@@ -218,6 +218,5 @@ export async function listModels(s, signal, fetcher = globalThis.fetch) {
 }
 export async function testConnection(ctx, s, signal) {
   const value = await requestJSON(ctx, { ...s, chatPreset: '' }, '只返回 JSON 对象 {"ok":true}。', undefined, signal);
-  fields(value, ['ok']);
   check(value.ok === true, '测试返回格式无效');
 }

@@ -3,7 +3,7 @@ import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
   check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
-  copyModelObject, dropBlank, fields, object, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
+  copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata } from './state.js';
 import { cleanActionText, cleanDecision, cleanSettlement, transition } from './transitions.js';
@@ -23,17 +23,39 @@ function chapterInstructions({ genre, genreRule }) {
     '本章终点：' + getGenre(genre).ending,
     'type 使用英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
     '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, genre)[1]).join('、'),
-    '需要填写公开路线的 flavor 时，写 JSON 整数：' +
-      numberedFlavors.map((key, i) => (i + 1) + '=' + getFlavorMeta(key, genre)).join('、') +
-      '。例如 "flavor":3。已有棋盘里的英文风味键仅供参考。',
   ].join('\n');
 }
+function flavorInstructions(genre, scope) {
+  return '仅为' + scope + '中的新建公开路线填写 flavor。使用 JSON 整数 ' +
+    numberedFlavors.map((key, i) => (i + 1) + '=' + getFlavorMeta(key, genre)).join('、') + '。';
+}
+const updateInstructions = '顶层 choices 每项只写 {id,actionTitle,actionPrompt,opportunityCost?}。' +
+  '路线风味、连接与解锁条件由棋盘保留，禁止在顶层 choices 中返回 flavor、from、to、locked、conditionFlag。';
 const narrative = ['title', 'situation', 'script', 'goal', 'foreshadowHook'];
 const action = ['flavor', 'actionTitle', 'actionPrompt'];
 const endingText = ['title', 'situation'];
 const endingExtras = ['script', 'goal', 'foreshadowHook'];
 const nodeText = [...narrative, 'unlockHint', 'recap', 'entryModifier'];
 const randomInteger = (low, high) => low + Math.floor(Math.random() * (high - low + 1));
+
+// The model may echo the supplied coordinates or connections, but cannot change them.
+const skeletonKeys = ['id', 'col', 'layer', 'type', 'hiddenEnding', 'from', 'to', 'conditionFlag', 'locked'];
+function writingFields(value, required, optional, path, skeleton) {
+  const fixed = skeleton ? skeletonKeys : ['edges', 'currentNodeId', 'endingNodeIds'];
+  if (object(value)) for (const key of fixed) {
+    if (Object.hasOwn(value, key))
+      check(value[key] === skeleton?.[key], path + ' 不能改写骨架字段：' + key);
+  }
+  retainFields(value, [...required, ...optional]);
+  fields(value, required, optional, path);
+}
+function cleanWriting(value, opening) {
+  const required = ['anchors', 'nodes', 'choices'];
+  if (opening) required.push('title', 'premise');
+  writingFields(value, required, [], opening ? '开局' : 'replacement');
+  if (Array.isArray(value.anchors))
+    value.anchors.forEach(a => retainFields(a, ['id', 'label', 'description']));
+}
 
 function compactSkeleton(map) {
   return JSON.stringify({
@@ -91,12 +113,13 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
   for (const n of Object.values(map.nodes)) {
     if (!includeRoot && n.id === root) continue;
     const content = scenes[n.id];
+    const path = 'nodes.' + n.id;
     if (n.id === root || neighbors.has(n.id)) {
-      fields(content, narrative);
+      writingFields(content, narrative, [], path, n);
     } else if (n.type === 'ending') {
       const required = n.hiddenEnding ? [...endingText, 'unlockHint'] : endingText;
       try {
-        fields(content, required, n.hiddenEnding ? endingExtras : [...endingExtras, 'unlockHint']);
+        writingFields(content, required, n.hiddenEnding ? endingExtras : [...endingExtras, 'unlockHint'], path, n);
         check(required.every(key => string(content[key])), '终点缺少有效文本');
       } catch (error) {
         throw new Error('终点 ' + n.id + '：' + error.message, { cause: error });
@@ -105,7 +128,7 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
       continue;
     } else {
       if (content != null) {
-        fields(content, [], nodeText);
+        writingFields(content, [], nodeText, path, n);
         check(content.title == null || typeof content.title === 'string', '迷雾标题应为文本');
       }
       const label = getNodeMeta(n.type, genre)[1];
@@ -124,9 +147,8 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
   const edges = map.edges.map((e) => {
     const content = choices[e.id];
     if (e.from === root || content !== undefined) {
-      if (e.from !== root) fields(content, [], [...action, 'opportunityCost']);
-      else if (e.conditionFlag) fields(content, ['actionTitle', 'actionPrompt'], ['flavor', 'opportunityCost']);
-      else fields(content, action, ['opportunityCost']);
+      const required = e.from !== root ? [] : e.conditionFlag ? ['actionTitle', 'actionPrompt'] : action;
+      writingFields(content, required, [...action, 'opportunityCost'], 'choices.' + e.id, e);
       if (Object.hasOwn(content, 'flavor') || e.conditionFlag)
         content.flavor = modelFlavor(content.flavor, e, genre);
       if (e.from === root) {
@@ -308,11 +330,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
         '三项标题各不相同。title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
       ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
+      retainFields(raw, ['recommendations']);
       fields(raw, ['recommendations']);
       check(Array.isArray(raw.recommendations) && raw.recommendations.length === 3, '应返回恰好 3 条剧情方向');
-      const items = raw.recommendations.map(value => {
-        const item = copyModelObject(value);
-        fields(item, ['genre', 'title', 'summary']);
+      const items = raw.recommendations.map((item, i) => {
+        const required = ['genre', 'title', 'summary'];
+        retainFields(item, required);
+        fields(item, required, [], 'recommendations[' + i + ']');
         if (typeof item.genre === 'string') item.genre = item.genre.trim().toLowerCase();
         check(string(item.title) && string(item.summary), '剧情方向缺少有效标题或简介');
         return item;
@@ -347,7 +371,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed,
       });
       const raw = copyModelObject(await ask([
-        chapterInstructions({ genre, genreRule }), writingInstructions,
+        chapterInstructions({ genre, genreRule }), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
         ...(options.carryOver ? [
           '【上一章结局与跨章遗留】',
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
@@ -361,7 +385,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ] : ['主题偏好：' + (options.theme || '自由推演')]),
         '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal));
-      fields(raw, ['title', 'premise', 'anchors', 'nodes', 'choices']);
+      cleanWriting(raw, true);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');
       const nodes = { ...raw.nodes };
       const missingEndings = map.endingNodeIds.flatMap(id => {
@@ -388,12 +412,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
             writtenPublicEndings.length && '已写好的公开终点：' + JSON.stringify(writtenPublicEndings),
             '待补终点：' + JSON.stringify(missingEndings),
           ].filter(Boolean).join('\n'), signal));
-          fields(patch, ['nodes']);
-          fields(patch.nodes, ids);
+          writingFields(patch, ['nodes'], [], '终点补写');
+          fields(patch.nodes, ids, [], 'nodes');
           for (const { id, missing } of missingEndings) {
             const text = structuredClone(patch.nodes[id]);
             dropBlank(text, nodeText);
-            fields(text, missing, [...endingText, ...endingExtras, 'unlockHint']);
+            writingFields(text, missing, [...endingText, ...endingExtras, 'unlockHint'], 'nodes.' + id, map.nodes[id]);
             check(missing.every(key => string(text[key])), '终点缺少有效文本');
             const additions = Object.fromEntries(missing.map(key => [key, text[key]]));
             nodes[id] = { ...nodes[id], ...additions };
@@ -432,7 +456,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
         board.status === 'active' && exits.length &&
           '即使发前裁决为 stay，也要用正文结束时的实际位置、目标和阻碍核对现有行动。若玩家已完成旧行动（包括正文确认此前已完成），或已发生的事件改变局势、使旧行动失效，必须用 choices 改写受影响的可用出口。放弃重复已完成的步骤，从正文结尾的局势出发，仍通向同一个下格。',
         board.status === 'active' && exits.length &&
-          '普通对话、回忆或设想没有改变行动条件时，保留原选项，不返回这些边的 choices。只改写受影响的可用边或本楼刚解锁的边。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，原样使用 exits 中的 edge.id。仍有具体代价时写新代价，旧代价已不适用且没有新代价时写 opportunityCost:null。',
+          '普通对话、回忆或设想没有改变行动条件时，保留原选项，不返回这些边的 choices。只改写受影响的可用边或本楼刚解锁的边。' +
+          updateInstructions + '原样使用 exits 中的 edge.id。仍有具体代价时写新代价，旧代价已不适用且没有新代价时写 opportunityCost:null。',
         '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
@@ -479,12 +504,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
           chapterInstructions(b),
           '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
           'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
-          '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
-          candidate && '仅 replan 时返回 replacement:{anchors,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
-          candidate && writingInstructions,
-          candidate && '重绘候选：' + compactSkeleton(candidate),
-          'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
-          '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
+          ...(candidate ? [
+            '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
+            flavorInstructions(b.genre, 'replan 的 replacement.choices 和 wildcard 的 links'),
+            '仅 replan 时返回 replacement:{anchors,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
+            '【仅适用于 replan 的 replacement】' + writingInstructions,
+            '重绘候选：' + compactSkeleton(candidate),
+            'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
+            'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
+          ] : []),
+          !refresh && '移动必写 recap（用 1–2 句话小结旧格经历）。行动后果与线索写 flags。',
+          candidate && 'stay 只更新 flags，details 和 choices 必须为空。',
+          'details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
+            (refresh ? '仅填活当前格的直连下格。' : '填活新当前格及其所有直连下格。') +
+            '首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。',
+          updateInstructions + '原样使用棋盘中的路线 id，不改更远骨架。' +
+            (refresh ? '重推时覆盖当前格的每条出边。' : '沿已有路线移动或跳格时，覆盖目标格的每条出边。'),
           '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
           ...(mayReachEnding ? [
             '进入终点格必须额外返回 outcome:{tone,summary,payoffs,aftermath?}，其它情形不写 outcome。终点舞台保持原设定。',
@@ -492,7 +527,6 @@ export function createDirector(getContext, settings, request = requestJSON) {
             'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
             '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
           ] : []),
-          'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
           fixedEnding
             ? '重新核定终局，固定 route=' + fixedEnding.route + '、target=' + fixedEnding.target +
               '。以改写后的正文重新判断成色、实际兑现的因果和余波，不沿用与正文矛盾的旧结局。'
@@ -501,7 +535,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
               : edge
                 ? '玩家已锁定路线，强制 route=align、target=' +
                   edge.to +
-                  '，保留补充台词和特殊行动。'
+                  '，用 entryModifier 保留补充台词和特殊行动。'
                 : '根据玩家实际行动给出五选一裁决。stay 仅用于仍在当前局势内的小动作；若玩家已经转场或进入新的剧情阶段，按实际行动选择 align、wildcard、skip 或 replan。',
           '棋盘：' + JSON.stringify(decisionContext(b)),
           reviewReply && ('“补判”是本次任务名称。route 仍使用上面列出的英文值。这楼正文已经生成，以实际发生的事件裁决，不把未发生的计划算成事实。只保留文末仍成立的新增线索、状态和钥匙。正文：' +
@@ -525,7 +559,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }
       if (r.route === 'replan' && candidate) {
         const part = r.replacement;
-        fields(part, ['anchors', 'nodes', 'choices']);
+        cleanWriting(part, false);
         r.details ??= [];
         r.flags ??= [];
         r.entryModifier = input;

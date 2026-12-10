@@ -9,6 +9,7 @@ import {
   flags,
   id,
   object,
+  retainFields,
   string,
 } from './types.js';
 import {
@@ -22,30 +23,53 @@ import {
   validateBoardGraph,
 } from './board.js';
 
+const requiredDecision = ['route', 'audit', 'flags', 'details', 'choices'];
+const routeFields = {
+  stay: [],
+  refresh: [],
+  align: ['target', 'edgeId', 'recap', 'entryModifier', 'outcome'],
+  skip: ['target', 'recap', 'entryModifier', 'outcome'],
+  wildcard: ['node', 'links', 'recap', 'entryModifier'],
+  replan: ['replacement', 'recap', 'entryModifier'],
+};
+// Keep known control fields for route-specific validation (e.g. stay cannot move).
+const optionalDecision = [...new Set(Object.values(routeFields).flat())];
+const decisionFields = [...requiredDecision, ...optionalDecision];
+const settlementFields = decisionFields.filter(key => key !== 'audit');
+const auditFields = ['stage', 'goal', 'bottleneck'];
+const detailFields = ['id', 'script', 'goal', 'foreshadowHook'];
+const choiceFields = ['id', 'actionTitle', 'actionPrompt'];
+
 export function cleanActionText(action) {
   dropBlank(action, ['actionTitle', 'actionPrompt', 'opportunityCost']);
 }
 function cleanUpdates(r, { allowCostRemoval = false } = {}) {
-  if (Array.isArray(r.details)) r.details.forEach((d) => dropBlank(d, ['title', 'situation']));
+  if (Array.isArray(r.flags)) r.flags.forEach(f => retainFields(f, ['id', 'kind', 'text']));
+  if (Array.isArray(r.details)) for (const d of r.details) {
+    retainFields(d, [...detailFields, 'title', 'situation']);
+    dropBlank(d, ['title', 'situation']);
+  }
   if (Array.isArray(r.choices)) for (const choice of r.choices) {
+    // Existing edges only take action text. Never merge model topology or flavor into them.
+    retainFields(choice, [...choiceFields, 'opportunityCost']);
     const cost = choice?.opportunityCost;
-    if (allowCostRemoval && object(choice) && Object.hasOwn(choice, 'opportunityCost') &&
-      (cost === null || (typeof cost === 'string' && !cost.trim()))) {
-      choice.opportunityCost = null;
-      dropBlank(choice, ['actionTitle', 'actionPrompt']);
-    } else cleanActionText(choice);
+    if (allowCostRemoval && typeof cost === 'string' && !cost.trim()) choice.opportunityCost = null;
+    if (!allowCostRemoval) dropBlank(choice, ['opportunityCost']);
   }
 }
 export function cleanDecision(raw) {
   const r = copyModelObject(raw);
+  retainFields(r, decisionFields);
+  retainFields(r.audit, auditFields);
   if (typeof r.route === 'string') r.route = r.route.trim().toLowerCase();
-  dropBlank(r, ['entryModifier', 'edgeId', 'target', 'recap', 'node', 'links', 'replacement', 'outcome']);
+  dropBlank(r, optionalDecision);
   if (r.route === 'wildcard' || r.route === 'replan') {
     dropBlank(r, ['choices']);
     if (!Object.hasOwn(r, 'choices')) r.choices = [];
   }
   cleanUpdates(r);
   if (object(r.outcome)) {
+    retainFields(r.outcome, ['tone', 'summary', 'payoffs', 'aftermath']);
     dropBlank(r.outcome, ['aftermath']);
     if (Array.isArray(r.outcome.payoffs)) {
       r.outcome.payoffs = r.outcome.payoffs.filter((item) =>
@@ -53,8 +77,12 @@ export function cleanDecision(raw) {
     }
   }
   if (r.route === 'wildcard') {
+    retainFields(r.node, ['id', 'layer', 'type', 'col', 'title', 'situation', 'script', 'goal', 'foreshadowHook']);
     cleanNode(r.node);
-    if (Array.isArray(r.links)) r.links.forEach(cleanEdge);
+    if (Array.isArray(r.links)) for (const link of r.links) {
+      retainFields(link, [...choiceFields, 'from', 'to', 'flavor', 'opportunityCost', 'conditionFlag', 'locked', 'pendingAction']);
+      cleanEdge(link);
+    }
   }
   if (r.route === 'replan' && object(r.replacement)) {
     if (Array.isArray(r.replacement.nodes)) r.replacement.nodes.forEach(cleanNode);
@@ -83,13 +111,14 @@ function applyUpdates(board, target, result, allowTarget) {
   );
   const seen = new Set();
   check(Array.isArray(result.details) && Array.isArray(result.choices), '需要填活列表与路线列表');
-  for (const d of result.details) {
-    fields(d, ['id', 'script', 'goal', 'foreshadowHook'], ['title', 'situation']);
+  for (const [i, d] of result.details.entries()) {
+    const path = 'details[' + i + ']' + (id(d?.id) ? '（格子 ' + d.id + '）' : '');
+    fields(d, detailFields, ['title', 'situation'], path);
     check(
       ((allowTarget && d.id === target.id) || near.has(d.id)) && !seen.has(d.id),
-      '填活格子重复或超出视野',
+      path + ' 填活格子重复或超出视野，检查 id',
     );
-    for (const val of Object.values(d)) check(string(val), '格子填活文本为空');
+    for (const [key, value] of Object.entries(d)) check(string(value), path + ' 的 ' + key + ' 应为非空文本');
     const prior = board.nodes[d.id];
     if (!prior.hydrated && !['ending', 'wildcard'].includes(prior.type)) {
       check(string(d.title) && string(d.situation), '首次填活迷雾格需要正式标题与局势');
@@ -103,12 +132,16 @@ function applyUpdates(board, target, result, allowTarget) {
       board.nodes[d.id].status = 'available';
   }
   const used = new Set();
-  for (const e of result.choices) {
-    fields(e, ['id', 'actionTitle', 'actionPrompt'], ['opportunityCost']);
+  for (const [i, e] of result.choices.entries()) {
+    const path = 'choices[' + i + ']' + (id(e?.id) ? '（路线 ' + e.id + '）' : '');
+    fields(e, choiceFields, ['opportunityCost'], path);
     const existing = children.find((x) => x.id === e.id);
-    const validText = Object.entries(e).every(([key, value]) =>
-      (key === 'opportunityCost' && value === null) || string(value));
-    check(existing && near.has(existing.to) && !used.has(e.id) && validText, '路线填活内容无效');
+    check(existing && near.has(existing.to), path + ' 的 id 不属于可更新的直连路线');
+    check(!used.has(e.id), path + ' 的路线 id 重复');
+    for (const [key, value] of Object.entries(e)) {
+      if (key === 'opportunityCost' && value === null) continue;
+      check(string(value), path + ' 路线填活内容无效，' + key + ' 应为非空文本');
+    }
     used.add(e.id);
     Object.assign(existing, e);
     if (e.opportunityCost === null) delete existing.opportunityCost;
@@ -250,7 +283,7 @@ function settle(b, old, target, selected, r) {
 }
 function validateOutcome(outcome) {
   check(object(outcome), '进入终点格需要终局裁决 outcome');
-  fields(outcome, ['tone', 'summary', 'payoffs'], ['aftermath']);
+  fields(outcome, ['tone', 'summary', 'payoffs'], ['aftermath'], 'outcome');
   check(typeof outcome.tone === 'string' && Object.hasOwn(OUTCOMES, outcome.tone), '终局成色无效');
   check(string(outcome.summary), '终局摘要不能为空');
   check(Array.isArray(outcome.payoffs) && outcome.payoffs.length >= 1 &&
@@ -266,13 +299,14 @@ function mergeFlags(b, delta) {
 }
 export function cleanSettlement(result) {
   const r = copyModelObject(result);
-  dropBlank(r, ['choices', 'details']);
+  retainFields(r, settlementFields);
+  dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
   fields(r, ['flags', 'recap'], ['details', 'choices']);
-  flags(r.flags);
-  check(string(r.recap), '缺少本格小结');
   r.details ??= [];
   r.choices ??= [];
   cleanUpdates(r, { allowCostRemoval: true });
+  flags(r.flags);
+  check(string(r.recap), '缺少本格小结');
   return r;
 }
 export function settleBoard(before, result) {
@@ -288,17 +322,9 @@ export function settleBoard(before, result) {
 export function transition(before, decision, { fromHistory = false } = {}) {
   check(before?.status === 'active', '本章已结束');
   const r = cleanDecision(decision);
-  const extras = {
-    stay: [],
-    refresh: [],
-    align: ['target', 'edgeId', 'recap', 'entryModifier', 'outcome'],
-    skip: ['target', 'recap', 'entryModifier', 'outcome'],
-    wildcard: ['node', 'links', 'recap', 'entryModifier'],
-    replan: ['replacement', 'recap', 'entryModifier'],
-  };
-  check(object(r) && Object.hasOwn(extras, r.route), '未知路由');
-  fields(r, ['route', 'audit', 'flags', 'details', 'choices'], extras[r.route]);
-  fields(r.audit, ['stage', 'goal', 'bottleneck']);
+  check(typeof r.route === 'string' && Object.hasOwn(routeFields, r.route), '未知路由');
+  fields(r, requiredDecision, routeFields[r.route]);
+  fields(r.audit, auditFields, [], 'audit');
   check(
     Object.values(r.audit).every((v) => typeof v === 'boolean'),
     '锚点需要布尔判定',
@@ -311,7 +337,7 @@ export function transition(before, decision, { fromHistory = false } = {}) {
     check(
       !r.flags.length &&
         Array.isArray(r.details) &&
-        r.details.every((d) => d.id !== before.currentNodeId),
+        r.details.every((d) => d?.id !== before.currentNodeId),
       '重推仅能修改下格伏笔和路线',
     );
   const b = structuredClone(before),

@@ -183,6 +183,13 @@ test('裁判三种连接只加入当前预设启用的文本，支持指定预�
   assert.equal(requests.at(-1), '只返回 JSON 对象 {"ok":true}。');
 });
 
+test('连接测试容忍附加说明，仍要求布尔值 ok=true', async () => {
+  const probe = reply => testConnection(mainConnection(() => JSON.stringify(reply)), DEFAULTS);
+  await probe({ ok: true, note: '连接正常' });
+  for (const reply of [{ note: '正常' }, { ok: 'true' }, { ok: false }])
+    await assert.rejects(probe(reply), /测试返回格式无效/);
+});
+
 test('酒馆预设按新版全局、当前角色、社区占位、任意有效顺序依次读取', () => {
   const prompts = ['global', 'character', 'legacy', 'custom', 'disabled'].map(identifier => ({
     identifier, content: '有效条目-' + identifier,
