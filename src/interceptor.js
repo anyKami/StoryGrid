@@ -1,8 +1,9 @@
-import { append, metadata, operationId, replay, writeMetadata } from './state.js';
+import { append, cacheSettlement, metadata, operationId, replay, tailAllowsSettlement, writeMetadata } from './state.js';
 import { playerAction } from './director.js';
 import { buildPrompt } from './prompt.js';
 import { routes } from './board.js';
-import { settleBoard, transition } from './transitions.js';
+import { transition } from './transitions.js';
+import { settleText } from './settlement.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
 function hasCompletedReply(ctx, reply, index) {
@@ -14,14 +15,31 @@ function hasCompletedReply(ctx, reply, index) {
 }
 const operationIds = (reply) => (metadata(reply).ops ?? []).map(op => op.id).join('\n');
 const actionWords = (text) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const movement = /改走|改去|改往|改道|改从|另走|前往|赶往|奔向|走向|返回|撤往/u;
+const quotes = /“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)/gu;
+
+function actionClauses(text) {
+  // Ignore dialogue even before its closing quote is typed. A quoted name
+  // directly following a movement verb is part of the destination.
+  return text.replace(quotes, (span, offset) =>
+    movement.test(text.slice(0, offset).trimEnd().slice(-2)) ? actionWords(span) : ''
+  ).split(/[，。！？；、,.!?;：:\n]+/u);
+}
+
+function travelGoal(clause) {
+  // In “改从侧门前往海灯”, the last movement gives the destination.
+  const parts = clause.split(movement);
+  return parts.length > 1 ? parts.at(-1) : '';
+}
 
 function changesRoute(original, draft, destination) {
   // Only inspect new action clauses. An unchanged route can itself contain a
   // detour or a negative instruction, and appended dialogue may mention them.
-  const existing = actionWords(original);
+  const clauses = actionClauses(original).map(actionWords);
+  const existing = clauses.join('');
   const target = actionWords(destination);
-  const narration = draft.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, '');
-  for (const clause of narration.split(/[，。！？；、,.!?;：:\n]+/u)) {
+  const goals = clauses.map(travelGoal).filter(Boolean);
+  for (const clause of actionClauses(draft)) {
     const text = clause.trim();
     const normalized = actionWords(text);
     if (!normalized || existing.includes(normalized)) continue;
@@ -38,21 +56,13 @@ function changesRoute(original, draft, destination) {
         return head.length >= 2 && (existing.includes(head) || target.includes(head));
       })) return true;
     }
-    const movement = /^(改走|改去|改往|改道|改从|另走|前往|赶往|奔向|走向|返回|撤往)(.*)$/u.exec(intent);
-    if (movement) {
-      const [, verb, next] = movement;
+    const next = travelGoal(intent);
+    if (next) {
       const goal = Array.from(next).slice(0, 4).join('');
-      const sameDestination = target.length >= 2 && next.startsWith(target);
-      const sameShortGoal = next.length >= 2 &&
-        (existing.includes(verb + next) || (target.length >= 2 && target.startsWith(next)));
-      const detourGoal = (verb === '改从' || verb === '改走')
-        ? /前往(.{2,4})/u.exec(next)?.[1] : undefined;
-      const sameDetourGoal = Boolean(detourGoal && (existing.includes('前往' + detourGoal) ||
-        (detourGoal.length >= 4 && existing.includes(detourGoal)) ||
-        (target.length >= 2 && (target.startsWith(detourGoal) || detourGoal.startsWith(target)))));
+      const sameDestination = [target, ...goals].some(place =>
+        place.length >= 2 && next.length >= 2 && (next.startsWith(place) || place.startsWith(goal)));
       // A shared action later in the sentence doesn't cancel a change of destination.
-      if (!sameDestination && !sameShortGoal && !(goal.length >= 4 && existing.includes(goal)) &&
-          !sameDetourGoal) return true;
+      if (!sameDestination && (goals.length || goal.length < 4 || !existing.includes(goal))) return true;
       continue;
     }
     const replacement = /^(?:改(?:为|做|成|用)|转而|转身(?=去|离开|前往)|而是|换(?:一)?条路)(.*)$/u.exec(intent)?.[1]
@@ -67,8 +77,10 @@ function changesRoute(original, draft, destination) {
 }
 
 function relatedDraft(original, draft, destination) {
-  const source = Array.from(actionWords(original));
-  const edited = actionWords(draft);
+  if (original === draft) return true;
+  const comparable = text => actionWords(text).replace(/赶往|奔向|走向/gu, '前往');
+  const source = Array.from(comparable(original));
+  const edited = comparable(draft);
   if (!source.length || !edited || changesRoute(original, draft, destination)) return false;
   if (source.length === 1) return source[0] === edited;
 
@@ -134,20 +146,26 @@ export function createEngine({
       edgeId: edge.id,
       actionPrompt: edge.actionPrompt,
       destination: board?.nodes[edge.to]?.title,
+      locked: true,
       edit,
     };
   }
   function selectedEdge(board, revision) {
-    return board && selection?.chatId === context().chatId && selection.base === revision
+    return board && selection?.locked && selection.chatId === context().chatId && selection.base === revision
       ? (routes(board).find((e) => e.id === selection.edgeId) ?? null)
       : null;
   }
   function updateDraft(text) {
-    if (selection?.edit && !relatedDraft(selection.actionPrompt, text, selection.destination)) {
+    if (!selection?.edit) return false;
+    const wasLocked = selection.locked;
+    if (!text?.trim()) {
       selection = null;
-      return true;
+      return wasLocked;
     }
-    return false;
+    // A transient edit can be undone. Clearing the field or cancelling the
+    // choice discards it altogether, so later free input cannot relock it.
+    selection.locked = relatedDraft(selection.actionPrompt, text, selection.destination);
+    return selection.locked !== wasLocked;
   }
   function restore(chat, ctx) {
     const i = lastUser(chat),
@@ -169,6 +187,7 @@ export function createEngine({
     const commitTurn = !info.turn && !(info.ops?.length);
     const entry = info.turn ?? (commitTurn ? metadata(user).receipt : null);
     if (!entry?.op || !user || entry.input !== user.mes) return null;
+    if (!commitTurn && !tailAllowsSettlement(reply, entry.op.id)) return null;
     const state = replay(ctx.chat);
     const ownsRevision = commitTurn ? state.revision === entry.base && !state.staleSettlement :
       state.revision === entry.op.id || (info.ops ?? []).some(op =>
@@ -307,15 +326,15 @@ export function createEngine({
         await savedTurn;
         if (!current()) return;
         const cache = metadata(user).postCache;
-        const result =
-          cache?.base === base && cache.text === text
-            ? cache.result
-            : await director.settleReply(board, text, signal);
-        if (!current()) return;
-        settleBoard(board, result); // Validate before committing either metadata record.
-        const op = { kind: 'settle', id: uid(), base, text, result };
+        const resolved = await settleText({
+          chat: context().chat, index, user, board, base, text, director, signal, current,
+          cache: cache?.base === base && cache.text === text ? cache : null,
+          recheck: Boolean(task.operations),
+        });
+        if (!resolved || !current()) return;
+        const op = { kind: 'settle', id: uid(), base, text, ...resolved };
         append(reply, op);
-        writeMetadata(user, { postCache: { base, text, result } });
+        cacheSettlement(user, op);
         if (selection?.chatId === chatId && selection.base === base) selection.base = op.id;
         try {
           await save();
@@ -338,7 +357,8 @@ export function createEngine({
     if (ignored.has(type) || !settings().enabled) return;
     const ctx = context(),
       reply = ctx.chat[index];
-    if (type === 'continue') {
+    // SillyTavern labels a non-streaming continuation's completed body appendFinal.
+    if (type === 'continue' || type === 'appendFinal') {
       const task = continuation;
       continuation = null;
       if (!task || task.chatId !== ctx.chatId || task.reply !== reply || task.index !== index ||
@@ -390,6 +410,15 @@ export function createEngine({
     selectedEdge,
     updateDraft,
     cancelSettlement,
+    generationEnded() {
+      if (!continuation) return;
+      // Streaming unlocks the UI before emitting MESSAGE_RECEIVED. Only a
+      // successful stream for this reply can still have a delivery pending.
+      const ctx = context(), stream = ctx.streamingProcessor;
+      const { index, reply } = continuation;
+      if (stream?.messageId !== index || !stream.isFinished || !hasCompletedReply(ctx, reply, index))
+        continuation = null;
+    },
     settlingReply(reply) {
       const task = settlement ?? (settings().postTurn && continuation);
       return Boolean(task && task.reply === reply && task.swipe === (reply.swipe_id ?? 0));

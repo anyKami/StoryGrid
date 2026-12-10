@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
-import { fillRoute, renderChoices } from '../src/ui-choices.js';
+import { chapterCarryOver, fillRoute, renderChoices } from '../src/ui-choices.js';
 import { judgeError, notice } from '../src/dom.js';
 import { mount } from '../index.js';
 import { append, metadata, replay, writeMetadata } from '../src/state.js';
-import { prepareBoard } from '../src/board.js';
+import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
 import * as chatPresets from '../src/presets.js';
-import { advance, detail, fixture, verdict } from './fixture.js';
+import { advance, detail, endingOutcome, fixture, verdict } from './fixture.js';
 
 // A small DOM double for event handlers, node identity and attachment checks.
 class Element extends EventTarget {
@@ -1582,9 +1582,9 @@ function setupRetry(t, input, replyText, director) {
   return { app, ctx, reply, find, events };
 }
 
-function setupResettle(t, settleReply) {
+function setupResettle(t, settleReply, decide) {
   t.after(() => clearTimeout(notice.timer));
-  const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply });
+  const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply, decide });
   const turn = { kind: 'turn', id: 'move', base: 'start', decision: verdict('skip', {
     target: 'inn', recap: '抵达驿站。', details: ['inn', 'beacon', 'cove'].map(detail),
   }) };
@@ -1598,6 +1598,221 @@ function setupResettle(t, settleReply) {
   const inBox = (box, label) => [...(box()?.descendants() ?? [])].find(e => e.textContent === label);
   return { ...h, result, warning, bar, inBox };
 }
+
+const bodyOnly = async (_board, text) => ({ flags: [], recap: text });
+
+test('补判后改写正文从原回合之前重判，恢复原文和撤销仍只移动一次', async t => {
+  const original = '船长交出铜钥匙。';
+  const h = setupRetry(t, '去驿站', original, {
+    async decide(board, _input, _edge, _refresh, _signal, text) {
+      assert.equal(board.currentNodeId, 'dock');
+      assert.deepEqual(board.flags, []);
+      return verdict('skip', {
+        target: 'inn', recap: '抵达驿站。', details: ['inn', 'beacon', 'cove'].map(detail),
+        flags: text === original ? [{ id: 'key', kind: 'hidden_key', text: '铜钥匙' }] : [],
+      });
+    },
+    settleReply: bodyOnly,
+  });
+  const exits = () => routes(replay(h.ctx.chat).board).map(e => e.to);
+  await h.app.manual('retryTurn');
+  assert.deepEqual(exits(), ['beacon', 'cove']);
+  const edited = '船长没有交出钥匙。';
+  h.reply.mes = edited;
+  await h.app.manual('resettle');
+  assert.deepEqual(exits(), ['beacon']);
+  assert.equal(replay(h.ctx.chat).staleSettlement, null);
+  h.reply.mes = original;
+  assert.deepEqual(exits(), ['beacon', 'cove']);
+  h.reply.mes = edited;
+  assert.deepEqual(exits(), ['beacon']);
+  await h.app.manual('undo');
+  assert.equal(replay(h.ctx.chat).board.currentNodeId, 'dock');
+  assert.equal(replay(h.ctx.chat).canUndo, false);
+});
+
+test('终局被改写时阻止继承旧结局，重结算后成色、因果、余波和继承同步更新', async t => {
+  const old = endingOutcome();
+  const revised = { tone: 'complete', summary: '所有人登船离港。', payoffs: ['无人滞留。'] };
+  const h = setupRetry(t, '去海灯', old.summary, {
+    async decide(_board, _input, _edge, _refresh, _signal, text) {
+      return verdict('skip', { target: 'beacon', recap: '抵达海灯。', details: [detail('beacon')],
+        outcome: text === old.summary ? old : revised });
+    },
+    settleReply: bodyOnly,
+  });
+  await h.app.manual('retryTurn');
+  h.reply.mes = revised.summary;
+  h.app.map.open();
+  assert.equal(h.find(e => e.className === 'sg-settled'), undefined);
+  h.app.map.start();
+  assert.equal(h.find(e => e.textContent === '继承上一章结局与未解遗留'), undefined);
+  await h.app.manual('resettle');
+  const state = replay(structuredClone(h.ctx.chat));
+  assert.equal(state.staleSettlement, null);
+  assert.equal(state.completedAt, 2);
+  assert.deepEqual(state.board.outcome, revised);
+  assert.equal(chapterCarryOver(state.board).summary, revised.summary);
+  assert.equal(chapterCarryOver(state.board).aftermath, '');
+  h.reply.mes = old.summary;
+  assert.deepEqual(replay(h.ctx.chat).board.outcome, old);
+});
+
+test('旧存档用玩家跳过记录识别补判，续写按新正文重判并保留最初的版本', async t => {
+  let reviews = 0;
+  const h = setupResettle(t, bodyOnly, async (before, _input, _edge, _refresh, _signal, text) => {
+    assert.equal(before.currentNodeId, 'dock');
+    assert.equal(text, h.reply.mes);
+    reviews++;
+    return verdict('stay');
+  });
+  const user = h.ctx.chat[1];
+  writeMetadata(user, { receipt: { base: 'start', input: user.mes, op: null, prompt: '' } });
+  const original = h.reply.mes;
+  await globalThis.storyGridInterceptor(null, 0, null, 'continue');
+  h.reply.mes += '那只是想象，我仍在码头。';
+  await h.events.received(2, 'continue');
+  await nextTick();
+  assert.equal(reviews, 1);
+  const state = replay(h.ctx.chat);
+  assert.equal(state.board.currentNodeId, 'dock');
+  assert.equal(state.lastReview.route, 'stay');
+  assert.equal(state.canUndo, false);
+  assert.equal(state.staleSettlement, null);
+  h.reply.mes = original;
+  assert.equal(replay(h.ctx.chat).board.currentNodeId, 'inn');
+});
+
+test('关闭楼后结算时补判仍可改写重判，恢复原文不会误报过期', async t => {
+  const original = '我留在码头。';
+  const h = setupRetry(t, '看看周围', original, {
+    decide: async (_b, _i, _e, _r, _s, text) => text === original ? verdict('stay') : advance(),
+    settleReply: bodyOnly,
+  });
+  h.ctx.extensionSettings.storyGrid.postTurn = false;
+  await h.app.manual('retryTurn');
+  const initial = replay(h.ctx.chat).revision;
+  h.reply.mes = '我走去了钟楼。';
+  await h.app.manual('resettle');
+  assert.equal(replay(h.ctx.chat).board.currentNodeId, 'watch');
+  h.reply.mes = original;
+  const restored = replay(h.ctx.chat);
+  assert.equal(restored.board.currentNodeId, 'dock');
+  assert.equal(restored.revision, initial);
+  assert.equal(restored.staleSettlement, null);
+});
+
+test('发前已选终点禁止重结算改道，失败后仍可重试，续写也会重新核定终局', async t => {
+  const before = endingOutcome();
+  const original = verdict('skip', { target: 'beacon', recap: '赶到海灯。', outcome: before,
+    details: [detail('beacon')] });
+  const pending = [];
+  const h = setupRetry(t, '去海灯', before.summary, {
+    async decide(board, _input, _edge, _refresh, _signal, text, fixed) {
+      assert.equal(board.currentNodeId, 'dock');
+      assert.equal(fixed.target, 'beacon');
+      pending.push(text);
+      if (pending.length === 1) return verdict('stay');
+      return { ...original, outcome: { tone: 'complete', summary: text, payoffs: ['登船。'] } };
+    },
+    settleReply: bodyOnly,
+  });
+  const op = { kind: 'turn', id: 'move', base: 'start', decision: original };
+  const entry = { base: 'start', op, input: h.ctx.chat[1].mes, prompt: '' };
+  writeMetadata(h.ctx.chat[1], { receipt: entry });
+  writeMetadata(h.reply, { turn: entry });
+  append(h.reply, op);
+  append(h.reply, { kind: 'settle', base: 'move', id: 'old', text: h.reply.mes,
+    result: { flags: [], recap: h.reply.mes } });
+  h.reply.mes = '海灯熄灭，大家及时登船。';
+  await assert.rejects(h.app.manual('resettle'), /不能更改已选终点/);
+  assert.ok(replay(h.ctx.chat).staleSettlement);
+  assert.equal(metadata(h.reply).ops.length, 2);
+  await h.app.manual('resettle');
+  assert.equal(replay(h.ctx.chat).board.outcome.summary, h.reply.mes);
+  await globalThis.storyGridInterceptor(null, 0, null, 'continue');
+  h.reply.mes += '我们顺利抵达对岸。';
+  await h.events.received(2, 'appendFinal');
+  await nextTick();
+  assert.equal(pending.length, 3);
+  assert.equal(replay(h.ctx.chat).board.outcome.summary, h.reply.mes);
+  assert.equal(metadata(h.reply).ops.filter(o => o.kind === 'turn').length, 1);
+});
+
+test('手动保存等待期间切换聊天不补发旧请求，新聊天不会等待旧存档', async t => {
+  let release, decisions = 0;
+  const h = setupResettle(t, bodyOnly, async () => { decisions++; return verdict('stay'); });
+  h.reply.mes = '我没有得到钥匙。';
+  h.ctx.saveChat = () => new Promise(resolve => { release = resolve; });
+  const job = h.app.manual('resettle');
+  await nextTick();
+  const oldUser = { is_user: true, mes: '旧聊天' };
+  h.ctx.chat.push(oldUser);
+  const sent = globalThis.storyGridInterceptor(null, 0, null, 'normal');
+  const newUser = { is_user: true, mes: '新聊天' };
+  h.ctx.chat = [{}, newUser];
+  h.ctx.chatId = 'second';
+  append(h.ctx.chat[0], { kind: 'start', id: 'next', board: fixture() });
+  h.events.edited();
+  h.ctx.saveChat = async () => true;
+  await globalThis.storyGridInterceptor(null, 0, null, 'normal');
+  assert.equal(metadata(newUser).receipt.base, 'next');
+  release(true);
+  await Promise.all([job, sent]);
+  assert.equal(decisions, 1);
+  assert.equal(metadata(oldUser).receipt, undefined);
+});
+
+test('手动结算与用户缓存一起保存，明确失败恢复旧缓存且不覆盖并发写入', async t => {
+  const h = setupResettle(t, bodyOnly);
+  const user = h.ctx.chat[1];
+  const old = { base: 'move', text: h.reply.mes, result: h.result };
+  writeMetadata(user, { postCache: old });
+  h.reply.mes = '船长没有给钥匙。';
+  let saved;
+  h.ctx.saveChat = async () => {
+    saved = structuredClone(h.ctx.chat);
+    writeMetadata(user, { note: '保留的并发写入' });
+    return false;
+  };
+  await assert.rejects(h.app.manual('resettle'), /保存失败/);
+  assert.equal(metadata(saved[1]).postCache.text, h.reply.mes);
+  assert.deepEqual(metadata(user).postCache, old);
+  assert.equal(metadata(user).note, '保留的并发写入');
+  h.ctx.saveChat = async () => { writeMetadata(user, { postCache: { base: 'other' } }); return false; };
+  await assert.rejects(h.app.manual('resettle'), /保存失败/);
+  assert.equal(metadata(user).postCache.base, 'other');
+  h.ctx.saveChat = async () => { saved = structuredClone(h.ctx.chat); };
+  await h.app.manual('resettle');
+  assert.equal(replay(saved).staleSettlement, null);
+  assert.equal(metadata(saved[1]).postCache.text, h.reply.mes);
+  assert.deepEqual(metadata(saved[1]).postCache, metadata(user).postCache);
+});
+
+test('手动保存确认前发送消息，成功使用已保存版本，失败不引用回滚版本', async t => {
+  for (const success of [true, false]) await t.test(String(success), async t => {
+    let release, decisions = 0;
+    const h = setupResettle(t, bodyOnly, async () => { decisions++; return verdict('stay'); });
+    h.reply.mes = '船长没有交出钥匙。';
+    h.ctx.saveChat = () => new Promise(resolve => { release = resolve; });
+    const job = h.app.manual('resettle');
+    await nextTick();
+    h.ctx.saveChat = async () => true;
+    const user = { is_user: true, mes: '我观察周围。' };
+    h.ctx.chat.push(user);
+    const sent = globalThis.storyGridInterceptor(null, 0, null, 'normal');
+    await nextTick();
+    const during = decisions;
+    release(success);
+    if (success) await job;
+    else await assert.rejects(job, /保存失败/);
+    await sent;
+    assert.equal(during, 0);
+    assert.equal(decisions, success ? 1 : 0);
+    if (success) assert.equal(metadata(user).receipt.base, replay(h.ctx.chat).revision);
+    else assert.equal(metadata(user).receipt, undefined);
+  });
+});
 
 test('续写重结算期间仅显示等待，后台失败后末楼可按当前正文恢复', async t => {
   const requests = [];

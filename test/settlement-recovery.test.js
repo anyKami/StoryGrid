@@ -87,6 +87,52 @@ test('续写中止原楼尚在途的结算，旧结果晚到也不能覆盖完�
   assert.equal(metadata(reply).ops.at(-1).text, reply.mes);
 });
 
+test('续写失败仅收到生成结束事件时解除等待，不接受迟到正文', async t => {
+  for (const stream of [false, true]) await t.test(stream ? '流式报错' : '未收到正文', async () => {
+    const g = game(), reply = await g.firstReply();
+    g.posts[0].resolve(keyResult);
+    await tick();
+    reply.mes = '船长拒绝了我的请求。';
+    await g.engine.intercept('continue');
+    assert.equal(g.engine.settlingReply(reply), true);
+    if (stream) g.ctx.streamingProcessor = { messageId: 2, isFinished: true, isStopped: true };
+    g.engine.generationEnded();
+    assert.equal(g.engine.settlingReply(reply), false);
+    assert.equal(g.state().staleSettlement?.index, 2);
+    g.ctx.streamingProcessor = null;
+    await g.engine.received(2, 'continue');
+    await tick();
+    assert.equal(g.posts.length, 1);
+  });
+});
+
+test('流式先结束再收楼、非流式 appendFinal 后结束，均保留一次后台结算', async t => {
+  for (const type of ['continue', 'appendFinal']) await t.test(type, async () => {
+    const g = game(), reply = await g.firstReply();
+    g.posts[0].resolve(keyResult);
+    await tick();
+    reply.mes = '船长向我道歉。';
+    await g.engine.intercept('continue');
+    reply.mes += '他找不到钥匙了。';
+    if (type === 'continue') {
+      g.ctx.streamingProcessor = { messageId: 2, isFinished: true, isStopped: false };
+      g.engine.generationEnded();
+      await tick();
+    }
+    await g.engine.received(2, type);
+    g.engine.generationEnded();
+    await tick();
+    assert.equal(g.posts.length, 2);
+    assert.equal(g.posts[1].signal.aborted, false);
+    assert.equal(g.engine.settlingReply(reply), true);
+    g.posts[1].resolve({ flags: [], recap: reply.mes });
+    await tick();
+    assert.equal(g.state().staleSettlement, null);
+    assert.equal(g.engine.settlingReply(reply), false);
+    assert.equal(metadata(reply).ops.filter(op => op.kind === 'turn').length, 1);
+  });
+});
+
 test('只有尾楼仍属于原回合时才接受续写结算，切换分支或附加操作均丢弃结果', async t => {
   for (const change of ['chat', 'swipe', 'start', 'undo']) await t.test(change, async () => {
     const g = game(), reply = await g.firstReply();
@@ -121,6 +167,53 @@ test('尾楼开启新章后续写，不会拿旧回合给新章节补结算', as
   assert.equal(g.posts.length, 1);
   assert.equal(g.state().staleSettlement?.index, 2, '已有后续操作的旧正文发生实质变化时明确暂停，不把旧回合结算写进新章');
   assert.equal(metadata(reply).ops.at(-1).id, 'new', '新章原记录保留，恢复旧正文即可重新接上');
+});
+
+test('先修改已承载后续操作的末楼再续写，仍保护后续记录', async t => {
+  for (const op of [
+    { kind: 'start', board: { ...fixture(), id: 'second' } },
+    { kind: 'undo' },
+    { kind: 'turn', decision: verdict('stay') },
+  ]) await t.test(op.kind, async () => {
+    const g = game(), reply = await g.firstReply(), original = reply.mes;
+    g.posts[0].resolve(keyResult);
+    await tick();
+    append(reply, { ...op, id: 'later', base: g.state().revision });
+    assert.equal(g.state().revision, 'later');
+    reply.mes = '船长没有带钥匙。';
+    assert.equal(g.state().staleSettlement?.index, 2);
+    await g.engine.intercept('continue');
+    reply.mes += '我转身离去。';
+    await g.engine.received(2, 'continue');
+    await tick();
+    assert.equal(g.posts.length, 1);
+    assert.equal(g.state().staleSettlement?.index, 2);
+    reply.mes = original;
+    assert.equal(g.state().revision, 'later');
+  });
+});
+
+test('改回更早的已结算正文后续写，不能越过同楼已有的新章', async () => {
+  const g = game(), reply = await g.firstReply(), original = reply.mes;
+  g.posts[0].resolve(keyResult);
+  await tick();
+  await g.engine.intercept('continue');
+  reply.mes += '我收下钥匙。';
+  const extended = reply.mes;
+  await g.engine.received(2, 'continue');
+  await tick();
+  g.posts[1].resolve(keyResult);
+  await tick();
+  append(reply, { kind: 'start', id: 'later', base: g.state().revision, board: fixture() });
+  reply.mes = original;
+  assert.equal(g.state().staleSettlement, null, '原文对应早先的有效结算');
+  await g.engine.intercept('continue');
+  reply.mes += '我把钥匙交还船长。';
+  await g.engine.received(2, 'continue');
+  await tick();
+  assert.equal(g.posts.length, 2, '不为已开启新章的楼层发起结算');
+  reply.mes = extended;
+  assert.equal(g.state().revision, 'later');
 });
 
 test('纯换行格式和行尾空白变化复用原结算，不再请求模型', async () => {

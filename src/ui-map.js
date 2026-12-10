@@ -201,7 +201,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   const canRecommend = () => settings().recommendChapters === true && typeof actions.recommend === 'function';
   function chapterForm(body, board) {
     body.append(el('h3', null, '开启新剧情副本'));
-    const previous = chapterCarryOver(board);
+    const previous = !state().staleSettlement && chapterCarryOver(board);
     const inherit = previous && field('继承上一章结局与未解遗留', 'checkbox', true);
     if (inherit) {
       const panel = el('section', 'inheritance');
@@ -214,7 +214,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       body.append(panel);
     }
     function selectedCarryOver(current) {
-      if (inherit?.control.checked && current?.status === 'completed' &&
+      if (inherit?.control.checked && !state().staleSettlement && current?.status === 'completed' &&
           current.id === board.id && current.currentNodeId === board.currentNodeId) {
         return chapterCarryOver(current);
       }
@@ -744,7 +744,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       return;
     }
     body.append(el('p', 'premise', b.premise));
-    if (b.status === 'completed') {
+    if (b.status === 'completed' && !staleSettlement && !recovery?.pending) {
       const { endingTitle, tone, summary, aftermath } = chapterCarryOver(b);
       const card = el('section', 'settled');
       const heading = el('div', 'outcome-head');

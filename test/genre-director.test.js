@@ -359,6 +359,70 @@ test('奇招连线可以用数字风味，最终裁决和棋盘仍保存英文�
   assert.equal(transition(board, result).edges.find(e => e.id === result.links[0].id).flavor, 'safe');
 });
 
+test('按正文重判发前选定的终点时限制原路线，拒绝模型改道', async () => {
+  const { director, model } = directorMock();
+  const b = prepareBoard(fixture());
+  const ending = verdict('skip', { target: 'beacon', recap: '抵达海灯。',
+    details: [detail('beacon')], outcome: endingOutcome() });
+  model.answer = () => ending;
+  const judge = () => director.decide(b, '出发', null, false, undefined, '海灯亮了。', ending);
+  assert.equal((await judge()).target, 'beacon');
+  assert.match(model.prompts[0], /固定 route=skip、target=beacon/);
+  assert.doesNotMatch(model.prompts[0], /重绘候选：/);
+  model.answer = () => verdict('stay');
+  await assert.rejects(judge(), /不能更改已选终点/);
+});
+
+test('奇招先规范路由再清理空条件，保留模型返回的原始文本', async () => {
+  const { director, model } = directorMock();
+  const answer = wild();
+  answer.route = ' WILDCARD ';
+  answer.choices = null;
+  Object.assign(answer.links[0], { flavor: 3, conditionFlag: ' ' });
+  const original = structuredClone(answer);
+  model.answer = () => answer;
+  const result = await director.decide(prepareBoard(fixture()), '我打算混进城。');
+  assert.equal(result.route, 'wildcard');
+  assert.deepEqual(result.choices, []);
+  assert.equal(result.links[0].flavor, 'safe');
+  assert.ok(!Object.hasOwn(result.links[0], 'conditionFlag'));
+  assert.deepEqual(answer, original);
+  model.answer = () => verdict(' MOVE ');
+  await assert.rejects(director.decide(prepareBoard(fixture()), '出发。'), /收到 " MOVE "/);
+});
+
+test('奇招接回隐藏终点只能沿用原入边条件，省略风味和显式 hidden 均受约束', async () => {
+  const { director, model } = directorMock();
+  const board = transition(prepareBoard(fixture()), verdict('align', {
+    target: 'ferry', recap: '登船。', details: ['ferry', 'gate', 'inn'].map(detail),
+    flags: [{ id: 'weather', kind: 'state', text: '海面晴朗' }],
+  }));
+  const link = { ...edge('detour', 'cove', 'hidden'), conditionFlag: 'weather' };
+  const answer = verdict('wildcard', {
+    node: node('detour', 2, 'wildcard', '绕行'), recap: '绕过驿站。',
+    details: ['detour', 'beacon', 'cove'].map(detail),
+    links: [edge('detour', 'beacon'), link],
+  });
+  model.answer = () => answer;
+  assert.throws(() => transition(board, answer), /隐藏终点.*条件/);
+  // 已有存档可能带有旧版允许的其它条件。历史回放仍需保留后续操作。
+  assert.equal(transition(board, answer, { fromHistory: true }).currentNodeId, 'detour');
+  await assert.rejects(director.decide(board, '绕路。'), /隐藏终点.*条件/);
+  delete link.flavor;
+  await assert.rejects(director.decide(board, '绕路。'), /隐藏终点.*条件/);
+  link.conditionFlag = 'key';
+  const result = await director.decide(board, '绕路。');
+  assert.match(model.prompts[0], /接回隐藏终点.*conditionFlag.*省略 flavor/);
+  assert.equal(result.links[1].flavor, 'hidden');
+  const gated = transition(board, result);
+  assert.equal(visibleEnding(gated, gated.nodes.cove), false);
+  assert.deepEqual(routes(gated).map(e => e.to), ['beacon']);
+  const unlocked = settleBoard(gated, { recap: '取得钥匙。', flags: [
+    { id: 'key', kind: 'hidden_key', text: '铜钥匙' },
+  ] });
+  assert.deepEqual(routes(unlocked).map(e => e.to), ['beacon', 'cove']);
+});
+
 test('未知风味和公开隐藏冲突保留拦截并指出路线及实际返回值', async () => {
   for (const [value, conditional, expected] of [
     ['浪漫攻略', false, /未知风味|允许/],

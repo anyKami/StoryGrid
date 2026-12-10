@@ -38,6 +38,7 @@ function cleanUpdates(r, { allowCostRemoval = false } = {}) {
 }
 export function cleanDecision(raw) {
   const r = copyModelObject(raw);
+  if (typeof r.route === 'string') r.route = r.route.trim().toLowerCase();
   dropBlank(r, ['entryModifier', 'edgeId', 'target', 'recap', 'node', 'links', 'replacement', 'outcome']);
   if (r.route === 'wildcard' || r.route === 'replan') {
     dropBlank(r, ['choices']);
@@ -130,7 +131,7 @@ function hydrate(board, target, result) {
     target.revealed = true;
   }
 }
-function insertWildcard(b, r) {
+function insertWildcard(b, r, fromHistory) {
   const current = b.nodes[b.currentNodeId];
   const layer = current.layer + 1;
   const used = new Set(Object.values(b.nodes).filter((n) => n.layer === layer).map((n) => n.col));
@@ -153,16 +154,22 @@ function insertWildcard(b, r) {
       r.links.length,
     '奇招必须新建同级格并接回下游',
   );
-  const downstream = new Set(outgoing(b).flatMap((e) => outgoing(b, e.to).map((next) => next.to)));
+  const downstream = outgoing(b).flatMap(e => outgoing(b, e.to));
   b.nodes[n.id] = { ...n, status: 'available', origin: 'wildcard', hydrated: false };
   delete b.nodes[n.id].recap;
   b.edges.push(travelEdge(b, n.id));
   for (const e of r.links) {
     edgeSchema(e);
     check(
-      e.from === n.id && downstream.has(e.to) && b.nodes[e.to].layer === n.layer + 1,
+      e.from === n.id && downstream.some(next => next.to === e.to) && b.nodes[e.to].layer === n.layer + 1,
       '奇招路线必须接回既有下一层',
     );
+    // Preserve old saved turns. New links cannot invent a cheaper way into a hidden ending.
+    if (!fromHistory && b.nodes[e.to].hiddenEnding) {
+      check(e.flavor === 'hidden' && e.conditionFlag &&
+        downstream.some(next => next.to === e.to && next.conditionFlag === e.conditionFlag),
+        '奇招接回隐藏终点必须沿用原路线的解锁条件');
+    }
     b.edges.push(e);
   }
   return n.id;
@@ -339,7 +346,7 @@ export function transition(before, decision, { fromHistory = false } = {}) {
       key = r.target;
       b.edges.push(travelEdge(b, key));
     }
-    if (r.route === 'wildcard') key = insertWildcard(b, r);
+    if (r.route === 'wildcard') key = insertWildcard(b, r, fromHistory);
     if (r.route === 'replan') {
       replaceFuture(b, r);
       validateBoardGraph(b);

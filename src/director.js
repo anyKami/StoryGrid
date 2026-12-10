@@ -440,7 +440,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       ].filter(Boolean).join('\n');
       return cleanSettlement(await request(getContext(), settings(), prompt, undefined, signal));
     },
-    async decide(b, input, edge, refresh = false, signal, reviewReply) {
+    async decide(b, input, edge, refresh = false, signal, reviewReply, fixedEnding) {
       input = playerAction(input);
       const audit = { stage: true, goal: true, bottleneck: true };
       if (isFastRoute(b, edge)) {
@@ -467,50 +467,51 @@ export function createDirector(getContext, settings, request = requestJSON) {
           flags: [],
         };
       }
-      const candidate = !refresh && !edge ? replanCandidate(b) : null;
+      const candidate = !refresh && !edge && !fixedEnding ? replanCandidate(b) : null;
       const reachableNodes = !refresh && !edge ? reachable(b, b.currentNodeId, true) : null;
       const mayReachEnding = !refresh && (edge
         ? b.nodes[edge.to]?.type === 'ending'
         : b.endingNodeIds.some((id) => reachableNodes.has(id)));
-      const allowedRoutes = refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
+      const allowedRoutes = fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
       const routeNames = allowedRoutes.join('、');
-      const r = cleanDecision(
-        await ask(
-          [
-            chapterInstructions(b),
-            '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
-            'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
-            '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
-            candidate && '仅 replan 时返回 replacement:{anchors,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
-            candidate && writingInstructions,
-            candidate && '重绘候选：' + compactSkeleton(candidate),
-            'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
-            '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
-            '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
-            ...(mayReachEnding ? [
-              '进入终点格必须额外返回 outcome:{tone,summary,payoffs,aftermath?}，其它情形不写 outcome。终点舞台保持原设定。',
-              '综合现有 flags 中的正面筹码、未解代价、本次实际损失和所选边的 opportunityCost 评定成色：complete（筹码得以兑现、几乎未留硬伤）、bittersweet（带着代价收束）、turbulent（严重代价或隐患在现场引发波折）。summary 写本次收束的具体落点。',
-              'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
-              '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
-            ] : []),
-            'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,flavor,actionTitle,actionPrompt，可选 opportunityCost。links 中的 flavor 按上面的编号填写。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
-            refresh
+      const answer = await ask(
+        [
+          chapterInstructions(b),
+          '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
+          'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
+          '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
+          candidate && '仅 replan 时返回 replacement:{anchors,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
+          candidate && writingInstructions,
+          candidate && '重绘候选：' + compactSkeleton(candidate),
+          'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
+          '移动必写 recap（用 1–2 句话小结旧格经历）。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，填活新当前格及其所有直连下格，首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。choices 每项 {id,actionTitle,actionPrompt,opportunityCost?}，覆盖新当前格的每条出边。不改更远骨架。行动后果与线索写 flags。stay 只更新 flags，details 和 choices 必须为空。',
+          '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
+          ...(mayReachEnding ? [
+            '进入终点格必须额外返回 outcome:{tone,summary,payoffs,aftermath?}，其它情形不写 outcome。终点舞台保持原设定。',
+            '综合现有 flags 中的正面筹码、未解代价、本次实际损失和所选边的 opportunityCost 评定成色：complete（筹码得以兑现、几乎未留硬伤）、bittersweet（带着代价收束）、turbulent（严重代价或隐患在现场引发波折）。summary 写本次收束的具体落点。',
+            'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
+            '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
+          ] : []),
+          'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
+          fixedEnding
+            ? '重新核定终局，固定 route=' + fixedEnding.route + '、target=' + fixedEnding.target +
+              '。以改写后的正文重新判断成色、实际兑现的因果和余波，不沿用与正文矛盾的旧结局。'
+            : refresh
               ? '强制 route=refresh，flags 为空，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'
               : edge
                 ? '玩家已锁定路线，强制 route=align、target=' +
                   edge.to +
                   '，保留补充台词和特殊行动。'
                 : '根据玩家实际行动给出五选一裁决。stay 仅用于仍在当前局势内的小动作；若玩家已经转场或进入新的剧情阶段，按实际行动选择 align、wildcard、skip 或 replan。',
-            '棋盘：' + JSON.stringify(decisionContext(b)),
-            reviewReply && ('“补判”是本次任务名称。route 仍使用上面列出的英文值。这楼正文已经生成，以实际发生的事件裁决，不把未发生的计划算成事实。正文：' +
-              reviewReply.slice(-(settings().chars || DEFAULTS.chars))),
-            '玩家输入：' + input,
-          ].filter(Boolean).join('\n'),
-          signal,
-        ),
+          '棋盘：' + JSON.stringify(decisionContext(b)),
+          reviewReply && ('“补判”是本次任务名称。route 仍使用上面列出的英文值。这楼正文已经生成，以实际发生的事件裁决，不把未发生的计划算成事实。只保留文末仍成立的新增线索、状态和钥匙。正文：' +
+            reviewReply.slice(-(settings().chars || DEFAULTS.chars))),
+          '玩家输入：' + input,
+        ].filter(Boolean).join('\n'),
+        signal,
       );
-      const receivedRoute = r.route;
-      if (typeof receivedRoute === 'string') r.route = receivedRoute.trim().toLowerCase();
+      const r = cleanDecision(answer);
+      const receivedRoute = answer.route;
       if (!freeRoutes.includes(r.route) && r.route !== 'refresh') {
         const received = typeof receivedRoute === 'string' ? JSON.stringify(receivedRoute.slice(0, 64))
           : receivedRoute === undefined ? '缺少 route 字段' : 'route 不是字符串';
@@ -530,6 +531,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
         r.entryModifier = input;
         const filled = fillSkeleton(candidate, part, b.genre, false);
         r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors };
+      }
+      if (fixedEnding) {
+        check(r.route === fixedEnding.route && r.target === fixedEnding.target, '重新结算不能更改已选终点');
+        if (fixedEnding.edgeId) r.edgeId = fixedEnding.edgeId;
       }
       if (edge) {
         check(r.route === 'align' && r.target === edge.to, '裁判改变了已锁定路线');

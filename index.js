@@ -1,7 +1,8 @@
 import { DEFAULTS, GENRES, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
 import { createEngine } from './src/interceptor.js';
-import { append, metadata, operationId, replay, resettlementReply, rollbackOperation, writeMetadata } from './src/state.js';
+import { append, cacheSettlement, metadata, operationId, replay, resettlementReply, rollbackOperation, writeMetadata } from './src/state.js';
+import { settleText } from './src/settlement.js';
 import { buildPrompt } from './src/prompt.js';
 import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
@@ -69,6 +70,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   const inject = (text) =>
     context().setExtensionPrompt('story_grid_director', text, 1, 0, false, 0);
   const director = substitute ?? createDirector(context, settings);
+  // Save verification can outlive navigation. Only a new turn in the same
+  // chat needs to wait for this write to commit or roll back.
+  const savingChats = new Map();
   let map,
     manualRequest = null,
     retryFeedback = null,
@@ -77,6 +81,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     recommendRevision = 0,
     probe = null,
     generating = false,
+    generationId = 0,
     frame = 0;
   const engine = createEngine({
     context,
@@ -114,7 +119,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   }
   function choose(edge, mode = 'default') {
     try {
-      check(!manualRequest && !generating && settings().enabled, '请等待当前操作完成');
+      check(!manualRequest && !savingChats.has(context().chatId) && !generating && settings().enabled, '请等待当前操作完成');
       const { board, staleSettlement } = state();
       check(!staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
       check(
@@ -152,7 +157,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     check(settings().recommendChapters, '剧情方向推荐已关闭');
     const { chatId, chat } = context();
     check(chat.at(-1) && chatId, '请先打开含有消息的角色聊天');
-    check(!generating && !manualRequest, '请等待本轮操作结束');
+    check(!generating && !manualRequest && !savingChats.has(chatId), '请等待本轮操作结束');
     signal?.throwIfAborted();
     recommendRequest?.abort();
     const controller = new AbortController();
@@ -189,7 +194,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   }
   async function manual(kind, options, signal) {
     signal?.throwIfAborted();
-    check(!manualRequest && !generating, '请等待本轮操作结束');
+    check(!manualRequest && !savingChats.has(context().chatId) && !generating, '请等待本轮操作结束');
     check(settings().enabled, '请先在设置中启用剧情棋盘');
     const initial = context(),
       chatId = initial.chatId,
@@ -201,16 +206,18 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     check(resettle ? canResettle(initial.chat, snapshot) : kind === 'start' || !staleSettlement,
       '结算等待更新，请恢复原文或手动开启新副本');
     if (resettle) check(!engine.settlingReply(anchor), '请等待本轮结算结束');
-    const user = resettle && initial.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system);
-    const turn = resettle && (metadata(anchor).turn ?? metadata(user).receipt);
+    const retry = kind === 'retryTurn';
+    const user = (resettle || retry) && initial.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system);
+    const turn = metadata(anchor).turn ?? metadata(user).receipt;
     const userText = user?.mes;
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
     if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
-    const retry = kind === 'retryTurn';
     const skipped = retry && metadata(anchor).turn;
     if (retry) check(!anchor.is_user && board?.status === 'active' && skipped?.op === null && skipped.base === revision,
       '当前正文没有可补判的棋盘回合');
     const swipe = anchor.swipe_id, replyText = anchor.mes;
+    if (retry) check(user && skipped.input === userText && typeof replyText === 'string' &&
+      !['', '...', '…'].includes(replyText.trim()), '补判需要原玩家输入和完整的本楼正文');
     if (kind === 'start') recommendRequest?.abort();
     engine.cancelSettlement();
     const controller = new AbortController();
@@ -245,7 +252,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             latest.revision === revision &&
             (resettle ? canResettle(now.chat, latest) : kind === 'start' || !latest.staleSettlement) &&
             anchor.swipe_id === swipe &&
-            (!(retry || resettle) || anchor.mes === replyText),
+            (!(retry || resettle) || (anchor.mes === replyText && user?.mes === userText &&
+              user === now.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system))),
           '聊天或棋盘已改变，本次结果已放弃',
         );
         return now;
@@ -253,6 +261,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       let prompt, settlement;
       if (retry) {
         op.kind = 'turn';
+        op.reviewed = true;
         op.decision = await director.decide(board, skipped.input, null, false, controller.signal, replyText);
         confirmCurrent();
         const next = transition(board, op.decision);
@@ -262,36 +271,43 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           const result = await director.settleReply(next, replyText, controller.signal);
           settleBoard(next, result);
           settlement = { kind: 'settle', id: operationId(), base: op.id, text: replyText, result };
-        }
+        } else op.reviewText = replyText;
       }
       if (resettle) {
         options?.progress?.('正在按当前正文重新结算…');
-        const result = await director.settleReply(board, replyText, controller.signal);
-        settleBoard(board, result);
-        Object.assign(op, { kind: 'settle', text: replyText, result });
+        const resolved = await settleText({
+          chat: initial.chat, index: initial.chat.length - 1, user, board, base: revision, text: replyText,
+          director, signal: controller.signal, current: confirmCurrent, recheck: true,
+        });
+        Object.assign(op, { kind: 'settle', text: replyText, ...resolved });
       }
       const now = confirmCurrent();
       if (retry) options?.progress?.('正在保存补判结果…');
-      append(anchor, op);
-      if (retry) writeMetadata(anchor, { turn: { ...skipped, op, prompt } });
-      if (settlement) append(anchor, settlement);
+      const last = settlement ?? op;
+      let release, undoCache, unverified = false;
+      savingChats.set(chatId, new Promise(resolve => { release = resolve; }));
       saving = true;
       try {
-        await saveManual(now, now.chat.length - 1, swipe, settlement?.id ?? op.id);
+        append(anchor, op);
+        if (retry) writeMetadata(anchor, { turn: { ...skipped, op, prompt } });
+        if (settlement) append(anchor, settlement);
+        if (last.kind === 'settle' && user && turn?.input === userText && (retry || turn.op?.id === revision))
+          undoCache = cacheSettlement(user, last);
+        await saveManual(now, now.chat.length - 1, swipe, last.id);
       } catch (error) {
-        if (!error?.unverified) {
+        unverified = Boolean(error?.unverified);
+        if (!unverified) {
+          undoCache?.();
           if (settlement) rollbackOperation(anchor, swipe, settlement.id);
           rollbackOperation(anchor, swipe, op.id, skipped);
         }
         if (context().chatId === chatId) render();
         throw error;
+      } finally {
+        savingChats.delete(chatId);
+        release(!unverified);
       }
       if (manualRequest === controller && context().chatId === chatId) {
-        if (user && context().chat.at(-1) === anchor && anchor.swipe_id === swipe && anchor.mes === replyText &&
-            user === context().chat.slice(0, -1).findLast(m => m.is_user && !m.is_system) &&
-            user.mes === userText && turn?.op?.id === revision && turn.input === userText) {
-          writeMetadata(user, { postCache: { base: revision, text: replyText, result: op.result } });
-        }
         if (!generating) engine.reset();
         render();
       }
@@ -446,6 +462,20 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (!dryRun && type !== 'quiet' && type !== 'dryRun') {
         generating = true;
         recommendRequest?.abort();
+        const id = ++generationId;
+        const { chat, chatId } = context();
+        const writing = savingChats.get(chatId);
+        if (writing) {
+          const tail = chat.at(-1), swipe = tail?.swipe_id, text = tail?.mes;
+          const ready = await writing;
+          const now = context();
+          if (generationId !== id || !generating || now.chatId !== chatId || now.chat.at(-1) !== tail ||
+              tail?.swipe_id !== swipe || tail?.mes !== text) return;
+          if (!ready) {
+            engine.reset();
+            return;
+          }
+        }
       }
       await engine.intercept(type, dryRun);
     } catch (e) {
@@ -490,21 +520,24 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       resetHost();
       schedule();
     });
-  document.addEventListener('input', (event) => {
+  function updateDraft(event) {
     // ST clears its textarea programmatically as it sends. Only a player's edit releases the lock.
     if (
-      event.isTrusted &&
+      event.isTrusted && !event.isComposing &&
       event.target.id === 'send_textarea' &&
       engine.updateDraft(event.target.value)
     )
       scheduleChoices();
-  });
+  }
+  document.addEventListener('input', updateDraft);
+  document.addEventListener('compositionend', updateDraft);
   for (const name of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED'])
     listen(name, schedule);
   listen('GENERATION_STOPPED', resetHost);
   for (const name of ['GENERATION_ENDED', 'GENERATION_STOPPED'])
     listen(name, () => {
       generating = false;
+      if (name === 'GENERATION_ENDED') engine.generationEnded();
       schedule();
     });
   listen('APP_READY', () => {

@@ -52,10 +52,33 @@ export function rollbackOperation(message, swipe, id, previousTurn) {
   }
 }
 
+// The cache and its settlement belong to one save, including when a swipe
+// changes during verification. Never revert a newer cache or unrelated fields.
+export function cacheSettlement(user, { id, base, text, result, revisedDecision }) {
+  const previous = metadata(user).postCache;
+  const swipe = user.swipe_id;
+  writeMetadata(user, { postCache: { id, base, text, result, ...(revisedDecision && { revisedDecision }) } });
+  return () => {
+    for (const extra of [user.extra, user.swipe_info?.[swipe]?.extra]) {
+      const saved = extra?.storyGridMap;
+      if (saved?.postCache?.id !== id) continue;
+      if (previous === undefined) delete saved.postCache;
+      else saved.postCache = structuredClone(previous);
+    }
+  };
+}
+
 export function sameSettlementText(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
   const normalize = (text) => text.replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
   return normalize(left) === normalize(right);
+}
+// Editing a reply can rewind replay to an earlier valid revision. Even then,
+// a later chapter, undo or turn stored on the same swipe must be preserved.
+export function tailAllowsSettlement(reply, base) {
+  const ops = metadata(reply).ops ?? [];
+  const index = ops.findIndex(op => op.id === base);
+  return index >= 0 && ops.slice(index + 1).every(op => op.kind === 'settle' && op.base === base);
 }
 export function resettlementReply(chat, { board, revision, staleSettlement }) {
   if (!board || !staleSettlement || staleSettlement.index !== chat.length - 1 ||
@@ -64,11 +87,7 @@ export function resettlementReply(chat, { board, revision, staleSettlement }) {
   if (!reply || reply.is_user || reply.is_system || typeof reply.mes !== 'string') return null;
   const text = reply.mes.trim();
   if (!text || text === '...' || text === '…') return null;
-  const ops = metadata(reply).ops ?? [];
-  const baseIndex = ops.findIndex(op => op.id === revision);
-  if (baseIndex < 0 || ops.slice(baseIndex + 1).some(op => op.kind !== 'settle' || op.base !== revision))
-    return null;
-  return reply;
+  return tailAllowsSettlement(reply, revision) ? reply : null;
 }
 
 // until is an inclusive message index. Receipts on user messages never advance the board.
@@ -81,7 +100,9 @@ export function replay(chat, until = chat.length - 1) {
     moves = [];
   for (let i = 0; i <= Math.min(chat.length - 1, until); i++) {
     const msg = chat[i];
-    for (const op of metadata(msg).ops ?? []) {
+    const ops = metadata(msg).ops ?? [];
+    let matchedReview;
+    for (const op of ops) {
       if (op.kind === 'start') {
         if (Object.hasOwn(op, 'base') && op.base !== revision) continue;
         const snapshot = op.board;
@@ -100,21 +121,32 @@ export function replay(chat, until = chat.length - 1) {
           if (!moves.length) continue;
           ({ board, lastReview, completedAt } = moves.pop());
         } else if (op.kind === 'turn') {
-          const next = transition(board, op.decision, { fromHistory: true });
-          if (board.currentNodeId !== next.currentNodeId || op.decision.route === 'replan')
+          // A correction belongs only to its exact body. Resolve it before the
+          // move so restoring an old body and undoing a move remain reversible.
+          const revised = ops.find(s => s.kind === 'settle' && s.base === op.id &&
+            s.revisedDecision && sameSettlementText(s.text, msg.mes));
+          const decision = revised?.revisedDecision ?? op.decision;
+          const next = transition(board, decision, { fromHistory: true });
+          if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
             moves.push({ board, lastReview, completedAt });
           if (board.status !== 'completed' && next.status === 'completed') completedAt = i;
-          if (op.decision.route !== 'refresh') {
+          if (decision.route !== 'refresh') {
             lastReview = {
-              route: op.decision.route,
+              route: decision.route,
               anchors: board.anchors,
-              audit: op.decision.audit,
+              audit: decision.audit,
             };
           }
           board = next;
+          if (op.reviewText !== undefined) {
+            // With automatic settlement off the original reviewed text has no
+            // separate settlement. Other versions must not invalidate it.
+            if (sameSettlementText(op.reviewText, msg.mes)) matchedReview = op.id;
+            else staleSettlement = { index: i, base: op.id };
+          }
         } else if (op.kind === 'settle') {
           if (!sameSettlementText(op.text, msg.mes)) {
-            staleSettlement = { index: i, base: op.base };
+            if (matchedReview !== op.base) staleSettlement = { index: i, base: op.base };
             continue;
           }
           board = settleBoard(board, op.result);

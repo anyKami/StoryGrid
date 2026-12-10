@@ -428,6 +428,11 @@ test('选卡后的轻微调整保留锁定，明确拒绝或替换行动交给�
     [original, original + ' 我低声提醒菲碧：「别走西坡。」', true],
     ['我不走正门，改走侧路前往海灯。', '我不走正门，改走侧路前往海灯，顺便留意脚印。', true],
     ['我前往钟楼，查看守卫的情况。', '我现在前往钟楼，查看守卫的情况。', true],
+    ['我前往钟楼，查看守卫的情况。', '我赶往钟楼，查看守卫的情况。', true],
+    ['我前往钟楼。', '我奔向钟楼。', true],
+    ['我沿着石阶前往海灯，查看守卫的情况。', '我沿着石阶前往北塔，查看守卫的情况。', false],
+    ['我前往城门，查看北塔大桥的图纸。', '我前往北塔大桥，查看北塔大桥的图纸。', false],
+    ['我前往“海灯”遗址，寻找守灯人。', '我前往“北塔”遗址，寻找守灯人。', false],
     ['我沿石阶前往海灯。', '我改从侧门前往海灯。', true],
     ['我前往钟楼，查看守卫的情况。', '我改走西坡，查看守卫的情况。', false],
     ['我沿石阶前往海灯。', '我改从侧门前往西坡。', false],
@@ -456,6 +461,35 @@ test('选卡后的轻微调整保留锁定，明确拒绝或替换行动交给�
   const edge = { ...g.find('inn_beacon'), actionPrompt: original };
   await g.send('我走上石阶，后来决定改走西坡。', edge, true);
   assert.deepEqual(g.calls, ['pre'], '没有输入事件时，发送前也会复核');
+});
+
+test('带引号的地名原样发送，追加台词逐字输入和整句粘贴都保留选择', async () => {
+  const actionPrompt = '我前往“海灯”遗址，寻找守灯人。';
+  for (const dialogue of ['', '我说：“改走西坡。”', '我说：「改走西坡。」', '我说："改走西坡。"']) {
+    const g = runGame();
+    g.engine.select({ ...g.find('inn_beacon'), actionPrompt }, true);
+    let draft = actionPrompt;
+    for (const char of dialogue) {
+      draft += char;
+      assert.equal(g.engine.updateDraft(draft), false, draft);
+    }
+    await g.send(draft);
+    assert.deepEqual(g.calls, ['pre:ending']);
+  }
+});
+
+test('修改目的地后改回原稿可恢复锁定，清空或主动取消后不再恢复', async () => {
+  const actionPrompt = '我沿着石阶前往海灯，查看守卫的情况。';
+  for (const action of ['restore', 'clear', 'cancel']) {
+    const g = runGame();
+    g.engine.select({ ...g.find('inn_beacon'), actionPrompt }, true);
+    assert.ok(g.engine.updateDraft(actionPrompt.replace('海灯', '北塔')));
+    if (action === 'clear') g.engine.updateDraft('  ');
+    if (action === 'cancel') g.engine.clearSelection();
+    assert.equal(g.engine.updateDraft(actionPrompt), action === 'restore');
+    await g.send(actionPrompt);
+    assert.deepEqual(g.calls, [action === 'restore' ? 'pre:ending' : 'pre']);
+  }
 });
 
 test('重置终止发前在途 fetch，跳过恢复窗，不写 receipt', async () => {
