@@ -44,6 +44,11 @@ function containers(text) {
 }
 export function parseJSON(raw) {
   check(typeof raw === 'string' && raw.length <= 1000000, '裁判返回为空或过长');
+  check(raw.trim().length > 0, '裁判返回为空（可能触发接口风控或思考额度不足）');
+  // Bound the preview by Unicode code points without splitting surrogate pairs.
+  const head = raw.match(/^.{0,60}/su)[0];
+  const preview = '（返回开头：' + head + (head.length < raw.length ? '…' : '') + '）';
+  const multiple = '裁判返回了多个 JSON 对象，请检查预设是否夹带状态栏或多余花括号' + preview;
   // Preserve literal tags inside JSON string values.
   const text = raw
     .replace(/"(?:\\[\s\S]|[^"\\])*"|<(think|thinking)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, (match, tag) =>
@@ -54,15 +59,16 @@ export function parseJSON(raw) {
   let payload;
   if (fences.length) {
     const [fence] = fences;
-    check(fences.length === 1, '裁判返回了多个 JSON 代码块');
+    check(fences.length === 1, multiple);
     const outside = text.slice(0, fence.index) + text.slice(fence.index + fence[0].length);
-    check(!containers(outside).length, '裁判返回了多个 JSON 对象');
+    check(!containers(outside).length, multiple);
     payload = fence[1].trim();
-  } else {
-    const candidates = containers(text);
-    check(candidates.length === 1, '裁判必须返回单个 JSON 对象');
-    payload = candidates[0];
   }
+  const candidates = containers(payload ?? text);
+  check(candidates.length > 0, '裁判未返回 JSON 对象' + preview);
+  check(candidates.length === 1, multiple);
+  // A fenced response must still decode as a whole; don't salvage nested prose.
+  payload ??= candidates[0];
   const value = decode(payload);
   check(object(value), '裁判必须返回 JSON 对象');
   return value;

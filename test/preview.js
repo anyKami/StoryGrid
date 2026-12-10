@@ -241,15 +241,43 @@ async function settleReply(board, replyText, signal) {
     ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
   return { flags, recap: replyText };
 }
+async function recommend({ baseGenre, avoidTitles = [] }, signal) {
+  signal?.throwIfAborted();
+  calls++;
+  const continuations = [
+    ['码头来了一封信', '晨雾还未散尽，渡船上的旧相识递来一封没有署名的信，想请你在船开前听完一件往事。'],
+    ['北岸灯下再会', '前几日还空着的栈桥挂起了新灯，等待渡船的人里有张熟面孔，隔着水朝你挥了挥手。'],
+  ];
+  const alternatives = {
+    intrigue: [
+      ['航线尚未画定', '两家船行同时在船坞贴出招募告示，条件写得都很诚恳，码头工人却迟迟不肯应声。'],
+      ['换班前的议事桌', '有人在港务厅外摆出一排椅子，船主、渡工和摆摊人都收到请帖，唯独没有人说要谈什么。'],
+    ],
+    mystery: [
+      ['无人登记的渡船', '第一班渡船系着陌生的绳结，登记簿上却找不到它的名字。船夫说，昨夜有人替他换过班。'],
+      ['退潮后的脚印', '石阶下露出两串方向相反的脚印，旧渡船仍拴在原处。看潮人坐在灯边，等你问起昨夜。'],
+    ],
+    growth: [
+      ['试掌第一班渡船', '老船夫把掌舵的位置空了出来，让你趁风浪将歇带客人渡河，自己则拎着水壶坐到船尾。'],
+      ['绳结学徒的晨练', '学徒们在栈桥下练习赶潮靠岸，有人悄悄让出一个位置，邀你试试用同一条缆绳稳住两艘船。'],
+    ],
+  };
+  const result = [[baseGenre, continuations], ...Object.entries(alternatives)
+    .filter(([genre]) => genre !== baseGenre).slice(0, 2)];
+  return result.map(([genre, options], i) => {
+    const [title, summary] = options.find(([title]) => !avoidTitles.includes(title)) ?? options[0];
+    return { genre, title, summary, continued: i === 0 };
+  });
+}
 async function startChapter(options, signal) {
   const writer = createDirector(() => ctx, () => ctx.extensionSettings.storyGrid, async (_ctx, _settings, request) => {
     calls++;
     const map = promptSkeleton(request, '开局骨架：');
     const carry = options.carryOver && promptSkeleton(request, '跨章遗留：');
     const lingering = carry && (carry.aftermath || carry.unresolvedCosts[0]);
-    const opening = '海雾正在聚拢，码头外传来了新的求救信号。';
+    const opening = options.direction?.summary || '海雾正在聚拢，码头外传来了新的求救信号。';
     return {
-      title: options.theme?.trim() || '潮路新章',
+      title: options.direction?.title || options.theme?.trim() || '潮路新章',
       premise: carry ? carry.endingTitle + '之后，' + (lingering || carry.summary) + opening : opening,
       anchors: lingering ? anchors.map(a => a.id === 'bottleneck' ? { ...a, description: lingering } : a) : anchors,
       ...writingFor(map, true),
@@ -260,7 +288,7 @@ async function startChapter(options, signal) {
 drawChat();
 const app = mount({
   context: () => ctx,
-  director: { start: startChapter, decide, settleReply },
+  director: { start: startChapter, decide, settleReply, recommend },
   connectionTest: async () => {},
   loadModels: async () => ['demo-chat', 'demo-reasoning'],
 });

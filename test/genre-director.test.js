@@ -577,3 +577,82 @@ test('跨章遗留按结构传入开局裁判，取消继承时无额外上下�
   await director.start();
   assert.doesNotMatch(model.prompts.at(-1), /【上一章结局与跨章遗留】/);
 });
+
+test('开局推荐区分左卡正统延续与中右换轨，延续世界观并防剧透', async () => {
+  const { director, model } = directorMock({ genre: 'growth' });
+  const carryOver = { endingTitle: '北岸靠泊', aftermath: '旧船依然漏水。', unresolvedCosts: ['欠下修船费。'] };
+  for (const baseGenre of ['growth', 'custom']) {
+    const base = { genre: baseGenre, title: '  晨雾靠岸  ', summary: '  礁石上亮起一盏灯。 ' };
+    const middle = { genre: 'thriller', title: '潮声忽止', summary: '船头听不见水声。' };
+    const right = { genre: 'daily', title: '栈桥茶摊', summary: '摊主临时缺人招呼船客。' };
+    const response = { reasoning: '模型附言', recommendations: [
+      { ...base, genre: '  ' + baseGenre.toUpperCase() + '\t', comment: '左卡附言' },
+      { ...middle, genre: ' THRILLER ' },
+      { ...right, genre: '\nDaily ' },
+    ] };
+    model.answer = () => response;
+    const options = baseGenre === 'growth' ? {} : { baseGenre, baseGenreRule: '只写港口生活。' };
+    const result = await director.recommend({ ...options, carryOver, avoidTitles: ['  港边旧事  ', ' '] });
+    assert.deepEqual(result, [
+      { genre: baseGenre, title: '晨雾靠岸', summary: '礁石上亮起一盏灯。', continued: true },
+      { ...middle, continued: false }, { ...right, continued: false },
+    ]);
+    assert.equal(response.recommendations[0].title, base.title);
+    const prompt = model.prompts.at(-1);
+    assert.match(prompt, /3 套整章副本主线企划.*数幕至十余幕.*严禁.*单回合即时反应/);
+    assert.match(prompt, /第 1 项.*genre.*基准流派 id.*紧扣正在发生的事件、眼前矛盾、关键物件与人物处境.*顺势推进整章/);
+    assert.match(prompt, /第 2、3 项.*候选流派.*互不相同.*严禁与第 1 项同题换皮/);
+    assert.match(prompt, /贴合当前世界观与人物处境的自然逻辑契机.*主舞台、核心矛盾或目标/);
+    assert.match(prompt, /拉开流派气质、节奏与体验维度.*核心事件与主舞台.*明显区隔/);
+    assert.match(prompt, /summary.*1–2 句.*35–80 字.*整章.*看点与氛围.*第 2、3 项.*转折契机.*即时动作/);
+    assert.match(prompt, /世界观、时代背景、力量体系与整体基调/);
+    assert.match(prompt, /现实日常不能凭空加入魔法.*中世纪西幻不得强塞现代科技.*轻松治愈.*不强塞极端血腥死斗/);
+    assert.match(prompt, /自然承接上一章的结局、余波与未解代价，避免重演已结束的情节/);
+    assert.match(prompt, /避开这些已经推荐过的方向，构思新的切入点/);
+    assert.match(prompt, /genre.*英文 id.*禁止填写中文流派名或图标/);
+    assert.doesNotMatch(prompt, /actionPrompt|世界锚点数组|标记数组/);
+    assert.match(prompt, /防剧透.*隐藏终点条件和最终成败/);
+    assert.ok(prompt.includes('基准流派 id：' + baseGenre));
+    assert.ok(prompt.includes(baseGenre === 'custom' ? '只写港口生活。' : getGenre('growth').rule));
+    assert.ok(prompt.includes(JSON.stringify(carryOver)));
+    assert.ok(prompt.includes(JSON.stringify(['港边旧事'])));
+    const candidates = JSON.parse(prompt.split('\n').find(line => line.startsWith('候选流派：')).slice('候选流派：'.length));
+    assert.equal(candidates.length, baseGenre === 'custom' ? 9 : 8);
+    assert.ok(candidates.every(({ id, name, rule }) => id !== 'custom' && id !== baseGenre && name && rule));
+  }
+});
+
+test('开局推荐拒绝数量、流派、字段或内容不合法的模型输出', async () => {
+  const { director, model } = directorMock({ genre: 'growth' });
+  const item = genre => ({ genre, title: '晨雾靠岸', summary: '礁石上亮起一盏灯。' });
+  const valid = [item('growth'), item('mystery'), item('daily')];
+  for (const [items, error] of [
+    [valid.slice(0, 2), /3 条/],
+    [[...valid, item('adventure')], /3 条/],
+    [[item('survival'), ...valid.slice(1)], /延续基准/],
+    [[item('🏆 成长试炼'), ...valid.slice(1)], /延续基准/],
+    [[valid[0], item('悬疑推理'), valid[2]], /候选流派/],
+    [[valid[0], item('custom'), valid[2]], /候选流派/],
+    [[valid[0], valid[1], valid[1]], /候选流派/],
+    [[valid[0], valid[1], valid[0]], /候选流派/],
+    [[valid[0], valid[1], { genre: 'daily', title: '无简介' }], /summary/],
+    [[valid[0], valid[1], { ...valid[2], summary: ' ' }], /有效标题或简介/],
+    [[valid[0], valid[1], { ...valid[2], bonus: '额外字段' }], /未知字段/],
+  ]) {
+    model.answer = () => ({ recommendations: items });
+    await assert.rejects(director.recommend(), error);
+  }
+});
+
+test('选择推荐方向时将标题和简介注入开局，手动主题继续生效', async () => {
+  const { director, model } = directorMock();
+  const direction = { title: '  晨雾靠岸  ', summary: ' 船刚靠岸，礁石上的灯就亮了。 ' };
+  const board = await director.start({ genre: 'survival', direction, seed: 8 });
+  assert.equal(board.genre, 'survival');
+  assert.match(model.prompts[0], /【已选定剧情方向】[\s\S]*中远层迷雾.*同章各终点/);
+  assert.match(model.prompts[0], /actionPrompt.*玩家可以直接发送/);
+  assert.ok(model.prompts[0].includes(JSON.stringify({ title: direction.title.trim(), summary: direction.summary.trim() })));
+  await director.start({ theme: '沿旧栈桥进城', seed: 8 });
+  assert.match(model.prompts[1], /主题偏好：沿旧栈桥进城/);
+  assert.doesNotMatch(model.prompts[1], /已选定剧情方向/);
+});

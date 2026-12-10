@@ -1,4 +1,4 @@
-import { DEFAULTS, check, normalizeLayers } from './src/types.js';
+import { DEFAULTS, GENRES, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
 import { createEngine } from './src/interceptor.js';
 import { append, metadata, operationId, replay, writeMetadata } from './src/state.js';
@@ -20,7 +20,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     ...Object.fromEntries(Object.entries(hostSettings.storyGrid ?? {}).filter(([key]) => Object.hasOwn(DEFAULTS, key))),
     maxPerLayer: [5, 6, 7].includes(hostSettings.storyGrid?.maxPerLayer) ? hostSettings.storyGrid.maxPerLayer : DEFAULTS.maxPerLayer,
     endings: [2, 3, 4].includes(hostSettings.storyGrid?.endings) ? hostSettings.storyGrid.endings : DEFAULTS.endings,
+    genre: Object.hasOwn(GENRES, hostSettings.storyGrid?.genre) ? hostSettings.storyGrid.genre : DEFAULTS.genre,
     genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },
+    recommendChapters: typeof hostSettings.storyGrid?.recommendChapters === 'boolean'
+      ? hostSettings.storyGrid.recommendChapters : DEFAULTS.recommendChapters,
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };
   const settings = () => hostSettings.storyGrid;
@@ -31,6 +34,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   const director = substitute ?? createDirector(context, settings);
   let map,
     manualRequest = null,
+    recommendRequest = null,
+    recommendRevision = 0,
     probe = null,
     generating = false,
     frame = 0;
@@ -41,6 +46,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     inject,
     save,
     onError: judgeError,
+    onStale: notice,
     onPersistenceError: report,
     onSettlementError: (error) => notice('本楼结算未写入：' + error.message),
     changed(route) {
@@ -68,8 +74,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   function choose(edge, mode = 'default') {
     try {
       check(!manualRequest && !generating && settings().enabled, '请等待当前操作完成');
+      const { board, staleSettlement } = state();
+      check(!staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
       check(
-        routes(state().board).some((e) => e.id === edge.id),
+        routes(board).some((e) => e.id === edge.id),
         '这条路线已变化，请重新选择',
       );
       const edit = mode === 'edit' || (mode === 'default' && settings().actionMode === 'draft');
@@ -86,14 +94,47 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       report(e);
     }
   }
-  async function manual(kind, options) {
+  function recommendKey() {
+    const { chatId, chat } = context();
+    const s = settings();
+    return JSON.stringify([
+      chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
+      s.mode, s.profile, s.model, s.chatPreset, s.character, s.lore, s.recent, s.chars,
+    ]);
+  }
+  async function recommend(options, signal) {
+    check(settings().enabled, '请先在设置中启用剧情棋盘');
+    check(settings().recommendChapters, '剧情方向推荐已关闭');
+    const { chatId, chat } = context();
+    check(chat.at(-1) && chatId, '请先打开含有消息的角色聊天');
+    check(!generating && !manualRequest, '请等待本轮操作结束');
+    signal?.throwIfAborted();
+    recommendRequest?.abort();
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const key = recommendKey();
+    signal?.addEventListener('abort', abort, { once: true });
+    recommendRequest = controller;
+    try {
+      const result = await director.recommend(options, controller.signal);
+      controller.signal.throwIfAborted();
+      check(recommendKey() === key, '聊天或棋盘已改变，请重新推荐');
+      return result;
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      if (recommendRequest === controller) recommendRequest = null;
+    }
+  }
+  async function manual(kind, options, signal) {
+    signal?.throwIfAborted();
     check(!manualRequest && !generating, '请等待本轮操作结束');
     check(settings().enabled, '请先在设置中启用剧情棋盘');
     const initial = context(),
       chatId = initial.chatId,
       anchor = initial.chat.at(-1),
-      { board, revision, canUndo } = state();
+      { board, revision, canUndo, staleSettlement } = state();
     check(anchor && chatId, '请先打开含有消息的角色聊天');
+    check(kind === 'start' || !staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
     if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
     const retry = kind === 'retryTurn';
@@ -101,8 +142,14 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (retry) check(!anchor.is_user && board?.status === 'active' && skipped?.op === null && skipped.base === revision,
       '当前正文没有可补判的棋盘回合');
     const swipe = anchor.swipe_id, replyText = anchor.mes;
+    if (kind === 'start') recommendRequest?.abort();
     engine.cancelSettlement();
     const controller = new AbortController();
+    const abort = () => {
+      controller.abort();
+      if (manualRequest === controller) manualRequest = null;
+    };
+    signal?.addEventListener('abort', abort, { once: true });
     manualRequest = controller;
     try {
       const op = { id: operationId(), base: revision, kind };
@@ -125,11 +172,13 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       }
       controller.signal.throwIfAborted();
       const now = context();
+      const latest = state();
       check(
         !generating &&
           now.chatId === chatId &&
           now.chat.at(-1) === anchor &&
-          state().revision === revision &&
+          latest.revision === revision &&
+          (kind === 'start' || !latest.staleSettlement) &&
           (!retry || (anchor.swipe_id === swipe && anchor.mes === replyText)),
         '聊天或棋盘已改变，本次结果已放弃',
       );
@@ -139,13 +188,20 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       await save();
       render();
     } finally {
+      signal?.removeEventListener('abort', abort);
       if (manualRequest === controller) manualRequest = null;
     }
   }
   map = createMap({
     state,
     settings,
-    actions: { choose, start: (o) => manual('start', o), undo: () => manual('undo').catch(report) },
+    actions: {
+      choose,
+      start: (o, signal) => manual('start', o, signal),
+      undo: () => manual('undo').catch(report),
+      recommend: typeof director.recommend === 'function' ? recommend : undefined,
+      recommendKey,
+    },
     settingsView: (container) =>
       renderSettings(container, settings(), {
         save: () => {
@@ -174,7 +230,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     // Preserve focus and uncommitted edits in the settings tab.
     const { chat } = context(),
       idx = chat.findLastIndex((m) => !m.is_user && !m.is_system);
-    const { board, revision, completedAt } = state();
+    const { board, revision, completedAt, staleSettlement } = state();
     const completedReply = Number.isInteger(completedAt) && chat[completedAt];
     const targetIdx = board?.status === 'completed'
       ? (completedReply && !completedReply.is_user && !completedReply.is_system ? completedAt : -1)
@@ -182,7 +238,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const turn = metadata(chat[targetIdx]).turn;
     renderChoices(
       targetIdx < 0 ? null : document.querySelector('#chat .mes[mesid="' + targetIdx + '"] .mes_text'),
-      settings().enabled ? board : null,
+      settings().enabled && !staleSettlement ? board : null,
       {
         choose,
         actionMode: settings().actionMode,
@@ -224,7 +280,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   }
   globalThis.storyGridInterceptor = async (_chat, _size, _abort, type, dryRun = false) => {
     try {
-      if (!dryRun && type !== 'quiet' && type !== 'dryRun') generating = true;
+      if (!dryRun && type !== 'quiet' && type !== 'dryRun') {
+        generating = true;
+        recommendRequest?.abort();
+      }
       await engine.intercept(type, dryRun);
     } catch (e) {
       generating = false;
@@ -238,7 +297,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (events?.[name]) source.on(events[name], fn);
   };
   listen('MESSAGE_RECEIVED', async (i, type) => {
-    if (type !== 'quiet' && type !== 'dryRun') generating = false;
+    if (type !== 'quiet' && type !== 'dryRun') {
+      generating = false;
+      recommendRevision++;
+    }
     try {
       await engine.received(Number(i), type);
     } catch (e) {
@@ -247,6 +309,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     schedule();
   });
   function resetHost() {
+    map.cancelPending();
+    recommendRequest?.abort();
+    recommendRequest = null;
     manualRequest?.abort();
     manualRequest = null;
     probe?.abort();
@@ -256,6 +321,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   }
   for (const name of ['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED'])
     listen(name, () => {
+      if (name === 'MESSAGE_EDITED') recommendRevision++;
       resetHost();
       schedule();
     });

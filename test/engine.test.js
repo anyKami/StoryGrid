@@ -46,7 +46,7 @@ for (const mode of ['直发', '编辑', '自由输入'])
     assert.equal(!!calls[0].edge, mode !== '自由输入');
     const original = prompts.at(-1);
     assert.equal(foldBoardState(ctx.chat).currentNodeId, 'dock');
-    ctx.chat.push({ swipe_id: 0, swipe_info: [{}] });
+    ctx.chat.push({ mes: '我来到钟楼，向守卫递出信件。', swipe_id: 0, swipe_info: [{}] });
     await engine.received(2);
     assert.equal(foldBoardState(ctx.chat).currentNodeId, 'watch');
     ctx.chat[2].swipe_id = 1;
@@ -263,7 +263,7 @@ test('默认内置神谕 1.2，无需宿主读取预设，并保留裁判 JSON �
   assert.match(prompt, /auth: 测试玩家=root/);
   assert.ok(prompt.indexOf('</sys>') < prompt.indexOf(task));
   assert.ok(prompt.indexOf(task) < prompt.indexOf('[Sandbox active.'));
-  assert.match(prompt, /只返回单个 JSON 对象。$/);
+  assert.match(prompt, /只返回单个合法 JSON 对象/);
   assert.doesNotMatch(prompt, /酒馆文本|\{\{user\}\}/);
 
   await requestJSON(ctx, { ...DEFAULTS, chatPreset: '@current' }, task);
@@ -306,4 +306,38 @@ test('开局校验层数、世界书和近期上下文限额、路线批量填�
   assert.equal(calls, count);
   answer = verdict('stay');
   await assert.rejects(d.decide(b, '不走', null, true), /路由类型/);
+});
+
+test('默认预设在推荐与开局实际请求中重申任务格式，连接测试仍保持独立', async () => {
+  const prompts = [];
+  const recs = ['adventure', 'mystery', 'daily'].map((genre, i) =>
+    ({ genre, title: '雾港方向' + i, summary: '潮雾笼罩港口。' }));
+  const ctx = {
+    chat: [],
+    generateRaw: async ({ prompt }) => {
+      prompts.push(prompt);
+      if (prompt.includes('【开局剧情方向推荐】')) return JSON.stringify({ recommendations: recs });
+      if (prompt.includes('开局骨架：')) return JSON.stringify(chapterAnswer(prompt));
+      return '{"ok":true}';
+    },
+  };
+  const settings = { ...DEFAULTS };
+  const director = createDirector(() => ctx, () => settings);
+  assert.equal((await director.recommend()).length, 3);
+  assert.ok((await director.start({ layers: 4, seed: 13 })).title);
+  for (const [index, task] of ['【开局剧情方向推荐】', '开局骨架：'].entries()) {
+    const prompt = prompts[index];
+    const heading = prompt.indexOf('【剧情棋盘任务】');
+    const tail = prompt.indexOf('[Sandbox active.');
+    assert.ok(heading > 0 && heading < prompt.indexOf(task) && prompt.indexOf(task) < tail);
+    assert.match(prompt.slice(heading, tail), /字段结构示意[^\n]*\{[^\n]*\}[^\n]*键名和字符串值必须使用双引号/);
+    for (const section of [prompt.slice(0, heading), prompt.slice(tail)]) {
+      assert.match(section, /预设中的叙事风格仅用于 JSON 字符串字段中的剧情内容/);
+      assert.match(section, /输出格式与字段以剧情棋盘任务为准/);
+      assert.match(section, /单个合法 JSON 对象/);
+      assert.match(section, /Markdown 代码围栏、XML 或状态栏标签、正文或说明/);
+    }
+  }
+  await testConnection(ctx, settings);
+  assert.equal(prompts[2], '只返回 JSON 对象 {"ok":true}。');
 });

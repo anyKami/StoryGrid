@@ -366,9 +366,98 @@ test('隐藏终点未解锁时，地图卡片、图标标签和详情状态一�
 
   board.flags.push({ id: 'key', kind: 'hidden_key', text: '铜钥匙' });
   map.render();
-  assert.equal(card().children[1].textContent, '沉船密约');
+  assert.equal(card().children[1].textContent, '终点3');
   assert.equal(card().dataset.locked, 'false');
   assert.equal(intel().children[0].textContent, '可前往');
+  assert.equal(intel().children[2].textContent, '抵达后揭晓结局。');
+});
+
+test('未抵达终点不在大图、小图和点击详情泄露预设标题与结局', (t) => {
+  const { map, find, state } = setup(t);
+  const b = state.board;
+  b.nodes.dock.status = 'completed';
+  b.currentNodeId = 'inn';
+  b.nodes.inn.status = 'current';
+  b.flags.push({ id: 'key', kind: 'hidden_key', text: '铜钥匙' });
+  const text = scope => [scope, ...scope.descendants()]
+    .flatMap(e => [e.textContent, e.title, e['aria-label']]).filter(Boolean).join('\n');
+  const spoilers = {
+    title: '终局秘密标题：船主其实是叛徒',
+    situation: '终局秘密局势：全城将在黎明沉没',
+    recap: '终局秘密回顾：玩家最终牺牲自己',
+    script: '终局秘密剧本：揭露幕后主使身份',
+    goal: '终局秘密目标：交出唯一的逃生船票',
+    entryModifier: '终局秘密入场：守卫将背叛玩家',
+  };
+  const inspectSafe = (scope, context) => {
+    const rendered = text(scope);
+    for (const spoiler of Object.values(spoilers)) assert.ok(!rendered.includes(spoiler), context + ': ' + spoiler);
+  };
+  for (const [id, title] of [['beacon', '终点2'], ['cove', '终点3']]) {
+    const n = b.nodes[id];
+    for (const status of ['fog', 'available', 'missed']) for (const hydrated of [false, true]) {
+      Object.assign(n, spoilers, { status, hydrated, revealed: true });
+      if (id === 'cove') n.unlockHint = '线索齐备后可以沿隐藏航道抵达。';
+      const original = structuredClone(n);
+      const context = `${id}/${status}/hydrated=${hydrated}`;
+      map.open();
+      const modal = find(e => e.id === 'sg-board-modal');
+      const card = [...modal.descendants()].find(e => e.dataset.nodeId === id);
+      assert.equal(card.children[1].textContent, title, context);
+      inspectSafe(card, context + '/map');
+      card.click();
+      const detail = [...modal.descendants()].find(e => e.className === 'sg-intel');
+      inspectSafe(detail, context + '/intel');
+      assert.ok(text(detail).includes('抵达后揭晓结局。'), context);
+      if (status === 'available') assert.ok(text(detail).includes('填入此路线草稿'), '合法的终点路线仍可选择');
+      if (id === 'cove') assert.ok(text(detail).includes(n.unlockHint), '保留解锁线索');
+      map.close();
+      const floating = find(e => e.id === 'sg-float-map');
+      const smallCard = [...floating.descendants()].find(e => e.dataset.nodeId === id);
+      inspectSafe(smallCard, context + '/floating');
+      assert.ok(smallCard.title.includes(title), context);
+      assert.deepEqual(n, original, '展示保护不能改写导演或存档中的结局内容');
+    }
+  }
+});
+
+test('终点实际抵达后展示真实标题与回顾，隐藏未解锁时仍保留线索提示', (t) => {
+  const { map, find, state } = setup(t);
+  const b = state.board;
+  const text = scope => [scope, ...scope.descendants()]
+    .flatMap(e => [e.textContent, e.title, e['aria-label']]).filter(Boolean).join('\n');
+  const hidden = b.nodes.cove;
+  Object.assign(hidden, { hydrated: true, recap: '尚未发生的秘密结局回顾', unlockHint: '寻找铜钥匙。' });
+  map.open();
+  find(e => e.dataset.nodeId === 'cove').click();
+  let intel = find(e => e.className === 'sg-intel');
+  assert.ok(text(intel).includes('解锁条件尚未达成。'));
+  assert.ok(text(intel).includes('寻找铜钥匙。'));
+  assert.ok(!text(intel).includes(hidden.recap));
+  for (const id of ['beacon', 'cove']) for (const status of ['current', 'completed']) {
+    const n = b.nodes[id];
+    b.nodes[b.currentNodeId].status = 'completed';
+    b.currentNodeId = status === 'current' ? id : 'inn';
+    b.nodes[b.currentNodeId].status = 'current';
+    Object.assign(n, { status, hydrated: true, recap: '这次抵达终点后的回顾。',
+      script: '已经抵达后可读的终点剧本。', goal: '终点已发生的目标。' });
+    map.open();
+    const modal = find(e => e.id === 'sg-board-modal');
+    const card = [...modal.descendants()].find(e => e.dataset.nodeId === id);
+    assert.equal(card.children[1].textContent, n.title);
+    assert.ok(card.title.includes(n.title));
+    assert.ok(card['aria-label'].includes(n.title));
+    card.click();
+    intel = [...modal.descendants()].find(e => e.className === 'sg-intel');
+    assert.ok(text(intel).includes(n.recap));
+    if (status === 'current') {
+      assert.ok(text(intel).includes(n.script));
+      assert.ok(text(intel).includes(n.goal));
+    }
+    map.close();
+    const floating = find(e => e.id === 'sg-float-map');
+    assert.ok([...floating.descendants()].find(e => e.dataset.nodeId === id).title.includes(n.title));
+  }
 });
 
 test('设置与开局均提供三种列宽，终点数量可独立选择', (t) => {
@@ -409,13 +498,13 @@ test('设置与开局均提供三种列宽，终点数量可独立选择', (t) =
   assert.equal(control('终点数量').value, '2');
 });
 
-test('六种题材可选，自定义规则随题材显示并保留，格子提示词按题材编辑和恢复', (t) => {
+test('九种内置流派与自定义题材可选，自定义规则随题材显示并保留，格子提示词按题材编辑和恢复', (t) => {
   const { map, control, byText, settings } = setup(t);
   settings.genreTemplates = { adventure: { story: '冒险剧情词', crisis: '冒险危机词' } };
   map.open('settings');
   const genre = control('默认故事类型'), type = control('格子类型'), editor = control('类型导演提示词');
   assert.deepEqual(genre.children.map((e) => e.value), [
-    'adventure', 'romance', 'mystery', 'daily', 'intrigue', 'custom',
+    'adventure', 'romance', 'mystery', 'daily', 'intrigue', 'angst', 'thriller', 'survival', 'growth', 'custom',
   ]);
   assert.equal(genre.value, 'adventure');
   assert.equal(editor.value, settings.genreTemplates.adventure.story);
@@ -483,7 +572,7 @@ test('棋盘标出本章题材，自定义说明只展示在本章世界记录�
   assert.equal(label(), '剧情棋盘');
   state.board.genre = 'adventure';
   map.open('map');
-  assert.equal(label(), '剧情棋盘 · 🗡️ 冒险奇幻');
+  assert.equal(label(), '剧情棋盘 · 🗡️ 冒险探索');
   assert.equal(byText('自定义题材 · 只描写园艺'), undefined);
 });
 
@@ -783,7 +872,10 @@ test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许�
   assert.equal(themeField(), initial);
   assert.equal(initial.value, '新主题');
   assert.match(find((e) => e.id === 'sg-floating-pill').textContent, /第 1\/4 层.*雾港来信/);
-  map.start();
+  map.open();
+  byText('手动开启新副本').click();
+  assert.ok(!byText('手动开启新副本'), '新副本表单不应显示重复入口');
+  assert.ok(byText('生成棋盘'));
   const next = themeField();
   next.value = '保留文本';
   map.render();
@@ -792,6 +884,454 @@ test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许�
   byText('取消并返回路线图').click();
   assert.equal(themeField(), undefined);
   assert.ok(find((e) => e.className === 'sg-map-scroll'));
+  assert.ok(byText('手动开启新副本'));
+});
+
+test('开局推演跨页面保留，明确取消和后续请求互不串扰', async (t) => {
+  function pendingChapter(t, { board = true, recommend = false, recommendWork } = {}) {
+    const { find } = installDOM(t);
+    const byText = text => find(e => e.textContent === text);
+    const control = label => byText(label)?.parentNode.children[1];
+    const documentEvents = new EventTarget();
+    document.addEventListener = documentEvents.addEventListener.bind(documentEvents);
+    document.dispatchEvent = documentEvents.dispatchEvent.bind(documentEvents);
+    document.defaultView = new EventTarget();
+    globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+    globalThis.cancelAnimationFrame = () => {};
+    t.after(() => {
+      delete globalThis.requestAnimationFrame;
+      delete globalThis.cancelAnimationFrame;
+      delete globalThis.storyGridInterceptor;
+      clearTimeout(notice.timer);
+    });
+    const anchor = { mes: '港口的第一楼。' };
+    if (board) append(anchor, { id: 'first', kind: 'start', board: fixture() });
+    let saves = 0, recommendations = 0;
+    const events = {};
+    const listeners = {};
+    const ctx = {
+      chatId: 'port', chat: [anchor], extensionSettings: { storyGrid: { recommendChapters: recommend } },
+      eventTypes: { CHAT_CHANGED: 'switch' },
+      eventSource: { on: (name, callback) => {
+        (listeners[name] ??= []).push(callback);
+        events[name] = (...args) => listeners[name].forEach(fn => fn(...args));
+      } },
+      saveChat: async () => { saves++; }, setExtensionPrompt() {},
+    };
+    const pending = [];
+    const app = mount({ context: () => ctx, director: {
+      start: (options, signal) => new Promise((resolve, reject) => pending.push({ options, signal, resolve, reject })),
+      recommend: async (options, signal) => {
+        recommendations++;
+        return recommendWork ? recommendWork(options, signal) : sampleDirections(options.baseGenre);
+      },
+    } });
+    const begin = () => { app.map.start(); byText('生成棋盘').click(); };
+    const complete = (index, id) => pending[index].resolve({ ...fixture(), id });
+    return { app, ctx, anchor, pending, events, byText, control, find, begin, complete,
+      saves: () => saves, recommendations: () => recommendations };
+  }
+
+  await t.test('取消并返回保留原棋盘和操作记录', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.byText('取消并返回路线图').click();
+    assert.ok(h.find(e => e.className === 'sg-map-scroll'));
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'harbor');
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    assert.equal(h.saves(), 0);
+    assert.equal(h.pending[0].signal.aborted, true);
+    assert.equal(h.find(e => e.id === 'sg-notice'), undefined);
+  });
+
+  await t.test('关闭、Escape、切面板和重复进入均保留同一次推演', async t => {
+    for (const leave of ['close', 'escape', 'map', 'settings', 'repeat']) {
+      await t.test(leave, async t => {
+        const h = pendingChapter(t);
+        h.app.map.start();
+        const theme = h.control('主题偏好（可留空）');
+        theme.value = '保留切页前的主题';
+        change(h.control('副本层数'), 'long');
+        change(h.control('自动生成每层上限'), 7);
+        h.byText('生成棋盘').click();
+        if (leave === 'close') h.app.map.close();
+        if (leave === 'escape') {
+          const modal = h.find(e => e.id === 'sg-board-modal');
+          modal.dispatchEvent(new Event('cancel'));
+          modal.close();
+        }
+        if (leave === 'map') {
+          h.byText('路线图').click();
+          assert.ok(h.find(e => e.className === 'sg-map-scroll'));
+          h.byText('查看推演进度').click();
+        }
+        if (leave === 'settings') h.byText('设置').click();
+        h.app.map.start();
+        assert.equal(h.pending[0].signal.aborted, false);
+        assert.equal(h.control('主题偏好（可留空）').value, theme.value);
+        assert.equal(h.control('副本层数').value, 'long');
+        assert.equal(h.control('自动生成每层上限').value, '7');
+        assert.ok(h.byText('推演中…').disabled);
+        h.byText('推演中…').click();
+        assert.equal(h.pending.length, 1);
+        h.complete(0, 'accepted');
+        await nextTick();
+        assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+        assert.equal(metadata(h.anchor).ops.length, 2);
+        assert.equal(h.saves(), 1);
+      });
+    }
+  });
+
+  await t.test('推荐方向和尺寸在切设置后恢复，期间不重新推荐或生成', async t => {
+    const h = pendingChapter(t, { recommend: true });
+    h.app.map.start();
+    await nextTick();
+    h.byText('空船疑云1').parentNode.click();
+    change(h.control('副本层数'), 12);
+    change(h.control('自动生成每层上限'), 7);
+    change(h.control('终点数量'), 4);
+    h.byText('生成棋盘').click();
+    const options = structuredClone(h.pending[0].options);
+    h.byText('设置').click();
+    h.byText('路线图').click();
+    h.byText('查看推演进度').click();
+    assert.equal(h.pending[0].signal.aborted, false);
+    assert.equal(h.byText('空船疑云1').parentNode.dataset.selected, 'true');
+    assert.equal(h.control('副本层数').value, '12');
+    assert.equal(h.control('自动生成每层上限').value, '7');
+    assert.equal(h.control('终点数量').value, '4');
+    assert.ok(h.byText('推演中…').disabled);
+    assert.equal(h.pending.length, 1);
+    assert.equal(h.recommendations(), 1);
+    assert.equal(options.direction.title, '空船疑云1');
+    h.complete(0, 'recommended');
+    await nextTick();
+    assert.equal(h.saves(), 1);
+    assert.equal(replay(h.ctx.chat).board.id, 'recommended');
+  });
+
+  await t.test('后台完成只提交一次，不打开已关闭弹窗或抢走设置页', async t => {
+    for (const leave of ['close', 'settings']) await t.test(leave, async t => {
+      const h = pendingChapter(t);
+      h.begin();
+      if (leave === 'close') h.app.map.close();
+      else h.byText('设置').click();
+      h.complete(0, 'background');
+      await nextTick();
+      assert.equal(replay(h.ctx.chat).board.id, 'background');
+      assert.equal(metadata(h.anchor).ops.length, 2);
+      assert.equal(h.saves(), 1);
+      if (leave === 'close') assert.equal(h.find(e => e.id === 'sg-board-modal').open, false);
+      else assert.ok(h.byText('扩展设置'));
+      h.app.map.open();
+      assert.ok(h.find(e => e.className === 'sg-map-scroll'));
+      assert.equal(h.byText('推演中…'), undefined);
+      assert.equal(h.pending.length, 1);
+    });
+  });
+
+  await t.test('无棋盘关闭重开可继续推演，明确取消生成后迟到结果不落盘', async t => {
+    const h = pendingChapter(t, { board: false });
+    h.begin();
+    h.app.map.close();
+    h.app.map.open();
+    assert.equal(h.pending[0].signal.aborted, false);
+    assert.ok(h.byText('推演中…').disabled);
+    h.byText('取消生成').click();
+    assert.equal(h.pending[0].signal.aborted, true);
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board, null);
+    assert.equal(h.saves(), 0);
+    assert.ok(h.byText('生成棋盘'));
+  });
+
+  await t.test('无棋盘在原表单取消后立即重试，旧请求结束不重置新推演', async t => {
+    const h = pendingChapter(t, { board: false });
+    h.begin();
+    const theme = h.control('主题偏好（可留空）');
+    h.byText('取消生成').click();
+    assert.equal(h.pending[0].signal.aborted, true);
+    assert.equal(h.control('主题偏好（可留空）'), theme);
+    h.byText('生成棋盘').click();
+    assert.equal(h.pending.length, 2);
+    const busy = h.byText('推演中…');
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.equal(h.byText('推演中…'), busy);
+    assert.equal(busy.disabled, true);
+    assert.equal(replay(h.ctx.chat).board, null);
+    assert.equal(h.saves(), 0);
+    h.complete(1, 'accepted');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    assert.equal(h.saves(), 1);
+  });
+
+  await t.test('浏览器隐藏和恢复事件本身不取消推演或重置按钮', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    const busy = h.byText('推演中…');
+    for (const hidden of [true, false]) {
+      document.hidden = hidden;
+      document.visibilityState = hidden ? 'hidden' : 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.defaultView.dispatchEvent(new Event(hidden ? 'blur' : 'focus'));
+      h.app.render();
+    }
+    assert.equal(h.pending[0].signal.aborted, false);
+    assert.equal(h.byText('推演中…'), busy);
+    assert.equal(h.pending.length, 1);
+    h.complete(0, 'visible-again');
+    await nextTick();
+    assert.equal(h.saves(), 1);
+  });
+
+  await t.test('意外中断保留错误和原输入，关闭重开后仍可手动重试', async t => {
+    for (const leave of ['open', 'close', 'settings']) await t.test(leave, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const h = pendingChapter(t);
+      h.app.map.start();
+      h.control('主题偏好（可留空）').value = '中断后仍保留这个主题';
+      change(h.control('副本层数'), 'long');
+      h.byText('生成棋盘').click();
+      const options = structuredClone(h.pending[0].options);
+      if (leave === 'close') h.app.map.close();
+      if (leave === 'settings') h.byText('设置').click();
+      h.pending[0].reject(new DOMException('upstream disconnected', 'AbortError'));
+      await nextTick();
+      assert.equal(h.pending[0].signal.aborted, false);
+      t.mock.timers.tick(5000);
+      if (leave === 'open') h.app.map.close();
+      h.app.map.start();
+      const error = h.find(e => e.id !== 'sg-notice' && ['alert', 'status'].includes(e.role) && /中断/.test(e.textContent));
+      assert.ok(error && !error.hidden, '重开表单后应保留内联中断说明');
+      assert.equal(h.control('主题偏好（可留空）').value, options.theme);
+      assert.equal(h.control('副本层数').value, 'long');
+      assert.equal(h.pending.length, 1, '恢复页面不能自动重新请求');
+      assert.equal(h.saves(), 0);
+      h.byText('生成棋盘').click();
+      h.byText('推演中…').click();
+      assert.equal(h.pending.length, 2);
+      assert.deepEqual(h.pending[1].options, options);
+      h.complete(1, 'retry');
+      await nextTick();
+      assert.equal(h.saves(), 1);
+      assert.equal(replay(h.ctx.chat).board.id, 'retry');
+    });
+  });
+
+  await t.test('失败表单换批推荐时切设置，返回后可明确重试而非停在加载中', async t => {
+    const recommendations = [];
+    const h = pendingChapter(t, { recommend: true, recommendWork: (options, signal) => {
+      const request = { options, signal };
+      recommendations.push(request);
+      if (recommendations.length === 1) return sampleDirections(options.baseGenre);
+      return new Promise(resolve => { request.resolve = resolve; });
+    } });
+    h.app.map.start();
+    await nextTick();
+    h.byText('生成棋盘').click();
+    h.pending[0].reject(new Error('模拟棋盘生成失败'));
+    await nextTick();
+    h.byText('换一批推荐').click();
+    assert.equal(recommendations.length, 2);
+    assert.ok(h.byText('正在结合当前剧情构思 3 条方向…'));
+    h.byText('设置').click();
+    assert.equal(recommendations[1].signal.aborted, true);
+    h.byText('返回生成表单').click();
+    assert.ok(h.byText('重新推荐'), '被取消的推荐应提供明确重试入口');
+    assert.equal(h.byText('正在结合当前剧情构思 3 条方向…'), undefined);
+    assert.equal(recommendations.length, 2, '恢复失败表单不自动请求另一批推荐');
+    h.byText('重新推荐').click();
+    assert.equal(recommendations.length, 3);
+    recommendations[2].resolve(sampleDirections('adventure', 3));
+    await nextTick();
+    assert.ok(h.byText('码头旧友3'));
+    assert.equal(h.byText('生成棋盘').disabled, false);
+    recommendations[1].resolve(sampleDirections('adventure', 99));
+    await nextTick();
+    assert.ok(h.byText('码头旧友3'));
+    assert.equal(h.byText('码头旧友99'), undefined);
+    assert.equal(h.pending.length, 1);
+    assert.equal(h.saves(), 0);
+  });
+
+  await t.test('取消后可立即再开局，旧结果不能提交或释放新请求的锁', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.byText('取消并返回路线图').click();
+    h.begin();
+    assert.equal(h.pending.length, 2);
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'harbor');
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.ok(h.byText('推演中…').disabled);
+    await assert.rejects(h.app.manual('start', {}), /等待/);
+    h.complete(1, 'accepted');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(metadata(h.anchor).ops.length, 2);
+    assert.equal(h.saves(), 1);
+    assert.ok(h.byText('手动开启新副本'));
+  });
+
+  await t.test('切聊天取消旧请求，旧表单离开不会中止后来独立发起的开局', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.ctx.chatId = 'next-chat';
+    h.ctx.chat = [{ mes: '下一段聊天。' }];
+    h.events.switch();
+    const next = h.app.manual('start', {});
+    assert.equal(h.pending.length, 2);
+    h.app.map.close();
+    h.complete(0, 'cancelled');
+    await nextTick();
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    h.complete(1, 'accepted');
+    await next;
+    assert.equal(replay(h.ctx.chat).board.id, 'accepted');
+    assert.equal(h.saves(), 1);
+  });
+
+  await t.test('设置页切聊天后可立即从界面新开局，旧请求不占用或污染新表单', async t => {
+    const h = pendingChapter(t);
+    h.begin();
+    h.byText('设置').click();
+    h.ctx.chatId = 'next-chat';
+    h.ctx.chat = [{ mes: '新聊天的开场。' }];
+    h.events.switch();
+    assert.equal(h.pending[0].signal.aborted, true);
+    assert.ok(h.byText('扩展设置'));
+    h.app.map.start();
+    assert.ok(h.byText('生成棋盘'), '切聊天应立即清掉旧表单的推演锁');
+    h.control('主题偏好（可留空）').value = '新聊天的主题';
+    h.byText('生成棋盘').click();
+    assert.equal(h.pending.length, 2);
+    const busy = h.byText('推演中…');
+    h.complete(0, 'discarded-old-chat');
+    await nextTick();
+    assert.equal(h.pending[1].signal.aborted, false);
+    assert.equal(h.byText('推演中…'), busy);
+    assert.equal(busy.disabled, true);
+    assert.equal(h.control('主题偏好（可留空）').value, '新聊天的主题');
+    assert.equal(metadata(h.anchor).ops.length, 1);
+    assert.equal(replay(h.ctx.chat).board, null);
+    assert.equal(h.saves(), 0);
+    h.complete(1, 'new-chat');
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).board.id, 'new-chat');
+    assert.equal(metadata(h.ctx.chat[0]).ops.length, 1);
+    assert.equal(h.saves(), 1);
+  });
+});
+
+test('结算等待更新时地图明确标出消息位置，保留表单并隐藏过期行动', (t) => {
+  const { map, state, find, byText, control } = setup(t);
+  state.canUndo = true;
+  state.staleSettlement = { index: 2, base: 'old-turn' };
+  map.open();
+  const warning = () => find(e => e.id === 'sg-settlement-warning');
+  assert.match(warning()?.textContent ?? '', /第 3 条消息.*结算等待更新/);
+  assert.match(warning().textContent, /原记录仍保留.*恢复原文.*手动开启新副本/);
+  assert.equal(warning().role, 'status');
+  assert.equal(byText('撤销本次位移').disabled, true);
+  find(e => e.className === 'sg-node' && e.dataset.nodeId === 'watch').click();
+  assert.equal(byText('填入此路线草稿'), undefined);
+  byText('手动开启新副本').click();
+  const theme = control('主题偏好（可留空）');
+  theme.value = '保留的新章主题';
+  state.staleSettlement = null;
+  map.render();
+  assert.equal(warning(), undefined);
+  assert.equal(byText('撤销本次位移').disabled, false);
+  assert.equal(control('主题偏好（可留空）'), theme);
+  assert.equal(theme.value, '保留的新章主题');
+  state.staleSettlement = { index: 4, base: 'another-turn' };
+  map.render();
+  assert.match(warning()?.textContent ?? '', /第 5 条消息.*结算等待更新/);
+  assert.equal(byText('撤销本次位移').disabled, true);
+  assert.equal(control('主题偏好（可留空）'), theme);
+});
+
+test('改写已结算正文时宿主禁用旧路线操作，恢复原文或新开章可继续', async (t) => {
+  const { body, find } = installDOM(t);
+  const byText = text => find(e => e.textContent === text);
+  const text = new Element('div');
+  text.after = bar => body.append(bar);
+  const textarea = new Element('textarea');
+  textarea.id = 'send_textarea';
+  textarea.value = '玩家未发送的草稿';
+  body.append(textarea);
+  const query = document.querySelector;
+  document.querySelector = selector => selector.endsWith(' .mes_text') ? text : query(selector);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+    clearTimeout(notice.timer);
+  });
+  const original = '守卫交给玩家铜钥匙。';
+  const reply = { mes: original };
+  const chat = [{ mes: '开场' }, { is_user: true, mes: '前往钟楼' }, reply];
+  append(chat[0], { id: 'start', kind: 'start', board: fixture() });
+  append(reply, { id: 'move', base: 'start', kind: 'turn', decision: advance() });
+  append(reply, {
+    id: 'settlement', base: 'move', kind: 'settle', text: original,
+    result: { flags: [{ id: 'key', kind: 'hidden_key', text: '取得铜钥匙' }], recap: original },
+  });
+  let saves = 0, decisions = 0;
+  const ctx = {
+    chatId: 'port', chat, extensionSettings: { storyGrid: { recommendChapters: false } },
+    saveChat: async () => { saves++; }, setExtensionPrompt() {},
+  };
+  const app = mount({ context: () => ctx, director: {
+    start: async () => ({ ...fixture(), id: 'fresh-chapter' }),
+    decide: async () => { decisions++; return verdict('stay'); },
+  } });
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  const records = structuredClone(metadata(reply).ops);
+  reply.mes = '守卫拒绝交出钥匙。';
+  app.render();
+  assert.ok(!find(e => e.className === 'sg-route-card'));
+  await app.engine.intercept('normal');
+  assert.match(find(e => e.id === 'sg-notice')?.textContent ?? '', /第 3 条消息.*结算等待更新/);
+  const board = replay(chat).board;
+  app.choose(board.edges.find(e => e.from === board.currentNodeId), 'edit');
+  assert.equal(textarea.value, '玩家未发送的草稿');
+  assert.match(find(e => e.id === 'sg-notice')?.textContent ?? '', /结算等待更新/);
+  for (const kind of ['undo', 'refresh', 'retryTurn'])
+    await assert.rejects(app.manual(kind), /结算等待更新/);
+  assert.equal(decisions, 0);
+  assert.equal(saves, 0);
+  assert.deepEqual(metadata(reply).ops, records);
+  app.map.open();
+  assert.match(find(e => e.id === 'sg-settlement-warning')?.textContent ?? '', /第 3 条消息/);
+
+  reply.mes = original;
+  app.render();
+  assert.equal(find(e => e.id === 'sg-settlement-warning'), undefined);
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  assert.equal(byText('撤销本次位移').disabled, false);
+
+  reply.mes = '守卫拒绝交出钥匙。';
+  app.render();
+  await app.manual('start', {});
+  assert.equal(replay(chat).board.id, 'fresh-chapter');
+  assert.equal(find(e => e.id === 'sg-settlement-warning'), undefined);
+  assert.ok(find(e => e.className === 'sg-route-card'));
+  assert.deepEqual(metadata(reply).ops.slice(0, records.length), records);
+  assert.equal(saves, 1);
 });
 
 test('裁判错误恢复窗跨路线图刷新和开关仍可操作，中止立即移除', async (t) => {
@@ -1135,4 +1675,358 @@ test('后来继续聊天时结局报告固定在结局楼，无锚点时只在�
   assert.equal(report(), undefined);
   app.map.open();
   assert.ok(find((e) => e.className === 'sg-settled'));
+});
+
+const recommendLabel = '开启新副本时推荐 3 条剧情方向（多 1 次轻量请求）';
+const nextTick = () => new Promise(setImmediate);
+function sampleDirections(baseGenre, batch = 1) {
+  return [baseGenre, 'thriller', 'growth'].map((genre, index) => ({
+    genre,
+    title: ['码头旧友', '空船疑云', '新手掌舵'][index] + batch,
+    summary: ['近处有熟人招手。', '无人认领的渡船浮在港内。', '船夫在栈桥上等一位学徒。'][index],
+    continued: index === 0,
+  }));
+}
+
+test('开局默认推荐，复用同进度缓存，按继承切换与换一批，选中方向可生成', async (t) => {
+  assert.equal(DEFAULTS.recommendChapters, true);
+  const requests = [], starts = [];
+  const { map, state, body, byText, control } = setup(t, undefined, {
+    recommendKey: () => 'port:4',
+    recommend: async options => {
+      requests.push(options);
+      return sampleDirections(options.baseGenre, requests.length);
+    },
+    start: async options => { starts.push(options); },
+  });
+  const board = completedChapter(state.board, { tone: 'complete', summary: '海灯照亮了渡口。' });
+  board.genre = 'custom';
+  board.genreRule = '写港口的旧行规。';
+  map.open();
+  assert.ok(!byText('开启新副本'));
+  byText('手动开启新副本').click();
+  assert.equal(requests.length, 0);
+  assert.ok(!control('故事类型').parentNode.parentNode.parentNode.hidden);
+  assert.ok(!byText('AI 推荐新副本'));
+  assert.ok(!byText('手动开启新副本'));
+  byText('取消并返回路线图').click();
+  byText('AI 推荐新副本').click();
+  assert.ok(byText('正在结合当前剧情构思 3 条方向…'));
+  assert.equal(byText('生成棋盘').disabled, true);
+  assert.ok(!byText('AI 推荐新副本'));
+  await nextTick();
+  const cards = () => [...body.descendants()].filter(e => e.className === 'sg-rec-card');
+  assert.equal(cards().length, 3);
+  assert.equal(cards()[0]['aria-pressed'], 'true');
+  assert.equal(cards()[0].dataset.selected, 'true');
+  assert.ok(byText('延续当前'));
+  assert.equal(requests[0].baseGenre, 'custom');
+  assert.equal(requests[0].baseGenreRule, board.genreRule);
+  assert.equal(requests[0].carryOver.summary, '海灯照亮了渡口。');
+
+  byText('取消并返回路线图').click();
+  byText('AI 推荐新副本').click();
+  assert.equal(cards().length, 3);
+  assert.equal(requests.length, 1);
+  map.close();
+  map.start();
+  assert.equal(cards().length, 3);
+  assert.equal(requests.length, 1);
+
+  const inherit = control('继承上一章结局与未解遗留');
+  inherit.checked = false;
+  inherit.dispatchEvent(new Event('change'));
+  await nextTick();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].carryOver, undefined);
+  inherit.checked = true;
+  inherit.dispatchEvent(new Event('change'));
+  assert.equal(requests.length, 2);
+  assert.ok(byText('码头旧友1'));
+
+  byText('换一批推荐').click();
+  await nextTick();
+  assert.deepEqual(requests[2].avoidTitles, ['码头旧友1', '空船疑云1', '新手掌舵1']);
+  assert.ok(byText('码头旧友3'));
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[0].genre, 'custom');
+  assert.equal(starts[0].genreRule, board.genreRule);
+  assert.equal(starts[0].direction.title, '码头旧友3');
+
+  for (const index of [1, 2]) {
+    map.start();
+    cards()[index].click();
+    assert.deepEqual(cards().map(e => e['aria-pressed']), index === 1 ? ['false', 'true', 'false'] : ['false', 'false', 'true']);
+    change(control('副本层数'), 8);
+    change(control('自动生成每层上限'), 6);
+    change(control('终点数量'), 4);
+    byText('生成棋盘').click();
+    await nextTick();
+    const selected = sampleDirections('custom', 3)[index];
+    assert.deepEqual(starts[index], {
+      genre: selected.genre,
+      direction: { title: selected.title, summary: selected.summary },
+      layers: 8,
+      maxPerLayer: 6,
+      endings: '4',
+      carryOver: requests[0].carryOver,
+    });
+  }
+  assert.equal(requests.length, 3);
+});
+
+test('推荐可关闭且零调用，失败时可重试或改为手动生成', async (t) => {
+  const starts = [];
+  let calls = 0;
+  const { map, byText, control, settings } = setup(t, undefined, {
+    recommend: async () => { calls++; throw new Error('模拟接口超时'); },
+    start: async options => { starts.push(options); },
+  });
+  map.open('settings');
+  const enabled = control(recommendLabel);
+  assert.equal(enabled.checked, true);
+  enabled.checked = false;
+  enabled.dispatchEvent(new Event('change'));
+  assert.equal(settings.recommendChapters, false);
+  map.open();
+  assert.equal(byText('AI 推荐新副本'), undefined);
+  byText('手动开启新副本').click();
+  assert.ok(control('故事类型'));
+  assert.equal(byText('✨ 查看 AI 推荐'), undefined);
+  assert.equal(calls, 0);
+
+  map.open('settings');
+  const restored = control(recommendLabel);
+  restored.checked = true;
+  restored.dispatchEvent(new Event('change'));
+  map.start();
+  await nextTick();
+  assert.ok(byText('剧情方向推荐失败。模拟接口超时'));
+  assert.equal(byText('生成棋盘').disabled, true);
+  byText('重新推荐').click();
+  await nextTick();
+  assert.equal(calls, 2);
+  byText('改为手动填写').click();
+  assert.ok(byText('✨ 查看 AI 推荐'));
+  change(control('故事类型'), 'angst');
+  control('主题偏好（可留空）').value = '港城重逢';
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[0].genre, 'angst');
+  assert.equal(starts[0].theme, '港城重逢');
+  assert.equal(starts[0].direction, undefined);
+  assert.equal(calls, 2);
+});
+
+test('挂载推荐随关闭、切换、进度变化和手动开局取消，忽略迟到结果', async (t) => {
+  const { find } = installDOM(t);
+  const byText = text => find(e => e.textContent === text);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+  });
+  const events = {};
+  const ctx = {
+    chatId: 'a', chat: [{ mes: '港口的第一楼。' }],
+    extensionSettings: { storyGrid: { genre: 'survival', recommendChapters: 'legacy' } },
+    eventTypes: { CHAT_CHANGED: 'switch', MESSAGE_EDITED: 'edit', USER_MESSAGE_RENDERED: 'message' },
+    eventSource: { on: (name, fn) => { events[name] = fn; } },
+    saveChat: async () => {}, setExtensionPrompt() {},
+  };
+  const pending = [];
+  const app = mount({
+    context: () => ctx,
+    director: {
+      start: async () => fixture(),
+      recommend: (options, signal) => new Promise(resolve => pending.push({ options, signal, resolve })),
+    },
+  });
+  assert.equal(ctx.extensionSettings.storyGrid.genre, 'survival');
+  assert.equal(ctx.extensionSettings.storyGrid.recommendChapters, true);
+  app.map.open();
+  assert.equal(pending[0].options.baseGenre, 'survival');
+  find(e => e.id === 'sg-board-modal').close();
+  assert.equal(pending[0].signal.aborted, true);
+  pending[0].resolve(sampleDirections('survival'));
+
+  app.map.open();
+  byText('改为手动填写').click();
+  assert.equal(pending[1].signal.aborted, true);
+  byText('✨ 查看 AI 推荐').click();
+  ctx.chatId = 'b';
+  ctx.chat = [{ mes: '另一段聊天。' }];
+  events.switch();
+  assert.equal(pending[2].signal.aborted, true);
+  pending[2].resolve(sampleDirections('survival', 99));
+  await nextTick();
+  assert.equal(byText('码头旧友99'), undefined);
+  byText('重新推荐').click();
+  pending[3].resolve(sampleDirections('survival', 4));
+  await nextTick();
+  assert.ok(byText('码头旧友4'));
+
+  ctx.chat.push({ is_user: true, mes: '我向栈桥走去。' });
+  events.message();
+  assert.equal(byText('码头旧友4'), undefined);
+  byText('重新推荐').click();
+  assert.equal(pending.length, 5);
+  ctx.chat.at(-1).mes = '改为回码头。';
+  events.edit();
+  assert.equal(pending[4].signal.aborted, true);
+  byText('重新推荐').click();
+  await app.manual('start', {});
+  assert.equal(pending[5].signal.aborted, true);
+  assert.equal(replay(ctx.chat).board.genre, 'adventure');
+  app.map.close();
+});
+
+test('生成推荐棋盘期间进度更新不闪现已改变提示', async (t) => {
+  let progress = 0;
+  let renderedStaleWarning;
+  const { map, byText } = setup(t, undefined, {
+    recommendKey: () => progress,
+    recommend: async ({ baseGenre }) => sampleDirections(baseGenre),
+    start: async () => {
+      progress++;
+      map.render();
+      renderedStaleWarning = Boolean(byText('聊天或棋盘已改变，请按当前进度重新推荐。'));
+    },
+  });
+  map.start();
+  await nextTick();
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(renderedStaleWarning, false);
+  assert.ok(byText('AI 推荐新副本'));
+});
+
+test('暂停扩展与关闭推荐分别显示原因，均不调用裁判', async (t) => {
+  const { find } = installDOM(t);
+  const byText = text => find(e => e.textContent === text);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+  });
+  const ctx = {
+    chatId: 'port', chat: [{ mes: '码头上的旧友。' }],
+    extensionSettings: { storyGrid: { enabled: false, recommendChapters: true } },
+    setExtensionPrompt() {},
+  };
+  let calls = 0;
+  const app = mount({ context: () => ctx, director: {
+    recommend: async ({ baseGenre }) => { calls++; return sampleDirections(baseGenre); },
+  } });
+  app.map.start();
+  await nextTick();
+  assert.ok(byText('剧情方向推荐失败。请先在设置中启用剧情棋盘'));
+
+  ctx.extensionSettings.storyGrid.enabled = true;
+  ctx.extensionSettings.storyGrid.recommendChapters = false;
+  byText('重新推荐').click();
+  await nextTick();
+  assert.ok(byText('剧情方向推荐失败。剧情方向推荐已关闭'));
+  assert.equal(calls, 0);
+});
+
+test('正文重生成和裁判配置更新使推荐缓存失效，界面设置沿用缓存', async (t) => {
+  const { find } = installDOM(t);
+  const byText = text => find(e => e.textContent === text);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+  });
+  let received;
+  const reply = { mes: '第一版正文。', swipe_id: 0 };
+  const ctx = {
+    chatId: 'port', chat: [reply],
+    extensionSettings: { storyGrid: { model: 'logic-old', lore: true } },
+    eventTypes: { MESSAGE_RECEIVED: 'received' },
+    eventSource: { on: (_name, callback) => { received = callback; } },
+    setExtensionPrompt() {},
+  };
+  const requests = [];
+  const app = mount({ context: () => ctx, director: {
+    recommend: async ({ baseGenre }) => {
+      const { model, lore } = ctx.extensionSettings.storyGrid;
+      requests.push({ model, lore });
+      return sampleDirections(baseGenre, requests.length);
+    },
+  } });
+  const reopen = async () => {
+    app.map.close();
+    app.map.open();
+    await nextTick();
+  };
+  await reopen();
+  assert.ok(byText('码头旧友1'));
+  await received(0, 'quiet');
+  await received(0, 'dryRun');
+  await reopen();
+  assert.equal(requests.length, 1);
+  assert.ok(byText('码头旧友1'));
+
+  reply.mes = '重新生成后的正文。';
+  await received(0, 'regenerate');
+  assert.equal(ctx.chat.length, 1);
+  assert.equal(reply.swipe_id, 0);
+  assert.equal(byText('码头旧友1'), undefined);
+  assert.ok(byText('聊天或棋盘已改变，请按当前进度重新推荐。'));
+  await reopen();
+  assert.ok(byText('码头旧友2'));
+
+  const s = ctx.extensionSettings.storyGrid;
+  s.model = 'logic-new';
+  await reopen();
+  assert.ok(byText('码头旧友3'));
+  s.lore = false;
+  await reopen();
+  assert.ok(byText('码头旧友4'));
+  s.floatingMap = !s.floatingMap;
+  s.actionMode = 'send';
+  await reopen();
+  assert.ok(byText('码头旧友4'));
+  assert.deepEqual(requests, [
+    { model: 'logic-old', lore: true }, { model: 'logic-old', lore: true },
+    { model: 'logic-new', lore: true }, { model: 'logic-new', lore: false },
+  ]);
+});
+
+test('推演时禁用章节继承，失败后立即移除过时推荐并恢复复选框', async (t) => {
+  let progress = 0;
+  let rejectStart;
+  t.after(() => clearTimeout(notice.timer));
+  const { map, byText, control, state } = setup(t, undefined, {
+    recommendKey: () => progress,
+    recommend: async ({ baseGenre }) => sampleDirections(baseGenre),
+    start: () => new Promise((_, reject) => { rejectStart = reject; }),
+  });
+  completedChapter(state.board, { tone: 'complete', summary: '海灯照亮了渡口。' });
+  map.start();
+  await nextTick();
+  const inherit = control('继承上一章结局与未解遗留');
+  assert.ok(!inherit.disabled);
+  byText('生成棋盘').click();
+  assert.equal(inherit.disabled, true);
+  progress++;
+  map.render();
+  assert.ok(byText('码头旧友1'));
+  rejectStart(new Error('模拟推演失败'));
+  await nextTick();
+  assert.equal(inherit.disabled, false);
+  assert.equal(byText('码头旧友1'), undefined);
+  assert.ok(byText('聊天或棋盘已改变，请按当前进度重新推荐。'));
+  assert.ok(byText('重新推荐'));
 });

@@ -2,7 +2,7 @@ import { prepareBoard, outgoing, reachable, visibleEnding } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
-  check, DEFAULTS, FLAVORS, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
+  check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, object, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata } from './state.js';
@@ -185,8 +185,14 @@ export async function storyContext(ctx, s) {
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
   if (s.lore && ctx.getWorldInfoPrompt) {
+    // World Info depth counts messages, including when the oldest retained one is truncated.
+    const messages = [];
+    for (let i = lines.length - 1, remaining = recent.length; i >= 0 && remaining > 0; i--) {
+      messages.push(lines[i].slice(-remaining));
+      remaining -= lines[i].length + 1; // The separator is part of the shared character limit.
+    }
     const info = await ctx.getWorldInfoPrompt(
-      recent.split('\n').reverse(),
+      messages,
       ctx.maxContext ?? 4096,
       true,
       {
@@ -229,7 +235,7 @@ export function isFastRoute(board, edge) {
 }
 
 export function createDirector(getContext, settings, request = requestJSON) {
-  async function ask(prompt, signal) {
+  async function ask(prompt, signal, prefix = formats) {
     const ctx = getContext(),
       s = settings();
     const context = await withDeadline(
@@ -242,12 +248,61 @@ export function createDirector(getContext, settings, request = requestJSON) {
     return request(
       ctx,
       s,
-      formats + '\n' + prompt + '\n角色、世界书及近期对话：' + JSON.stringify(context),
+      prefix + '\n' + prompt + '\n角色、世界书及近期对话：' + JSON.stringify(context),
       undefined,
       signal,
     );
   }
   return {
+    async recommend(options = {}, signal) {
+      const s = settings();
+      const baseGenre = getGenre(options.baseGenre ?? s.genre).id;
+      const baseGenreRule = baseGenre === 'custom'
+        ? (options.baseGenreRule ?? s.customGenreRule ?? '').trim() : '';
+      const candidates = Object.values(GENRES)
+        .filter(({ id }) => id !== 'custom' && id !== baseGenre)
+        .map(({ id, name, rule }) => ({ id, name, rule }));
+      const avoidTitles = Array.isArray(options.avoidTitles)
+        ? options.avoidTitles.filter(string).map(title => title.trim()) : [];
+      const raw = copyModelObject(await ask([
+        '【开局剧情方向推荐】',
+        '构思 3 套整章副本主线企划，每套覆盖数幕至十余幕的章节主旋律，严禁写成针对聊天末句的单回合即时反应。',
+        '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准。',
+        '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
+        '第 1 项的 genre 必须原样等于基准流派 id（baseGenre）。紧扣正在发生的事件、眼前矛盾、关键物件与人物处境，顺势推进整章主线。',
+        '第 2、3 项从候选流派选两个互不相同的 genre，严禁与第 1 项同题换皮。各用一个贴合当前世界观与人物处境的自然逻辑契机，将整章的主舞台、核心矛盾或目标切向新方向，例如顺线索转景、来客打破僵局，或人物关系的旧伏笔浮现。不得凭空引入无铺垫的超现实设定。',
+        '第 2、3 项之间也要拉开流派气质、节奏与体验维度，核心事件与主舞台都要明显区隔。例如一条侧重外部局势，另一条侧重人物关系、未知探索或成长试炼。',
+        '基准流派 id：' + baseGenre + '；基调：' + (baseGenreRule || GENRES[baseGenre].rule),
+        '候选流派：' + JSON.stringify(candidates),
+        ...(options.carryOver ? [
+          '自然承接上一章的结局、余波与未解代价，避免重演已结束的情节。',
+          '跨章遗留：' + JSON.stringify(options.carryOver),
+        ] : []),
+        ...(avoidTitles.length ? [
+          '避开这些已经推荐过的方向，构思新的切入点：' + JSON.stringify(avoidTitles),
+        ] : []),
+        '字段结构示意 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}。实际输出的键名和字符串值必须使用双引号，recommendations 严格为 3 项。',
+        '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
+        'title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
+      ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
+      fields(raw, ['recommendations']);
+      check(Array.isArray(raw.recommendations) && raw.recommendations.length === 3, '应返回恰好 3 条剧情方向');
+      const items = raw.recommendations.map(value => {
+        const item = copyModelObject(value);
+        fields(item, ['genre', 'title', 'summary']);
+        if (typeof item.genre === 'string') item.genre = item.genre.trim().toLowerCase();
+        check(string(item.title) && string(item.summary), '剧情方向缺少有效标题或简介');
+        return item;
+      });
+      const [first, second, third] = items;
+      check(first.genre === baseGenre, '第 1 条剧情方向须延续基准流派');
+      const allowed = candidates.map(({ id }) => id);
+      check(allowed.includes(second.genre) && allowed.includes(third.genre) && second.genre !== third.genre,
+        '第 2、3 条剧情方向须采用不同的候选流派');
+      return items.map(({ genre, title, summary }, index) => ({
+        genre, title: title.trim(), summary: summary.trim(), continued: index === 0,
+      }));
+    },
     async start(options = {}, signal) {
       const s = settings();
       const preference = (value, fallback) => (value === '' ? undefined : value) ?? fallback;
@@ -271,8 +326,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
-        '输出 {title,premise,anchors,nodes,choices}。章节标题、开篇局势与三条世界锚点必填。',
-        '主题偏好：' + (options.theme || '自由推演'), '开局骨架：' + compactSkeleton(map),
+        '字段结构示意 {title,premise,anchors,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
+        ...(string(options.direction?.title) && string(options.direction?.summary) ? [
+          '【已选定剧情方向】',
+          '以所选标题和简介作为本章开篇切入点和主基调。继续保留中远层迷雾，并为同章各终点设计不同的实际成果或取舍。',
+          JSON.stringify({ title: options.direction.title.trim(), summary: options.direction.summary.trim() }),
+        ] : ['主题偏好：' + (options.theme || '自由推演')]),
+        '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal));
       fields(raw, ['title', 'premise', 'anchors', 'nodes', 'choices']);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');

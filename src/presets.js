@@ -33,8 +33,9 @@ export function withChatPreset(ctx, settings, prompt) {
   const selected = settings.chatPreset ?? DEFAULTS.chatPreset;
   if (!selected) return prompt;
   if (selected === ORACLE_PRESET) {
-    return presetText(ORACLE_PRESET_CORE, ctx) + '\n\n【剧情棋盘任务】\n' + prompt +
-      '\n\n' + presetText(ORACLE_PRESET_TAIL, ctx) + '\n按剧情棋盘任务规定的字段，只返回单个 JSON 对象。';
+    const jsonRule = '预设中的叙事风格仅用于 JSON 字符串字段中的剧情内容。输出格式与字段以剧情棋盘任务为准。只返回单个合法 JSON 对象，前后不得附加 Markdown 代码围栏、XML 或状态栏标签、正文或说明。';
+    return presetText(ORACLE_PRESET_CORE, ctx) + '\n\n' + jsonRule + '\n【剧情棋盘任务】\n' + prompt +
+      '\n\n' + presetText(ORACLE_PRESET_TAIL, ctx) + '\n' + jsonRule;
   }
 
   const follow = selected === FOLLOW_CHAT_PRESET;

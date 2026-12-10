@@ -13,10 +13,22 @@ const presets = {
   mystery: ['💬进展格 ⚠️险情格 🔍勘查格 🗂️突破格 🕯️复盘格', '质询 暗查 慎行 顺势 隐藏'],
   daily: ['💬互动格 🌀乌龙格 🔎闲逛格 🎁小确幸格 ☕惬意格', '热络 机灵 佛系 顺势 隐藏'],
   intrigue: ['💬交锋格 ⚖️博弈格 🕵️打探格 🤝结盟格 🍵筹谋格', '施压 暗度 观望 顺势 隐藏'],
+  angst: ['💔摊牌格 🌧️撕扯格 🗝️溯源格 🌙破冰格 🍷独处格', '逼问 试探 克制 顺势 隐藏'],
+  thriller: ['👁️异象格 🩸逼近格 🔦探秘格 🧿护身格 🕯️喘息格', '破禁 隐匿 守规 顺势 隐藏'],
+  survival: ['🧭遭遇格 🔥绝境格 🎒搜寻格 🛡️补给格 🏕️扎营格', '强突 避险 固守 顺势 隐藏'],
+  growth: ['📣交手格 ⚡瓶颈格 📖研习格 🌟顿悟格 🍵沉淀格', '硬拼 巧破 稳扎 顺势 隐藏'],
   custom: ['💬剧情格 ⚠️冲突格 🔍探索格 🎁契机格 ☕休整格', '主动 迂回 稳妥 顺势 隐藏'],
 };
-test('六种题材的八类格子和五种路线映射准确，三种路标及颜色保持一致', () => {
-  assert.deepEqual(Object.keys(GENRES).sort(), Object.keys(presets).sort());
+test('九种内置流派与自定义题材的八类格子和五种路线映射准确，三种路标及颜色保持一致', () => {
+  assert.deepEqual(Object.keys(GENRES), Object.keys(presets));
+  assert.deepEqual(Object.values(GENRES).map(g => g.name), [
+    '🗡️ 冒险探索', '💕 情感恋爱', '🔎 悬疑推理', '🌿 轻松日常', '🏛️ 权谋博弈',
+    '🥀 虐恋纠葛', '🕯️ 惊悚诡谲', '🔥 绝境求生', '🏆 成长试炼', '✍️ 自定义题材',
+  ]);
+  for (const [id, genre] of Object.entries(GENRES)) {
+    assert.equal(genre.id, id);
+    assert.ok(genre.rule.trim() && genre.ending.trim());
+  }
   for (const [genre, [nodes, flavors]] of Object.entries(presets)) {
     assert.deepEqual(Object.keys(TYPES).map(type => getNodeMeta(type, genre).slice(0, 2).join('')),
       [...nodes.split(' '), '❓未知格', '⚡奇招格', '👑终点格']);

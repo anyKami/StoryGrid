@@ -4,7 +4,15 @@ import { buildPrompt } from './prompt.js';
 import { routes } from './board.js';
 import { settleBoard, transition } from './transitions.js';
 
-const ignored = new Set(['quiet', 'impersonate', 'continue', 'dryRun']);
+const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
+function hasCompletedReply(ctx, reply, index) {
+  const text = typeof reply?.mes === 'string' ? reply.mes.trim() : '';
+  if (!text || text === '...' || text === '…') return false;
+  // SillyTavern also emits MESSAGE_RECEIVED from its streaming error handler.
+  const stream = ctx.streamingProcessor;
+  return stream?.messageId !== index || !(stream.isStopped || stream.isFinished === false || stream.abortController?.signal?.aborted);
+}
+const operationIds = (reply) => (metadata(reply).ops ?? []).map(op => op.id).join('\n');
 function relatedDraft(original, draft) {
   const words = (text) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const source = Array.from(words(original));
@@ -43,12 +51,14 @@ export function createEngine({
   changed,
   onPersistenceError = () => {},
   onSettlementError = () => {},
+  onStale = () => {},
   uid = operationId,
 }) {
   let selection = null,
     pending = null,
     inflight = null,
-    settlement = null;
+    settlement = null,
+    continuation = null;
   const lastUser = (chat) => chat.findLastIndex((m) => m.is_user && !m.is_system);
   function cancelSettlement() {
     settlement?.controller.abort();
@@ -60,6 +70,7 @@ export function createEngine({
     cancelSettlement();
     selection = null;
     pending = null;
+    continuation = null;
     inject('');
   }
   function select(edge, edit = false) {
@@ -97,6 +108,21 @@ export function createEngine({
     pending = entry ? { entry, user, chatId: ctx.chatId } : null;
     inject(entry?.prompt ?? '');
   }
+  function captureContinuation(ctx) {
+    const index = ctx.chat.length - 1, reply = ctx.chat[index];
+    if (!reply || reply.is_user || reply.is_system) return null;
+    const user = ctx.chat[lastUser(ctx.chat.slice(0, index))], info = metadata(reply);
+    const commitTurn = !info.turn && !(info.ops?.length);
+    const entry = info.turn ?? (commitTurn ? metadata(user).receipt : null);
+    if (!entry?.op || !user || entry.input !== user.mes) return null;
+    const state = replay(ctx.chat);
+    const ownsRevision = commitTurn ? state.revision === entry.base && !state.staleSettlement :
+      state.revision === entry.op.id || (info.ops ?? []).some(op =>
+        op.kind === 'settle' && op.base === entry.op.id && op.id === state.revision);
+    if (!ownsRevision || replay(ctx.chat, index - 1).revision !== entry.base) return null;
+    return { entry, user, chatId: ctx.chatId, reply, index, swipe: reply.swipe_id ?? 0,
+      operations: operationIds(reply), commitTurn };
+  }
   async function intercept(type = 'normal', dryRun = false) {
     if (dryRun || type === 'dryRun') return;
     if (ignored.has(type) || !settings().enabled) {
@@ -106,6 +132,21 @@ export function createEngine({
     cancelSettlement();
     const ctx = context(),
       chat = ctx.chat;
+    continuation = null;
+    if (type === 'continue') {
+      pending = null;
+      continuation = captureContinuation(ctx);
+      inject('');
+      return;
+    }
+    const { board, revision, staleSettlement } = replay(chat);
+    if (staleSettlement) {
+      pending = null;
+      selection = null;
+      inject('');
+      onStale('第 ' + (staleSettlement.index + 1) + ' 条消息的正文已改写，棋盘结算等待更新。恢复原文可恢复原进度，也可手动开启新副本。');
+      return;
+    }
     if (type === 'regenerate' || type === 'swipe') {
       restore(chat, ctx);
       return;
@@ -115,7 +156,6 @@ export function createEngine({
       inject('');
       return;
     }
-    const { board, revision } = replay(chat);
     if (board?.status !== 'active') {
       inject('');
       return;
@@ -199,6 +239,7 @@ export function createEngine({
         c.chat[index] === reply &&
         (reply.swipe_id ?? 0) === swipe &&
         reply.mes === text &&
+        (!task.operations || operationIds(reply) === task.operations) &&
         replay(c.chat).revision === base
       );
     };
@@ -242,14 +283,36 @@ export function createEngine({
   async function received(index, type) {
     if (ignored.has(type) || !settings().enabled) return;
     const ctx = context(),
-      reply = ctx.chat[index],
-      task = pending;
+      reply = ctx.chat[index];
+    if (type === 'continue') {
+      const task = continuation;
+      continuation = null;
+      if (!task || task.chatId !== ctx.chatId || task.reply !== reply || task.index !== index ||
+        (reply.swipe_id ?? 0) !== task.swipe || task.operations !== operationIds(reply) ||
+        task.user !== ctx.chat[lastUser(ctx.chat.slice(0, index))] || task.entry.input !== task.user.mes ||
+        replay(ctx.chat, index - 1).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
+      if (task.commitTurn) {
+        // A failed stream has a user receipt but no committed turn yet. Completing that
+        // same reply is its first successful delivery, not a second move.
+        pending = task;
+        return received(index, 'normal');
+      }
+      // Existing matching settlements are reused. Changed text replays to the original turn,
+      // so a replacement full-text settlement cannot inherit facts from an older body.
+      beginSettlement(task, reply, index, Promise.resolve());
+      return;
+    }
+    const task = pending;
     if (!reply || reply.is_user || reply.is_system || !task) return;
     const user = ctx.chat[lastUser(ctx.chat.slice(0, index))];
     if (task.chatId !== ctx.chatId || task.user !== user || task.entry.input !== user?.mes) return;
     const entry = task.entry;
     if (replay(ctx.chat, index - 1).revision !== entry.base) return;
     pending = null;
+    if (!hasCompletedReply(ctx, reply, index)) {
+      inject('');
+      return;
+    }
     if (entry.op) append(reply, entry.op);
     writeMetadata(reply, { turn: entry });
     changed(entry.op?.decision.route);

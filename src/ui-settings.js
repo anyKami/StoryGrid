@@ -278,6 +278,7 @@ export function renderSettings(container, s, {
     }),
   );
   const chapter = group('副本与上下文');
+  add(chapter, 'recommendChapters', '开启新副本时推荐 3 条剧情方向（多 1 次轻量请求）', 'checkbox');
   add(chapter, 'floatingMap', '显示悬浮路线图', 'checkbox');
   add(chapter, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(chapter, 'actionMode', '点击行动选项后', 'select', {

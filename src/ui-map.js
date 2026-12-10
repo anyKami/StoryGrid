@@ -18,21 +18,26 @@ function nodeStatus(b, n) {
 export function presentation(b, n) {
   const unknown = n.type === 'mystery' && !n.revealed;
   const hidden = n.hiddenEnding && !visibleEnding(b, n);
-  const clear = !unknown && !hidden && (n.hydrated || ['completed', 'current'].includes(n.status));
+  const visited = ['completed', 'current'].includes(n.status);
+  const unreachedEnding = n.type === 'ending' && !visited;
+  const clear = !unknown && !hidden && !unreachedEnding && (n.hydrated || visited);
   const [icon, name, color] = getNodeMeta(n.type, b.genre);
   return {
     icon: hidden ? '🔒' : icon,
     typeName: hidden ? '隐藏格' : name,
     color,
-    title: hidden || unknown ? '???' : n.title,
+    title: hidden || unknown ? '???'
+      : unreachedEnding ? '终点' + (b.endingNodeIds.indexOf(n.id) + 1) : n.title,
     clear,
-    text: clear || (n.type === 'ending' && !hidden)
+    text: clear
       ? n.situation
       : unknown
         ? '入场时揭晓局面。'
         : hidden
           ? '解锁条件尚未达成。'
-          : '仅能辨认远处的轮廓。',
+          : unreachedEnding
+            ? '抵达后揭晓结局。'
+            : '仅能辨认远处的轮廓。',
   };
 }
 export function createMap({ state, actions, settings, settingsView }) {
@@ -43,6 +48,7 @@ export function createMap({ state, actions, settings, settingsView }) {
   modal.id = 'sg-board-modal';
   modal.setAttribute('aria-label', '剧情棋盘');
   const content = el('div');
+  const alerts = el('div');
   modal.append(content);
   const floating = el('aside', 'float-map');
   floating.id = 'sg-float-map';
@@ -103,18 +109,49 @@ export function createMap({ state, actions, settings, settingsView }) {
     scroll = null,
     oldId = null,
     oldNodeId = null;
-  const close = () => modal.close();
+  let recommendationRequest = null;
+  let chapterRequest = null;
+  let chapterView = null;
+  let chapterProgressButton = null;
+  let undoButton = null;
+  let checkRecommendationProgress = null;
+  const recommendationCache = new Map();
+  function cancelRecommendation() {
+    const request = recommendationRequest;
+    recommendationRequest = null;
+    request?.abort();
+    // Submitted forms survive navigation, so a cancelled refresh needs a retry state.
+    if (request) chapterView?.recommendationCancelled();
+  }
+  function cancelChapter() {
+    const request = chapterRequest;
+    chapterRequest = null;
+    request?.abort();
+    chapterView?.reset();
+    chapterView = null;
+  }
+  const close = () => {
+    cancelRecommendation();
+    modal.close();
+  };
+  modal.addEventListener('cancel', () => {
+    cancelRecommendation();
+  });
   function moveRecovery(parent) {
     const recovery = document.querySelector('.sg-recovery');
     if (recovery) parent.append(recovery);
   }
   modal.addEventListener('close', () => {
     if (!modal.open) {
+      cancelRecommendation();
+      checkRecommendationProgress = null;
       moveRecovery(document.body);
       render();
     }
   });
   function open(name = 'map', view = null) {
+    cancelRecommendation();
+    checkRecommendationProgress = null;
     if (!modal.open) scroll = null;
     tab = name;
     drawer = view;
@@ -161,6 +198,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     },
     true,
   );
+  const canRecommend = () => settings().recommendChapters === true && typeof actions.recommend === 'function';
   function chapterForm(body, board) {
     body.append(el('h3', null, '开启新剧情副本'));
     const previous = chapterCarryOver(board);
@@ -175,54 +213,240 @@ export function createMap({ state, actions, settings, settingsView }) {
       panel.append(inherit.wrap, preview);
       body.append(panel);
     }
-    const s = settings(),
-      theme = field('主题偏好（可留空）', 'textarea', '', {
-        placeholder: '例如：围城前夜，寻找最后一条出港航线',
-      });
+    function selectedCarryOver(current) {
+      if (inherit?.control.checked && current?.status === 'completed' &&
+          current.id === board.id && current.currentNodeId === board.currentNodeId) {
+        return chapterCarryOver(current);
+      }
+    }
+
+    const s = settings();
+    const recommendEnabled = canRecommend();
+    const manualFields = el('div');
+    const theme = field('主题偏好（可留空）', 'textarea', '', {
+      placeholder: '例如：围城前夜，寻找最后一条出港航线',
+    });
     const { wrap: genreWrap, genre, rule } = genreFields('故事类型', s);
+    manualFields.append(genreWrap, theme.wrap);
     const layers = field('副本层数', 'select', normalizeLayers(s.layers), { items: layerItems });
     const { width, ends } = sizeFields(s);
     const row = el('div', 'form-row');
     row.append(layers.wrap, width.wrap, ends.wrap);
-    const submit = button(
-      '生成棋盘',
-      async () => {
-        submit.disabled = true;
-        submit.textContent = '推演中…';
-        try {
-          const options = {
-            theme: theme.control.value,
-            genre: genre.value,
-            genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
-            layers: normalizeLayers(layers.control.value),
-            maxPerLayer: Number(width.control.value),
-            endings: ends.control.value,
-          };
-          if (inherit?.control.checked) {
-            const current = state().board;
-            if (current?.status === 'completed' && current.id === board.id &&
-              current.currentNodeId === board.currentNodeId) {
-              options.carryOver = chapterCarryOver(current);
-            }
-          }
-          await actions.start(options);
-          if (modal.open && body.parentNode === content) {
-            drawer = null;
-            render(true);
-          }
-        } catch (e) {
-          notice(e.message);
-        } finally {
-          submit.disabled = false;
-          submit.textContent = '生成棋盘';
+
+    const recommendation = el('section');
+    const result = el('div');
+    recommendation.append(result);
+    const generationError = el('p', 'rec-error');
+    generationError.setAttribute('role', 'alert');
+    generationError.hidden = true;
+    let recommended = recommendEnabled && drawer !== 'new-manual';
+    let submitting = false;
+    let direction = null;
+    let batch = [];
+    let visibleKey;
+    let retryTitles;
+
+    function selectionContext() {
+      const current = state().board;
+      const baseGenre = current?.genre ?? s.genre;
+      const baseGenreRule = current?.genre === 'custom' ? current.genreRule ?? '' : s.customGenreRule ?? '';
+      const carryOver = selectedCarryOver(current);
+      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, Boolean(carryOver), current?.id]);
+      return { key, options: { baseGenre, baseGenreRule, ...(carryOver && { carryOver }) } };
+    }
+
+    function updateControls() {
+      manualFields.hidden = recommended;
+      recommendation.hidden = !recommended;
+      submit.disabled = submitting || (recommended && !direction);
+      if (inherit) inherit.control.disabled = submitting;
+      refresh.hidden = !recommended || !batch.length;
+      refresh.disabled = submitting;
+      toggle.disabled = submitting;
+      cancel.hidden = !submitting;
+      toggle.textContent = recommended ? '改为手动填写' : '✨ 查看 AI 推荐';
+    }
+    function renderBatch(items) {
+      batch = items;
+      direction = items[0];
+      const grid = el('div', 'rec-grid');
+      const cards = items.map(item => {
+        const card = button('', () => {
+          direction = item;
+          cards.forEach((entry, index) => {
+            const selected = String(items[index] === item);
+            entry.dataset.selected = selected;
+            entry.setAttribute('aria-pressed', selected);
+          });
+          updateControls();
+        }, 'rec-card');
+        const selected = String(item === direction);
+        card.dataset.selected = selected;
+        card.setAttribute('aria-pressed', selected);
+        const head = el('span', 'rec-head', getGenre(item.genre).name);
+        if (item.continued) head.append(el('span', 'rec-tag', '延续当前'));
+        card.append(head, el('strong', 'rec-title', item.title), el('span', 'rec-summary', item.summary));
+        return card;
+      });
+      grid.append(...cards);
+      result.replaceChildren(grid);
+      updateControls();
+    }
+    function showRecommendationError(message) {
+      const box = el('div', 'rec-error');
+      const detail = el('p', null, message);
+      detail.setAttribute('role', 'status');
+      box.append(detail, button('重新推荐', () => loadRecommendations(retryTitles)));
+      result.replaceChildren(box);
+      updateControls();
+    }
+    async function loadRecommendations(avoidTitles) {
+      cancelRecommendation();
+      const { key, options } = selectionContext();
+      visibleKey = key;
+      retryTitles = avoidTitles;
+      if (!avoidTitles && recommendationCache.has(key)) {
+        renderBatch(recommendationCache.get(key));
+        return;
+      }
+
+      batch = [];
+      direction = null;
+      const status = el('p', 'rec-loading', '正在结合当前剧情构思 3 条方向…');
+      status.setAttribute('role', 'status');
+      result.replaceChildren(status);
+      updateControls();
+      const controller = new AbortController();
+      recommendationRequest = controller;
+      try {
+        const items = await actions.recommend({ ...options, ...(avoidTitles && { avoidTitles }) }, controller.signal);
+        if (controller.signal.aborted || !modal.open || body.parentNode !== content) return;
+        if (selectionContext().key !== key) {
+          checkRecommendationProgress();
+          return;
         }
-      },
-      'primary',
-    );
+        recommendationCache.delete(key);
+        recommendationCache.set(key, items);
+        if (recommendationCache.size > 8) recommendationCache.delete(recommendationCache.keys().next().value);
+        renderBatch(items);
+      } catch (error) {
+        if (!controller.signal.aborted && modal.open && body.parentNode === content) {
+          if (selectionContext().key !== key) checkRecommendationProgress();
+          else showRecommendationError('剧情方向推荐失败。' + error.message);
+        }
+      } finally {
+        if (recommendationRequest === controller) recommendationRequest = null;
+      }
+    }
+
+    const submit = button('生成棋盘', async () => {
+      if (submitting || (recommended && !direction)) return;
+      const current = state().board;
+      if (recommended && selectionContext().key !== visibleKey) {
+        checkRecommendationProgress();
+        return;
+      }
+      const options = recommended ? {
+        genre: direction.genre,
+        ...(direction.genre === 'custom' && { genreRule: selectionContext().options.baseGenreRule }),
+        direction: { title: direction.title, summary: direction.summary },
+      } : {
+        theme: theme.control.value,
+        genre: genre.value,
+        genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
+      };
+      options.layers = normalizeLayers(layers.control.value);
+      options.maxPerLayer = Number(width.control.value);
+      options.endings = ends.control.value;
+      const carryOver = selectedCarryOver(current);
+      if (carryOver) options.carryOver = carryOver;
+      const controller = new AbortController();
+      chapterRequest = controller;
+      chapterView = view;
+      generationError.hidden = true;
+      submitting = true;
+      submit.textContent = '推演中…';
+      updateControls();
+      try {
+        await actions.start(options, controller.signal);
+        if (controller.signal.aborted || chapterRequest !== controller) return;
+        chapterRequest = null;
+        chapterView = null;
+        view.reset();
+        drawer = null;
+        if (modal.open && body.parentNode === content) open('map');
+        else render();
+      } catch (error) {
+        if (!controller.signal.aborted && chapterRequest === controller) {
+          const detail = error?.message || String(error);
+          generationError.textContent = error?.name === 'AbortError'
+            ? '棋盘生成中断，请检查连接后重试。' + detail
+            : '棋盘生成失败：' + detail;
+          generationError.hidden = false;
+          notice(generationError.textContent);
+        }
+      } finally {
+        // An older cancelled request must not reset a newer submission's controls.
+        if (chapterRequest === controller) {
+          chapterRequest = null;
+          view.reset();
+          view.checkProgress();
+          render();
+        }
+      }
+    }, 'primary');
+
     const controls = el('div', 'form-row');
-    controls.append(submit);
-    if (board) controls.append(button('取消并返回路线图', () => open('map')));
-    body.append(genreWrap, theme.wrap, row, controls);
+    const refresh = button('换一批推荐', () => loadRecommendations(batch.map(item => item.title)));
+    const toggle = button('', () => {
+      recommended = !recommended;
+      if (recommended) loadRecommendations();
+      else {
+        cancelRecommendation();
+        updateControls();
+      }
+    });
+    const cancel = button('取消生成', () => {
+      cancelChapter();
+      generationError.hidden = true;
+      render();
+    });
+    controls.append(submit, cancel);
+    if (recommendEnabled) controls.append(refresh, toggle);
+    if (board) controls.append(button('取消并返回路线图', () => {
+      cancelChapter();
+      open('map');
+    }));
+    if (recommendEnabled) body.append(recommendation);
+    body.append(manualFields, row, generationError, controls);
+    checkRecommendationProgress = () => {
+      if (!recommended || submitting || visibleKey === selectionContext().key) return;
+      cancelRecommendation();
+      visibleKey = selectionContext().key;
+      batch = [];
+      direction = null;
+      retryTitles = undefined;
+      showRecommendationError('聊天或棋盘已改变，请按当前进度重新推荐。');
+    };
+    const view = {
+      body,
+      checkProgress: checkRecommendationProgress,
+      recommendationCancelled() {
+        if (recommended && !submitting) showRecommendationError('剧情方向推荐已取消，请点击“重新推荐”。');
+      },
+      reset() {
+        submitting = false;
+        submit.textContent = '生成棋盘';
+        updateControls();
+      },
+    };
+    updateControls();
+    if (recommendEnabled) {
+      inherit?.control.addEventListener('change', () => {
+        if (recommended && !submitting) loadRecommendations();
+      });
+    }
+    if (recommended) loadRecommendations();
   }
   function chart(body, b, inspect) {
     const overview = !inspect;
@@ -343,14 +567,14 @@ export function createMap({ state, actions, settings, settingsView }) {
       if (scroller.isConnected) scroll = { top: scroller.scrollTop, left: scroller.scrollLeft };
     });
   }
-  function intel(body, b, lastReview) {
+  function intel(body, b, lastReview, staleSettlement) {
     const n = b.nodes[selected] ?? b.nodes[b.currentNodeId],
       p = presentation(b, n);
     const box = el('div', 'intel');
     box.append(
       el('small', 'section-label', nodeStatus(b, n)),
       el('h3', null, p.icon + ' ' + p.title),
-      el('p', null, n.recap ?? p.text),
+      el('p', null, p.clear ? n.recap ?? p.text : p.text),
     );
     if (p.clear && n.status === 'current') box.append(el('small', null, '本格目标 · ' + n.goal));
     if (p.clear && ['current', 'available'].includes(n.status)) {
@@ -361,7 +585,7 @@ export function createMap({ state, actions, settings, settingsView }) {
       box.append(script);
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
-    const access = routes(b).filter((e) => e.to === n.id);
+    const access = staleSettlement ? [] : routes(b).filter((e) => e.to === n.id);
     const actionLabel = settings().actionMode === 'draft' ? '填入此路线草稿' : '从此路线出发';
     for (const e of access) {
       if (e.opportunityCost) box.append(el('small', 'cost', '⚠ ' + e.opportunityCost));
@@ -414,8 +638,22 @@ export function createMap({ state, actions, settings, settingsView }) {
     body.append(box);
   }
   function render(userAction = false) {
-    const { board: b, canUndo, lastReview } = state(),
+    const { board: b, canUndo, lastReview, staleSettlement } = state(),
       n = b?.nodes[b.currentNodeId];
+    const showingChapter = tab === 'map' && (!b || drawer !== null);
+    if (chapterProgressButton) {
+      chapterProgressButton.hidden = !chapterView || showingChapter;
+      chapterProgressButton.textContent = chapterRequest ? '查看推演进度' : '返回生成表单';
+    }
+    if (undoButton) undoButton.disabled = !canUndo || Boolean(staleSettlement);
+    alerts.replaceChildren();
+    if (staleSettlement) {
+      const warning = el('p', 'route-status',
+        `第 ${staleSettlement.index + 1} 条消息正文已改写，结算等待更新。依赖这次结算的后续棋盘进度暂不回放，原记录仍保留。恢复原文后可继续重放，或手动开启新副本。`);
+      warning.id = 'sg-settlement-warning';
+      warning.setAttribute('role', 'status');
+      alerts.append(warning);
+    }
     const total = b ? Math.max(...Object.values(b.nodes).map((n) => n.layer)) + 1 : 0;
     const progress = b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
     const paused = settings().enabled === false;
@@ -423,9 +661,11 @@ export function createMap({ state, actions, settings, settingsView }) {
     pill.dataset.paused = String(paused);
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
-      : n
-        ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
-        : '🗺️ 剧情棋盘';
+      : staleSettlement
+        ? '🗺️ 剧情棋盘（结算等待更新）'
+        : n
+          ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
+          : '🗺️ 剧情棋盘';
     floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
     overviewBody.replaceChildren();
     if (!floating.hidden) {
@@ -437,7 +677,10 @@ export function createMap({ state, actions, settings, settingsView }) {
       positionFloating();
     }
     if (!modal.open) return;
-    if (!userAction && (tab === 'settings' || drawer === 'new')) return;
+    if (!userAction && (tab === 'settings' || drawer !== null)) {
+      checkRecommendationProgress?.();
+      return;
+    }
     if (oldId !== b?.id) {
       selected = null;
       scroll = null;
@@ -464,21 +707,32 @@ export function createMap({ state, actions, settings, settingsView }) {
       t.setAttribute('aria-pressed', String(tab === key));
       tabs.append(t);
     }
+    chapterProgressButton = button(chapterRequest ? '查看推演进度' : '返回生成表单', start);
+    chapterProgressButton.hidden = !chapterView || showingChapter;
+    tabs.append(chapterProgressButton);
     if (b && tab === 'map') {
       tabs.append(el('span', 'progress', progress));
-      const undo = button('撤销本次位移', actions.undo);
-      undo.disabled = !canUndo;
-      tabs.append(undo, button('开启新副本', start));
+      undoButton = button('撤销本次位移', actions.undo);
+      undoButton.disabled = !canUndo || Boolean(staleSettlement);
+      tabs.append(undoButton);
+      if (drawer === null && !chapterView) {
+        if (canRecommend()) tabs.append(button('AI 推荐新副本', start));
+        tabs.append(button('手动开启新副本', () => open('map', 'new-manual')));
+      }
     }
-    const body = el('div', 'body');
-    content.replaceChildren(header, tabs, body);
+    const restoreChapter = showingChapter && chapterView;
+    const body = restoreChapter ? chapterView.body : el('div', 'body');
+    content.replaceChildren(header, tabs, alerts, body);
     if (tab === 'settings') {
       settingsView(body);
       return;
     }
-    if (!b || drawer === 'new') {
-      drawer = 'new';
-      chapterForm(body, b);
+    if (!b || drawer !== null) {
+      drawer ??= 'new';
+      if (restoreChapter) {
+        checkRecommendationProgress = chapterView.checkProgress;
+        checkRecommendationProgress();
+      } else chapterForm(body, b);
       return;
     }
     body.append(el('p', 'premise', b.premise));
@@ -498,7 +752,7 @@ export function createMap({ state, actions, settings, settingsView }) {
     inspector.id = 'sg-node-intel';
     const inspect = () => {
       inspector.replaceChildren();
-      intel(inspector, b, lastReview);
+      intel(inspector, b, lastReview, staleSettlement);
     };
     chart(body, b, inspect);
     body.append(inspector);
@@ -509,6 +763,15 @@ export function createMap({ state, actions, settings, settingsView }) {
     open,
     close,
     start,
+    cancelPending() {
+      const view = chapterView;
+      cancelRecommendation();
+      cancelChapter();
+      if (view?.body.parentNode === content) {
+        checkRecommendationProgress = null;
+        drawer = null;
+      }
+    },
     signal(route) {
       if (route === 'wildcard')
         notice(

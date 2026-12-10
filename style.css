@@ -82,6 +82,71 @@
 .sg-body {
   padding: 14px 24px 22px;
 }
+.sg-rec-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0 16px;
+}
+.sg-rec-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--sg-line);
+  border-radius: 10px;
+  color: inherit;
+  background: color-mix(in srgb, var(--sg-paper) 96%, var(--sg-ink));
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sg-rec-card:hover {
+  background: color-mix(in srgb, var(--sg-paper) 90%, var(--sg-ink));
+}
+.sg-rec-card[data-selected='true'] {
+  border-color: var(--sg-accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--sg-accent) 30%, transparent);
+}
+.sg-rec-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--sg-muted);
+  font-size: 12px;
+}
+.sg-rec-tag {
+  padding: 0 6px;
+  border: 1px solid var(--sg-line);
+  border-radius: 8px;
+  color: var(--sg-accent);
+}
+.sg-rec-title {
+  font-size: 16px;
+}
+.sg-rec-summary,
+.sg-rec-loading {
+  color: var(--sg-muted);
+}
+.sg-rec-loading,
+.sg-rec-error {
+  margin: 12px 0 16px;
+  padding: 12px;
+  border: 1px solid var(--sg-line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.sg-rec-error p {
+  margin: 0 0 8px;
+}
+@media (max-width: 720px) {
+  .sg-rec-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .sg-premise {
   margin: 0 0 14px;
   color: var(--sg-muted);
@@ -106,7 +171,7 @@
 }
 .sg-modal button:disabled {
   opacity: 0.45;
-  cursor: wait;
+  cursor: not-allowed;
 }
 .sg-close,
 .sg-text-button {
