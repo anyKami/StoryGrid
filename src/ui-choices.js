@@ -1,6 +1,6 @@
-import { getFlavorMeta, getNodeMeta, getOutcomeMeta } from './types.js';
+import { getFlavorMeta, getNodeMeta, getOutcomeMeta, inertModelText } from './types.js';
 import { routes } from './board.js';
-import { el, button } from './dom.js';
+import { el, button, notice } from './dom.js';
 import { archiveButton, relationshipBar, stageNames } from './ui-coop.js';
 
 export function chapterCarryOver(board) {
@@ -63,7 +63,12 @@ function endingReport(board, start) {
   return report;
 }
 
-export function fillRoute(edge, edit, { textarea, send, select, close }) {
+const routeDrafts = new WeakMap();
+export function fillRoute(edge, edit, { textarea, send, select, close, chatKey }) {
+  const previous = routeDrafts.get(textarea);
+  const state = previous?.chatKey === chatKey ? previous : undefined;
+  const pending = state?.pending;
+  if (previous) delete previous.pending;
   if (
     !textarea ||
     (!edit &&
@@ -73,9 +78,21 @@ export function fillRoute(edge, edit, { textarea, send, select, close }) {
         globalThis.getComputedStyle?.(send).display === 'none'))
   )
     throw new Error('酒馆输入框或发送按钮暂不可用');
+  const action = inertModelText(edge.actionPrompt);
+  if (!action.trim() || action.trimStart().startsWith('/'))
+    throw new Error('该行动为空或以斜杠命令开头，已阻止填入。请重推路线或手动输入。');
+  const draft = textarea.value;
+  // Replaying the board may recreate the edge between the two clicks.
+  const confirmed = pending && pending.id === edge.id && pending.action === action && pending.draft === draft;
+  if (draft?.trim() && draft !== action && draft !== state?.last && !confirmed) {
+    routeDrafts.set(textarea, { chatKey, last: state?.last, pending: { id: edge.id, action, draft } });
+    notice('输入框已有未发内容，再次点击该路线将替换草稿');
+    return;
+  }
   select(edge, edit);
   close?.();
-  textarea.value = edge.actionPrompt;
+  textarea.value = action;
+  routeDrafts.set(textarea, { chatKey, last: action });
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
   if (edit) textarea.focus();
   else send.click();
@@ -136,10 +153,12 @@ export function renderChoices(anchor, b, actions) {
       const round = Math.min(event.turnsPlayed + 1, event.totalTurns);
       bar.append(el('strong', 'route-heading',
         `💎 ${event.characterName} · Rank ${event.targetRank} · 第 ${round}/${event.totalTurns} 轮 · ${stageNames[event.stage]}`));
-      if (actions.openCoopEvent) bar.append(button('打开当前事件面板', actions.openCoopEvent, 'text-button'));
+      const line = el('div', 'coop-line');
+      if (actions.openCoopEvent) line.append(button('打开当前事件面板', actions.openCoopEvent, 'text-button'));
       if (event.requiresRelationship && event.confirmedRelationship && event.turnsPlayed >= event.totalTurns && actions.coop) {
-        bar.append(archiveButton('按本楼归档', event, actions.coop), el('small', null, '也可继续发送消息收束后自动归档'));
-      } else bar.append(el('small', null, '可直接输入你的回应，继续当前格的演出。'));
+        line.append(archiveButton('按本楼归档', event, actions.coop), el('small', null, '也可继续发送消息收束后自动归档'));
+      } else line.append(el('small', null, '可直接输入你的回应，继续当前格的演出。'));
+      bar.append(line);
       anchor.after(bar);
       return;
     }
@@ -168,7 +187,7 @@ export function renderChoices(anchor, b, actions) {
       go.append(
         flavor,
         el('strong', null, getNodeMeta(n.type, b.genre)[0] + ' ' + edge.actionTitle),
-        el('span', 'action-copy', edge.actionPrompt),
+        el('span', 'action-copy', inertModelText(edge.actionPrompt)),
       );
       if (edge.opportunityCost) go.append(el('small', 'cost', '⚠ ' + edge.opportunityCost));
       if (edge.flavor === 'hidden') go.append(el('small', 'hidden-badge', '✨ ' + flavorName + '路线'));

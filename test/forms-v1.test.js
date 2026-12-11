@@ -167,6 +167,7 @@ test('自定义 API 可读取模型、下拉保存，修改地址会清除旧列
 
 test('行动默认手动发送，改选只保留最后一条草稿与路线', (t) => {
   const { body, byText } = setup(t);
+  t.after(() => clearTimeout(notice.timer));
   document.addEventListener = () => {};
   globalThis.requestAnimationFrame = () => 1;
   globalThis.cancelAnimationFrame = () => {};
@@ -196,6 +197,10 @@ test('行动默认手动发送，改选只保留最后一条草稿与路线', (t
   app.map.close();
   app.choose(first);
   input.value += ' 我补充一句。';
+  app.choose(second);
+  assert.equal(input.value, first.actionPrompt + ' 我补充一句。');
+  assert.equal(app.engine.selectedEdge(board, revision).id, first.id);
+  assert.deepEqual(sent, []);
   app.choose(second);
   assert.equal(input.value, second.actionPrompt);
   assert.equal(document.activeElement, input);

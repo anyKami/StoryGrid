@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { storyContext } from '../src/director.js';
 import { DEFAULTS } from '../src/types.js';
-import { PROMPT_BOOK, promptHash, promptText, rankBlueprint, readPromptEntries, syncPromptWorldbook } from '../src/prompt-worldbook.js';
+import { PROMPT_BOOK, promptHash, promptText, rankBlueprint, readPromptEntries, scanStoryLore, syncPromptWorldbook } from '../src/prompt-worldbook.js';
 
 const row = (key, content) => ({ comment: '自定义 [' + key + ']', content, disable: false });
 
@@ -73,24 +73,106 @@ test('无 API 安全回退；读取异常不覆盖已有书', async () => {
   assert.equal(wrote, false);
 });
 
-test('原生扫描按来源排除专属世界书，其他书同名条目与已挂载设置保持原样', async () => {
+test('默认原生扫描按来源排除专属世界书，其他书同名条目与已挂载设置保持原样', async () => {
+  assert.equal(DEFAULTS.nativeLoreScan, true);
   const bus = new EventEmitter(), event = 'worldinfo_entries_loaded';
   const config = { world: PROMPT_BOOK, content: '导演规则' }, lore = { world: '港口', content: '钟楼上有守卫' };
   const source = [config, lore];
   const ctx = {
-    chat: [], eventSource: bus, eventTypes: { WORLDINFO_ENTRIES_LOADED: event },
-    getWorldInfoPrompt: async () => {
+    chat: [], eventSource: bus, eventTypes: { WORLDINFO_ENTRIES_LOADED: event, WORLDINFO_FORCE_ACTIVATE: 'force' },
+    getRequestHeaders() {}, getWorldInfoNames() {},
+    getWorldInfoPrompt: async (_messages, _limit, dryRun) => {
+      assert.equal(dryRun, true);
       const lists = { characterLore: source.slice(), chatLore: [config], globalLore: [config], personaLore: [config] };
       bus.emit(event, lists);
       return { worldInfoString: Object.values(lists).flat().map(row => row.content).join('\n') };
     },
   };
   assert.equal((await storyContext(ctx, DEFAULTS)).lore, lore.content);
+  const result = await scanStoryLore(ctx, () => ctx.getWorldInfoPrompt([], 4096, true), undefined, {}, assert.fail);
+  assert.equal(result.worldInfoString, lore.content);
   assert.deepEqual(source, [config, lore]);
   assert.equal(bus.listenerCount(event), 0);
   ctx.getWorldInfoPrompt = async () => { throw new Error('扫描失败'); };
   await assert.rejects(storyContext(ctx, DEFAULTS), /扫描失败/);
   assert.equal(bus.listenerCount(event), 0);
+});
+
+test('关闭原生扫描时按默认百分比或独立上限计算预算，跳过超限项后继续匹配，零深度仅读取勾选的角色字段', async () => {
+  const ctx = { maxContext: 40, getWorldInfoPrompt: assert.fail, getTokenCountAsync: async text => text.length };
+  const input = {
+    native: false, messages: ['聊天里的标记'], fields: { characterDescription: '卡片里的水手' }, chars: 30000,
+  };
+  for (const settings of [{}, { world_info_budget: 0, world_info_budget_cap: 10 }]) {
+    const host = {
+      getWorldInfoPrompt: ctx.getWorldInfoPrompt,
+      getWorldInfoSettings: () => ({ world_info_depth: 2, ...settings }),
+      getSortedEntries: async () => [
+        { constant: true, content: '大'.repeat(11) },
+        { key: ['标记'], scanDepth: 0, content: '错' },
+        { key: ['水手'], scanDepth: 0, content: '错' },
+        { key: ['水手'], scanDepth: 0, matchCharacterDescription: true, content: '水手' },
+        { constant: true, content: '海'.repeat(8) },
+        { constant: true, content: '帆'.repeat(6) },
+        { constant: true, ignoreBudget: true, content: '风'.repeat(12) },
+      ],
+    };
+    const info = await scanStoryLore(ctx, assert.fail, undefined, input, async () => host);
+    assert.equal(info.worldInfoString, ['水手', '帆'.repeat(6), '风'.repeat(12)].join('\n'));
+  }
+});
+
+test('直写接口允许键顺序、默认属性和缓存运行时信息不同，但拦截实际编辑与服务器并发修改', async t => {
+  const local = { uid: 42, comment: '用户条目', content: '已有', key: ['港口'] };
+  const cache = new Map([[PROMPT_BOOK, { entries: { 42: { runtime: true, ...local, constant: false, keysecondary: [] } } }]]);
+  const ctx = {
+    getRequestHeaders: () => ({}), loadWorldInfo: assert.fail, saveWorldInfo: assert.fail, updateWorldInfoList() {},
+  };
+  const load = async () => ({ ...ctx, worldInfoCache: cache });
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let disk = { entries: { 42: local } }, reads = 0, writes = 0;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.redirect, undefined);
+    if (url.endsWith('/get')) {
+      if (++reads === 2) disk.entries[42].content = '其他窗口的编辑';
+      return Response.json({ ...disk, runtime: reads });
+    }
+    assert.ok(url.endsWith('/edit'));
+    writes++;
+    disk = JSON.parse(options.body).data;
+    for (const [id, entry] of Object.entries(disk.entries))
+      disk.entries[id] = { position: 0, depth: 4, ...Object.fromEntries(Object.entries(entry).reverse()) };
+    return Response.json({ ok: true });
+  };
+  assert.match((await syncPromptWorldbook(ctx, load)).message, /同步期间/);
+  assert.equal(writes, 0);
+  cache.get(PROMPT_BOOK).entries[42].content = disk.entries[42].content;
+  assert.equal((await syncPromptWorldbook(ctx, load)).synced, true);
+  assert.equal(cache.get(PROMPT_BOOK).entries[0].depth, 4);
+  cache.get(PROMPT_BOOK).entries[42].key.push('新关键词');
+  assert.match((await syncPromptWorldbook(ctx, load)).message, /未保存/);
+  assert.equal(writes, 1);
+});
+
+test('普通保存仅核对内置条目的内容、开关、版本哈希和触发条件，并能发现写入对象被宿主直接改坏', async () => {
+  async function saveWith(edit) {
+    let stored;
+    return syncPromptWorldbook({
+      loadWorldInfo: async () => stored,
+      saveWorldInfo: async (_name, book) => { stored = book; edit(book.entries); },
+    });
+  }
+  assert.equal((await saveWith(entries => {
+    entries[0] = { extra: '运行时字段', ...entries[0] };
+    entries[100] = { uid: 100, content: '额外条目' };
+  })).synced, true);
+  for (const patch of [
+    { content: '被改写' }, { disable: false }, { sgPromptDefaultHash: '变动' },
+    { constant: true }, { key: ['港口'] }, { keysecondary: null },
+  ]) assert.equal((await saveWith(entries => Object.assign(entries[0], patch))).synced, false);
+  assert.equal((await saveWith(entries => { delete entries[0]; })).synced, false);
 });
 
 test('上下文缺少部分或全部方法时从宿主世界书模块读取、保存并刷新列表', async () => {

@@ -99,24 +99,27 @@ export function edgeSchema(e) {
   if ('opportunityCost' in e) check(string(e.opportunityCost), '路线代价无效');
 }
 export const outgoing = (b, from = b.currentNodeId) => b.edges.filter((e) => e.from === from);
-export const unlocked = (b, e) =>
-  e.conditionFlag ? b.flags.some((f) => f.id === e.conditionFlag) : !e.locked;
-export const routes = (b) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
+// Existing committed moves may have relied on the former ID-only rule. Never
+// use that exception for new judgments, route previews or unvisited endings.
+export const unlocked = (b, e, fromHistory = false) =>
+  e.conditionFlag ? b.flags.some(f => f.id === e.conditionFlag &&
+    (fromHistory || !b.nodes[e.to].hiddenEnding || f.kind === 'hidden_key')) : !e.locked;
+export const routes = (b, fromHistory = false) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
   outgoing(b).filter(
-    (e) => unlocked(b, e) && !['completed', 'missed'].includes(b.nodes[e.to].status),
+    (e) => unlocked(b, e, fromHistory) && !['completed', 'missed'].includes(b.nodes[e.to].status),
   );
 export const visibleEnding = (b, n) =>
   !n.hiddenEnding ||
   ['current', 'completed'].includes(n.status) ||
   b.edges.some((e) => e.to === n.id && e.conditionFlag && unlocked(b, e));
 
-export function reachable(b, start, availableOnly = false) {
+export function reachable(b, start, availableOnly = false, fromHistory = false) {
   const found = new Set([start]);
   for (const from of found)
     for (const e of outgoing(b, from))
       if (
         !availableOnly ||
-        (unlocked(b, e) && !['missed', 'completed'].includes(b.nodes[e.to].status))
+        (unlocked(b, e, fromHistory) && !['missed', 'completed'].includes(b.nodes[e.to].status))
       )
         found.add(e.to);
   return found;

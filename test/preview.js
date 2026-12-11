@@ -48,7 +48,8 @@ function story(n, endingIds) {
   let title;
   if (n.type === 'ending') {
     title = n.hiddenEnding ? '沉船密约' : ['点亮海灯', '破雾归航', '驶向外海', '重开北航线'][endingIds.indexOf(n.id)];
-  } else if (n.type === 'wildcard') title = '借潮偷渡';
+  } else if (n.type === 'coop') title = (n.coop?.characterName ?? '同行者') + '的邀约';
+  else if (n.type === 'wildcard') title = '借潮偷渡';
   else if (n.layer === 0) title = '雾港来信';
   else title = names[n.type][(n.layer + n.col) % 3];
   const situation = title + '近在眼前，雾中的铃声逐渐清晰。';
@@ -153,6 +154,7 @@ function decide(b, input, selected, refresh = false, signal) {
     old = b.nodes[b.currentNodeId],
     options = routes(b);
   const common = { recap: '穿过' + old.title + '，局势有了新的变化。', entryModifier: input };
+  if (old.coop?.status === 'active') return verdict('stay');
   if (isFastRoute(b, selected)) {
     return verdict('align', { ...common, target: selected.to, edgeId: selected.id });
   }
@@ -231,7 +233,27 @@ function decide(b, input, selected, refresh = false, signal) {
     ...(selected ? { edgeId: selected.id } : {}),
   });
 }
-async function settleReply(board, replyText, signal) {
+async function prepareCoopCapsule(character, { turns = 3, played = 0, currentCapsule, extra }, signal) {
+  signal?.throwIfAborted();
+  calls++;
+  const beats = turns === 2 ? ['在灯塔碰面，询问分工。', '共同守灯，约定下次再会。'] :
+    ['在灯塔碰面。', '潮水上涨，讨论谁要留在岸上。', '共同守灯，约定下次再会。'];
+  if (currentCapsule) return { ...currentCapsule, beatPlan: beats.map((beat, i) =>
+    i < played ? currentCapsule.beatPlan[i] : [extra, beat].filter(Boolean).join(' ')) };
+  return { title: character.name + '与最后一盏灯', form: '合作守灯', coreIssue: '如何分工',
+    growthGoal: '学会彼此信任', promptDirection: '让玩家亲自回应守灯的邀约。',
+    boonIdea: '夜航信号', beatPlan: beats, requiresRelationship: character.pendingTargetRank === character.rankPlan - 1 };
+}
+function previewAffinity(coop, text) {
+  return Object.values(coop?.characters ?? {}).filter(p => [p.name, ...p.aliases].some(name => text.includes(name)))
+    .map(p => ({ id: p.id, delta: 5, reason: '演练中提及同行角色' }));
+}
+async function settleIdle(coop, text, signal, { playerInput = '' } = {}) {
+  signal?.throwIfAborted();
+  calls++;
+  return { coopAffinity: previewAffinity(coop, playerInput + text) };
+}
+async function settleReply(board, replyText, signal, coop, { playerInput = '' } = {}) {
   calls++;
   await new Promise((resolve) => setTimeout(resolve, 220));
   signal?.throwIfAborted();
@@ -239,7 +261,17 @@ async function settleReply(board, replyText, signal) {
   const found = condition && replyText.includes('你接过铜钥匙');
   const flags = found && !board.flags.some(f => f.id === condition)
     ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
-  return { flags, recap: replyText };
+  const result = { flags, recap: replyText, coopAffinity: previewAffinity(coop, playerInput + replyText) };
+  const event = board.nodes[board.currentNodeId]?.coop;
+  if (event?.status === 'active') {
+    const completed = event.turnsPlayed + 1 >= event.totalTurns &&
+      (!event.requiresRelationship || Boolean(event.confirmedRelationship));
+    result.coopEvent = { progressed: true, completed, ...(completed && {
+      summary: { choice: playerInput || '共同守灯', result: '航灯点亮，夜船入港。', change: '学会互相托付。',
+        openHooks: [], resolvedHooks: ['灯塔的约定'] }, boon: '夜航信号',
+    }) };
+  }
+  return result;
 }
 async function recommend({ baseGenre, avoidTitles = [] }, signal) {
   signal?.throwIfAborted();
@@ -288,7 +320,7 @@ async function startChapter(options, signal) {
 drawChat();
 const app = mount({
   context: () => ctx,
-  director: { start: startChapter, decide, settleReply, recommend },
+  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, settleIdle },
   connectionTest: async () => {},
   loadModels: async () => ['demo-chat', 'demo-reasoning'],
 });

@@ -1,5 +1,14 @@
-import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, resolveTemplate, string } from './types.js';
+import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, resolveTemplate, string } from './types.js';
 import { coopInProgress, routes, visibleEnding } from './board.js';
+
+// Older receipts stored model output and player instructions as one unescaped
+// string. Preserve name substitutions on replay without enabling recorded commands.
+export function readPromptSnapshot(entry) {
+  const text = entry?.prompt ?? '';
+  if (entry?.promptFieldsClean || !text) return text;
+  return text.split(/(\{\{(?:user|char)\}\})/i)
+    .map((part, index) => index % 2 ? part : inertModelText(part)).join('');
+}
 
 function coopGuidance(n) {
   if (!n.coop) return [];
@@ -17,8 +26,8 @@ function coopGuidance(n) {
       : '从现场可观察的反常细节切入，展示角色处境，在可以参与的地方停笔。');
   return [
     '【羁绊格内演出】',
-    c.characterName + ' · 第 ' + (beat + 1) + '/' + c.totalTurns + ' 轮 · ' + c.capsule.title,
-    '只用本轮的计划承接现场的时间、地点、物品和同伴：' + c.capsule.beatPlan[beat],
+    inertModelText(c.characterName) + ' · 第 ' + (beat + 1) + '/' + c.totalTurns + ' 轮 · ' + inertModelText(c.capsule.title),
+    '只用本轮的计划承接现场的时间、地点、物品和同伴：' + inertModelText(c.capsule.beatPlan[beat]),
     instruction,
     c.confirmedRelationship && '玩家已点击确认关系：' + (c.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') + '。',
   ];
@@ -33,13 +42,14 @@ export function buildPrompt(b, settings = {}) {
   const hooks = [...new Map(next.map((n) => [n.id, n])).values()].map((n) =>
     n.type === 'mystery' && !n.revealed
       ? '未知方向：仅暗示附近有异样，保留悬念。'
-      : n.title + '：' + n.foreshadowHook,
+      : inertModelText(n.title) + '：' + inertModelText(n.foreshadowHook),
   );
   const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => visibleEnding(b, n));
   const outcome = b.status === 'completed' ? b.outcome : null;
   const tone = outcome && getOutcomeMeta(outcome.tone);
   const flagTexts = (isCost) => b.flags.filter((f) => (f.kind === 'cost') === isCost)
-    .map((f) => f.text).join('；') || '暂无';
+    .map((f) => inertModelText(f.text)).join('；') || '暂无';
+  // Keep player-authored genre rules, notes and templates available to the host's macro engine.
   return [
     '【故事题材与风格红线】',
     genreGuidance(b.genre, b.genreRule),
@@ -52,29 +62,29 @@ export function buildPrompt(b, settings = {}) {
           : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。'),
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
     '【当前格剧本与类型导演指令】',
-    type[1] + ' · ' + n.title,
+    type[1] + ' · ' + inertModelText(n.title),
     resolveTemplate(settings, n.type, b.genre),
-    n.situation,
-    string(n.recap) && '本格最新进展（以本段为准承接）：' + n.recap,
-    n.script,
-    (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + n.goal,
+    inertModelText(n.situation),
+    string(n.recap) && '本格最新进展（以本段为准承接）：' + inertModelText(n.recap),
+    inertModelText(n.script),
+    (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
     ...coopGuidance(n),
-    n.entryModifier && '特殊入场：' + n.entryModifier,
+    n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),
     '已获得的状态与线索：' + flagTexts(false),
     '已背负的未解代价：' + flagTexts(true),
     ...(tone ? [
       '【本章终局定调与必兑现因果】',
-      '结局成色：' + tone.join(' ') + ' —— ' + outcome.summary,
+      '结局成色：' + tone.join(' ') + ' —— ' + inertModelText(outcome.summary),
       '以下前情因果必须在本楼终局冲突、对话或结果中正面兑现，严禁一笔带过或无视：',
-      ...outcome.payoffs.map((item, i) => (i + 1) + '、' + item),
-      outcome.aftermath && '留给下一章的余波与钩子：' + outcome.aftermath,
+      ...outcome.payoffs.map((item, i) => (i + 1) + '、' + inertModelText(item)),
+      outcome.aftermath && '留给下一章的余波与钩子：' + inertModelText(outcome.aftermath),
     ] : []),
     !coopInProgress(n) && '【下游直连路线伏笔预告（仅埋线、严禁提前进入）】',
     ...hooks,
     !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
     ...(b.status === 'active' ? [
       '【本章可能的结局】',
-      ends.map((n) => n.title).join(' / ') || '本章结局仍未揭晓。',
+      ends.map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
     ] : []),
   ]
     .filter(Boolean)

@@ -9,11 +9,25 @@ export function withPlayerResponse(result, board, user, turn) {
   if (!event || event.status !== 'active') return result;
   const trusted = { ...result };
   delete trusted.coopPlayerResponded;
-  const input = typeof user?.mes === 'string' ? user.mes.trim() : '';
+  const raw = typeof user?.mes === 'string' ? user.mes.trim() : '';
+  // Ignore wrappers and appended directives, including an empty action inside a wrapper.
+  const wrapped = /^(?:以下是用户的本轮输入[：:]\s*)?<本轮用户输入>([\s\S]*?)<\/本轮用户输入>/.exec(raw);
+  const input = wrapped ? wrapped[1].split(/^>\s*\*\*本轮指令\*\*\s*$/m, 1)[0].trim() : raw;
   if (turn?.decision?.route === 'stay' && user?.is_user && !user.is_system &&
-      !['', '...', '…'].includes(input) && event.turnsPlayed >= event.totalTurns - 1)
+      result.coopEvent?.progressed === true && !/^[.…。\s]*$/u.test(input) &&
+      event.turnsPlayed >= event.totalTurns - 1)
     trusted.coopPlayerResponded = true;
   return trusted;
+}
+
+// A movement revision is shared by swipes, but not necessarily their roster
+// or event. The event plan is immutable within the same turn and capsule.
+export function settlementKey({ rosterRevision, coop }, board) {
+  const roles = Object.keys(coop.characters).sort();
+  const event = board?.nodes[board.currentNodeId]?.coop;
+  if (!roles.length && !rosterRevision && !event) return null;
+  return JSON.stringify([rosterRevision, roles, event && [event.capsuleId, event.targetRank,
+    event.status, event.turnsPlayed, event.confirmedRelationship]]);
 }
 
 // A normal pre-turn decision predates the reply. A retrospective judgment
@@ -23,6 +37,12 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const info = metadata(chat[index]);
   const turn = info.ops?.find(op => op.kind === 'turn' && op.id === base);
   const receipt = metadata(user).receipt;
+  const snapshot = replay(chat, index, chatMetadata);
+  // Roster edits intentionally leave the movement revision unchanged. A
+  // previous swipe's verdict may mention retired IDs, or omit a new role.
+  const key = settlementKey(snapshot, board);
+  if (cache && ((cache.settlementKey ?? null) !== key ||
+      cache.result?.coopAffinity?.some(row => !Object.hasOwn(snapshot.coop.characters, row.id)))) cache = null;
   const reviewed = turn && (turn.reviewed || (receipt?.op === null && receipt.base === turn.base &&
     receipt.input === info.turn?.input));
   let revisedDecision = cache?.revisedDecision;
@@ -47,7 +67,6 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
     }
     board = transition(before.board, revisedDecision);
   }
-  const snapshot = replay(chat, index, chatMetadata);
   const expected = info.turn?.input ?? receipt?.input;
   const player = expected === undefined || expected === user?.mes ? user : null;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
@@ -56,5 +75,5 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const result = withPlayerResponse(raw, board, player, revisedDecision ? {decision:revisedDecision} : turn);
   applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
   settleBoard(board, result);
-  return { result, ...(revisedDecision && { revisedDecision }) };
+  return { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };
 }

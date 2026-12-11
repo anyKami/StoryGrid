@@ -229,34 +229,34 @@ export function playerAction(input) {
 }
 
 export async function storyContext(ctx, s, signal) {
-  const lines = ctx.chat
+  const turns = ctx.chat
     .filter((m) => !m.is_system && typeof m.mes === 'string')
-    .slice(-Math.max(1, s.recent))
-    .map((m) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + (m.is_user ? playerAction(m.mes) : m.mes));
+    .slice(-Math.max(1, s.recent));
+  const bodies = turns.map(m => m.is_user ? playerAction(m.mes) : m.mes);
+  const lines = turns.map((m, i) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + bodies[i]);
   const recent = s.recent ? lines.join('\n').slice(-s.chars) : '';
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
   if (s.lore && ctx.getWorldInfoPrompt) {
     // World Info depth counts messages, including when the oldest retained one is truncated.
-    const messages = [];
+    const messages = [], plainMessages = [];
     for (let i = lines.length - 1, remaining = recent.length; i >= 0 && remaining > 0; i--) {
       messages.push(lines[i].slice(-remaining));
+      plainMessages.push(bodies[i].slice(-remaining));
       remaining -= lines[i].length + 1; // The separator is part of the shared character limit.
     }
-    const info = await scanStoryLore(ctx, () => ctx.getWorldInfoPrompt(
-      messages,
-      ctx.maxContext ?? 4096,
-      true,
-      {
-        personaDescription: card.persona ?? '',
-        characterDescription: card.description ?? '',
-        characterPersonality: card.personality ?? '',
-        characterDepthPrompt: card.charDepthPrompt ?? '',
-        scenario: card.scenario ?? '',
-        creatorNotes: card.creatorNotes ?? '',
-        trigger: 'normal',
-      },
-    ), signal);
+    const fields = {
+      personaDescription: card.persona ?? '',
+      characterDescription: card.description ?? '',
+      characterPersonality: card.personality ?? '',
+      characterDepthPrompt: card.charDepthPrompt ?? '',
+      scenario: card.scenario ?? '',
+      creatorNotes: card.creatorNotes ?? '',
+      trigger: 'normal',
+    };
+    const info = await scanStoryLore(ctx,
+      () => ctx.getWorldInfoPrompt(messages, ctx.maxContext ?? 4096, true, fields),
+      signal, { messages, plainMessages, fields, chars: s.chars, native: s.nativeLoreScan !== false });
     lore = info?.worldInfoString || '';
     const extras = [
       ...(info?.worldInfoDepth ?? []),
@@ -265,6 +265,7 @@ export async function storyContext(ctx, s, signal) {
       ...(info?.anAfter ?? []),
       ...Object.values(info?.outletEntries ?? {}).flat(),
     ];
+    if (lore && extras.length) lore += '\n';
     lore += extras
       .map((x) => (typeof x === 'string' ? x : (x.content ?? x.entries?.join('\n') ?? '')))
       .join('\n');
@@ -316,9 +317,13 @@ function cleanAffinity(list, roster) {
 }
 
 export function createDirector(getContext, settings, request = requestJSON) {
+  // Capsule batches, chapter creation and repair requests share an operation
+  // signal. Never retarget a prompt prepared under an earlier connection.
+  const operationSettings = new WeakMap();
   async function ask(prompt, signal, prefix = formats, phase = 'decide', slots = [], story = true) {
     const ctx = getContext(),
-      s = settings();
+      s = operationSettings.get(signal) ?? { ...settings() };
+    if (signal) operationSettings.set(signal, s);
     const [entries, context] = await withDeadline(
       readSignal => Promise.all([readPromptEntries(ctx), story ? storyContext(ctx, s, readSignal) : null]),
       Math.max(1, Number(s.timeout)) * 1000,
@@ -326,7 +331,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       signal,
     );
     signal?.throwIfAborted();
-    return request(
+    const answer = await request(
       ctx,
       s,
       prefix + '\n' + writingPreferences(entries, phase, slots) +
@@ -335,6 +340,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       undefined,
       signal,
     );
+    signal?.throwIfAborted();
+    return answer;
   }
   function settlementInput(options) {
     return playerAction(options?.playerInput ?? getContext().chat.findLast(m => m.is_user && !m.is_system)?.mes ?? '');
@@ -441,7 +448,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         return { genre, title, summary: summary.trim(), continued: index === 0 };
       });
     },
-    async start(options = {}, signal) {
+    async start(options = {}, signal = new AbortController().signal) {
       const s = settings();
       const preference = (value, fallback) => (value === '' ? undefined : value) ?? fallback;
       const layers = normalizeLayers(preference(options.layers, s.layers));
@@ -501,6 +508,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             '待补终点：' + JSON.stringify(missingEndings),
           ].filter(Boolean).join('\n'), signal, formats, 'start', ['endings']));
           writingFields(patch, ['nodes'], [], '终点补写');
+          retainFields(patch.nodes, ids);
           fields(patch.nodes, ids, [], 'nodes');
           for (const { id, missing } of missingEndings) {
             const text = structuredClone(patch.nodes[id]);
@@ -580,7 +588,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       else delete result.coopEvent;
       return cleanSettlement(result);
     },
-    async decide(b, input, edge, refresh = false, signal, reviewReply, fixedEnding, coop) {
+    async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop) {
       input = playerAction(input);
       const audit = { stage: true, goal: true, bottleneck: true };
       if (isFastRoute(b, edge)) {

@@ -36,8 +36,22 @@ export async function requestMain(ctx, text, tokens, signal, fetcher = globalThi
   const length = tokens || host.amount_gen;
   let data;
   if (api === 'textgenerationwebui') {
-    const { getTextGenGenerationData } = await load('/scripts/textgen-settings.js');
-    data = await getTextGenGenerationData(prompt, length, false, false, null, 'quiet');
+    const mod = await load('/scripts/textgen-settings.js');
+    signal.throwIfAborted();
+    const settings = mod.textgenerationwebui_settings ?? ctx.textCompletionSettings;
+    if (settings && typeof mod.createTextGenGenerationData === 'function') {
+      // The host wrapper fires TEXT_COMPLETION_SETTINGS_READY. Even its lower
+      // level builder drains pending {{banned}} values unless explicitly disabled.
+      const local = structuredClone(settings);
+      if (mod.textgenerationwebui_banned_in_macros?.length !== 0) local.send_banned_tokens = false;
+      data = mod.createTextGenGenerationData(local, undefined, prompt, length, false, false, null, 'quiet');
+    } else if (!settings && !('textgenerationwebui_banned_in_macros' in mod) &&
+        !ctx.eventTypes?.TEXT_COMPLETION_SETTINGS_READY && typeof mod.getTextGenGenerationData === 'function') {
+      // Stateless adapters without the native host's shared settings or event bus.
+      data = await mod.getTextGenGenerationData(prompt, length, false, false, null, 'quiet');
+    } else {
+      throw new Error('当前酒馆无法隔离文本补全的正文禁词和生成事件，请升级酒馆或使用独立兼容端点。');
+    }
   } else if (api === 'novel') {
     const { nai_settings, novelai_settings, novelai_setting_names, getNovelGenerationData } =
       await load('/scripts/nai-settings.js');

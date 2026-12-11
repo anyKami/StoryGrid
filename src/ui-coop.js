@@ -54,17 +54,26 @@ export function relationshipBar(node, dispatch) {
     bar.append(confirm);
   }
   if (!event.playerResponded) bar.append(el('small', null, '在正文中回应角色后可确认关系。'));
+  else bar.append(el('small', 'coop-muted', '归档前可在当前事件中改选。演完最后一轮后，可按本楼归档。'));
   return bar;
 }
 
-function profileForm(profile, dispatch) {
+function profileForm(profile, dispatch, drafts, captures) {
+  const draftKey = profile?.id ?? null;
+  const draft = drafts.get(draftKey);
   const box = fold(profile ? '编辑角色' : '添加剧情人物');
-  const name = field('主名', 'text', profile?.name, { required: true });
-  const aliases = field('别名（最多 12 个）', 'text', profile?.aliases?.join('、'), { placeholder: '用顿号或逗号分隔' });
-  const notes = field('补充设定', 'textarea', profile?.notes);
+  if (draft) box.open = true;
+  const name = field('主名', 'text', draft?.name ?? profile?.name, { required: true });
+  const aliases = field('别名（最多 12 个）', 'text', draft?.aliases ?? profile?.aliases?.join('、'), { placeholder: '用顿号或逗号分隔' });
+  const notes = field('补充设定', 'textarea', draft?.notes ?? profile?.notes);
   box.append(name.wrap, aliases.wrap, notes.wrap);
-  let rankPlan = profile?.rankPlan ?? 4;
+  let rankPlan = profile?.rankPlan ?? draft?.rankPlan ?? 4;
   let initial;
+  const values = () => ({
+    name: name.control.value, aliases: aliases.control.value, notes: notes.control.value,
+    rankPlan, initial: initial?.control.value,
+  });
+  const remember = () => drafts.set(draftKey, values());
   if (!profile) {
     const plans = el('fieldset', 'coop-plans');
     plans.append(el('legend', null, '阶数方案'));
@@ -80,17 +89,27 @@ function profileForm(profile, dispatch) {
       radio.value = String(count);
       radio.checked = count === rankPlan;
       radio.addEventListener('change', () => {
-        if (radio.checked) { rankPlan = count; update(); }
+        if (radio.checked) { rankPlan = count; update(); remember(); }
       });
       label.append(radio, el('span', null, count + ' 阶'));
       plans.append(label);
     }
     update();
     plans.append(preview);
-    initial = field('初始好感', 'number', 0, { min: 0, max: 100, step: 1, required: true });
+    initial = field('初始好感', 'number', draft?.initial ?? 0, { min: 0, max: 100, step: 1, required: true });
     box.append(plans, initial.wrap);
+    box.append(el('small', 'coop-muted', '建档后不能更改阶数或初始好感。达到门槛时好感封顶，超出部分不保留。'));
   } else {
     box.append(el('small', null, '已锁定 ' + rankPlan + ' 阶方案'));
+  }
+  // Some autofill tools set .value without dispatching input or change.
+  const rendered = JSON.stringify(values());
+  captures.set(draftKey, () => {
+    if (JSON.stringify(values()) !== rendered) remember();
+  });
+  for (const f of [name, aliases, notes, initial].filter(Boolean)) {
+    f.control.addEventListener('input', remember);
+    f.control.addEventListener('change', remember);
   }
   box.append(actionButton(profile ? '保存角色修改' : '添加角色', async () => {
     if (!name.control.value.trim()) throw new Error('请填写角色主名');
@@ -115,9 +134,13 @@ export function coopNodeStatus(node) {
   return node.status === 'available' ? '可前往' : '迷雾';
 }
 
-function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter) {
-  body.append(profileForm(null, dispatch));
-  if (!characters.length) body.append(el('p', 'coop-muted', '本聊天尚未添加剧情人物。'));
+function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures) {
+  const create = profileForm(null, dispatch, drafts, captures);
+  if (!characters.length) {
+    create.open = true;
+    body.append(el('p', 'coop-muted', '本聊天尚未添加剧情人物。'));
+  }
+  body.append(create, el('small', 'coop-muted', '角色在本聊天生效。互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。'));
   for (const p of characters) {
     const node = nodes.find(n => n.coop.characterId === p.id);
     const box = card(p.name);
@@ -131,6 +154,7 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
     meter.max = 100;
     meter.value = p.affinity;
     box.append(row, meter, el('small', null, next === undefined ? '已达最高阶' : '下一阶门槛 ' + next));
+    if (p.locked) box.append(el('small', 'coop-muted', '已到升阶门槛。好感增减只记入历史，完成本阶事件后恢复变化。'));
     if (node) {
       const state = coopNodeStatus(node);
       box.append(el('p', null, '已编入本章第 ' + (node.layer + 1) + ' 层 · ' + state),
@@ -144,11 +168,12 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
     const confirm = actionButton('确认删除角色', () => dispatch({ type: 'delete', id: p.id }), '已删除角色');
     confirm.classList.add('sg-danger');
     remove.append(el('p', null, '从当前聊天的 Coop 档案中移除「' + p.name + '」。'), confirm);
-    box.append(profileForm(p, dispatch), remove);
+    box.append(profileForm(p, dispatch, drafts, captures), remove);
     body.append(box);
     if (p.id === focusCharacter) {
       box.tabIndex = -1;
       box.focus();
+      box.scrollIntoView?.({ block: 'nearest' });
     }
   }
 }
@@ -179,15 +204,19 @@ function eventPage(body, coop, nodes, current, board, queue, actions, dispatch, 
   const box = card(e.characterName + ' · Rank ' + e.targetRank + ' · ' + (current.title || capsule?.title || '羁绊事件'));
   box.append(el('p', null, coopNodeStatus(current) + ' · 已演 ' + e.turnsPlayed + '/' + e.totalTurns + ' 轮'));
   if (e.stage) box.append(el('p', null, '当前阶段 · ' + (stageNames[e.stage] || e.stage)));
-  if (e.confirmedRelationship) {
+  if (e.confirmedRelationship)
     box.append(el('p', null, '已确认关系 · ' + relationshipNames[e.confirmedRelationship]));
-    if (e.status === 'active' && e.turnsPlayed >= e.totalTurns)
-      box.append(el('small', null, '可核对当前楼层正文并补齐归档。'));
-  }
   const confirmation = relationshipBar(current, dispatch);
   if (confirmation) box.append(confirmation);
   if (e.status === 'active') {
-    box.append(archiveButton('核对并补齐归档', e, dispatch));
+    const line = el('div', 'coop-line');
+    if (e.confirmedRelationship && e.requiresRelationship && e.playerResponded)
+      line.append(actionButton('撤销确认并重新选择', () =>
+        dispatch({ type: 'reconsider', id: e.characterId }), '已撤销确认，请重新选择关系'));
+    if (e.confirmedRelationship && e.turnsPlayed >= e.totalTurns)
+      line.append(el('small', null, '可核对当前楼层正文并补齐归档。'));
+    line.append(archiveButton('核对并补齐归档', e, dispatch));
+    box.append(line);
     const retry = fold('核对失败并重试同阶');
     const reason = field('本次失败的实际后果', 'textarea', '');
     retry.append(reason.wrap, actionButton('核对失败并记录', () => {
@@ -199,7 +228,8 @@ function eventPage(body, coop, nodes, current, board, queue, actions, dispatch, 
     const extra = field('额外要求（可留空）', 'textarea', '');
     regenerate.append(extra.wrap, actionButton('生成未演部分', () =>
       dispatch({ type: 'regenerate', id: e.characterId, extra: extra.control.value.trim() }), '已重新生成未演部分'));
-    box.append(retry, regenerate);
+    box.append(retry);
+    if (e.turnsPlayed < e.totalTurns) box.append(regenerate);
   }
   const boon = board.flags.find(f => f.id === e.boonId);
   box.append(el('p', null, '羁绊筹码 · ' + (boon?.text ?? (e.status === 'completed' ? e.boonHint || '已写入棋盘' : '尚未兑现'))));
@@ -260,12 +290,52 @@ function historyPage(body, characters, view, dispatch, refresh) {
   const logs = (p.affinityLog ?? []).slice(-30).reverse();
   const description = l => '第 ' + l.floor + ' 楼 · ' + (l.frozen ? '锁定，已跳过' : (l.delta > 0 ? '+' : '') + l.delta) +
     ' · 好感 ' + l.affinity + '/100 · ' + l.reason;
-  for (const l of logs) changes.append(el('p', null, description(l)));
+  for (const l of logs) {
+    changes.append(el('p', null, description(l)));
+    if (l.frozen && Number.isSafeInteger(l.proposed))
+      changes.append(el('small', 'coop-muted', '裁判建议 ' + (l.proposed > 0 ? '+' : '') + l.proposed + '，实际变化 0'));
+  }
   if (!logs.length) changes.append(el('p', 'coop-muted', '暂无好感变化记录。'));
   const recent = fold('最近互动处理');
   recent.append(el('p', null, logs.length ? description(logs[0]) : '尚无互动。'));
   changes.append(recent);
   body.append(failures, changes);
+}
+
+function downloadRoster(json, name) {
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  const link = el('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
+}
+
+function showRestorePreview(panel, before, after, download, confirm) {
+  const old = before.characters, next = after.characters;
+  const added = Object.values(next).filter(c => !Object.hasOwn(old, c.id));
+  const removed = Object.values(old).filter(c => !Object.hasOwn(next, c.id));
+  const changed = Object.values(next).filter(c => Object.hasOwn(old, c.id) &&
+    JSON.stringify([old[c.id], before.capsules[c.id]]) !== JSON.stringify([c, after.capsules[c.id]]));
+  panel.replaceChildren(el('strong', null, '确认替换本聊天的 Coop 档案'),
+    el('p', null, '角色 ' + Object.keys(old).length + ' → ' + Object.keys(next).length +
+      ' 人。恢复会替换角色、好感、归档与事件企划，可能撤下不再符合条件的羁绊格。'));
+  for (const [label, list] of [['新增', added], ['更新', changed], ['移除', removed]]) {
+    if (!list.length) continue;
+    const names = list.map(c => {
+      if (list !== changed) return c.name;
+      const prev = old[c.id];
+      return (prev.name === c.name ? c.name : prev.name + ' → ' + c.name) +
+        '（Rank ' + prev.rank + ' → ' + c.rank + '，好感 ' + prev.affinity + ' → ' + c.affinity + '）';
+    });
+    panel.append(el('p', null, label + ' ' + list.length + ' 人 · ' + names.join('、')));
+  }
+  const approve = actionButton('确认恢复', confirm);
+  approve.classList.add('sg-danger');
+  const line = el('div', 'coop-line');
+  line.append(actionButton('先下载当前备份', download),
+    button('取消恢复', () => panel.replaceChildren()), approve);
+  panel.append(line);
 }
 
 function settingsPage(body, snapshot, settings, actions, dispatch) {
@@ -285,26 +355,34 @@ function settingsPage(body, snapshot, settings, actions, dispatch) {
   }
   const backup = card('当前聊天 Coop 档案');
   const restore = field('恢复同聊天档案', 'file');
+  const preview = el('div', 'coop-fold');
+  const download = async name => downloadRoster(await actions.coop({ type: 'export' }), name);
+  preview.setAttribute('aria-live', 'polite');
   restore.control.accept = 'application/json,.json';
   restore.control.addEventListener('change', async () => {
     const file = restore.control.files?.[0];
     if (!file) return;
+    preview.replaceChildren();
+    restore.control.disabled = true;
     try {
-      await dispatch({ type: 'import', text: await file.text() });
-      notice('已恢复当前聊天档案');
+      const text = await file.text();
+      if (!preview.isConnected) return;
+      const restoreFile = async () => {
+        await dispatch({ type: 'import', text });
+        notice('已恢复当前聊天档案');
+      };
+      // The extension host provides ownership and full data validation before
+      // preview. Standalone renderers may instead provide their own import UI.
+      if (!actions.previewCoopImport) return await restoreFile();
+      const incoming = actions.previewCoopImport(text);
+      showRestorePreview(preview, snapshot.coop, incoming,
+        () => download('StoryGrid-Coop-before-restore-' + Date.now() + '.json'), restoreFile);
     }
     catch (error) { notice(error?.message || String(error)); }
-    finally { restore.control.value = ''; }
+    finally { restore.control.value = ''; restore.control.disabled = false; }
   });
-  backup.append(actionButton('导出当前聊天 Coop 档案', async () => {
-    const json = await actions.coop({ type: 'export' });
-    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-    const link = el('a');
-    link.href = url;
-    link.download = 'StoryGrid-Coop.json';
-    document.body.append(link);
-    try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
-  }, '已导出当前聊天档案'), restore.wrap);
+  backup.append(actionButton('导出当前聊天 Coop 档案', () => download('StoryGrid-Coop.json'),
+    '已导出当前聊天档案'), restore.wrap, preview);
   const diagnostics = fold('运行状态与诊断');
   const characters = Object.values(snapshot.coop?.characters ?? {});
   const rollback = snapshot.staleSettlement, saveError = actions.lastSaveError?.();
@@ -312,7 +390,7 @@ function settingsPage(body, snapshot, settings, actions, dispatch) {
     el('p', null, '角色 ' + characters.length + ' 人 · 锁定 ' + characters.filter(p => p.locked).length + ' 人'),
     el('p', null, '回退记录 · ' + (rollback ? '第 ' + (rollback.index + 1) + ' 楼结算待更新' : '当前无待更新结算')));
   if (saveError) diagnostics.append(el('p', null, '最近保存异常 · 第 ' + saveError.floor + ' 楼 · ' +
-    (saveError.rolledBack ? '已回滚' : '待刷新核对') + ' · ' + saveError.message));
+    (saveError.confirmedMissing ? '已核对未写入' : saveError.rolledBack ? '已回滚' : '待刷新核对') + ' · ' + saveError.message));
   const raw = fold('原始 JSON');
   raw.append(el('pre', null, JSON.stringify({ coop: snapshot.coop ?? {}, staleSettlement: rollback, saveError, revision: snapshot.revision }, null, 2)));
   diagnostics.append(raw);
@@ -336,13 +414,33 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
   body.classList.add('sg-coop');
   body.append(nav);
   const chat = actions.chatKey?.();
+  if (view.draftOwner !== chat) {
+    view.drafts = new Map();
+    view.draftOwner = chat;
+  }
+  const drafts = view.drafts ??= new Map();
   async function dispatch(action) {
     if (actions.chatKey?.() !== chat) throw new Error('聊天已切换，请在当前聊天中重新打开表单');
     const result = await actions.coop(action);
+    if (view.drafts === drafts && ['add', 'edit', 'delete', 'import'].includes(action.type)) {
+      if (action.type === 'import') drafts.clear();
+      else {
+        const key = action.id ?? null;
+        view.captureDrafts?.(key);
+        drafts.delete(key);
+      }
+      delete view.captureDrafts;
+    }
     if (actions.chatKey?.() === chat) refresh();
     return result;
   }
-  if (view.tab === 'roles') rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter);
+  if (view.tab === 'roles') {
+    const captures = new Map();
+    view.captureDrafts = except => {
+      for (const [key, save] of captures) if (key !== except) save();
+    };
+    rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures);
+  }
   if (view.tab === 'event') eventPage(body, coop, nodes, current, board, queue, actions, dispatch, locate);
   if (view.tab === 'history') historyPage(body, characters, view, dispatch, refresh);
   if (view.tab === 'settings') settingsPage(body, snapshot, settings, actions, dispatch);

@@ -1,6 +1,6 @@
 import { prepareBoard } from './board.js';
 import { applyCoopControl, settleBoard, transition } from './transitions.js';
-import { object } from './types.js';
+import { id, object, string } from './types.js';
 
 import { applyAffinity, applyCoopAction, archiveCoop, emptyCoop, queuedCoop, reconcileCoopSlots } from './coop-model.js';
 
@@ -17,13 +17,35 @@ export function metadata(message) {
   if (Number.isInteger(i)) {
     const selected = message.swipe_info?.[i]?.extra?.storyGridMap;
     if (selected?.swipe === i) return selected;
+    // ST splices swipes and swipe_info together. A surviving record can move
+    // left while the extension is disabled, so its stored index is a hint.
+    // Never import a previous slot's extra into an empty/new swipe. Keep
+    // replay read-only; the next write updates the index and stamps an ID.
+    if (selected) {
+      if (Number.isInteger(selected.swipe) && selected.swipe > i && i >= 0 &&
+          typeof message.swipes?.[i] === 'string') {
+        const original = message.swipe_info?.[selected.swipe]?.extra?.storyGridMap;
+        if (original && (selected.branchId ? original.branchId === selected.branchId
+          : JSON.stringify(original) === JSON.stringify(selected))) return {};
+        return { ...selected, swipe: i };
+      }
+      return {};
+    }
+    // During MESSAGE_SWIPE_DELETED the active extra may still refer to the
+    // deleted slot. An existing empty slot is authoritative.
+    if (Array.isArray(message.swipes) && message.swipe_info?.[i]) return {};
     const active = message.extra?.storyGridMap;
+    if (active && message.swipe_info?.some((info, j) => {
+      const other = info?.extra?.storyGridMap;
+      return j !== i && other && (active.branchId ? other.branchId === active.branchId : other.swipe === i);
+    })) return {};
     return active?.swipe === i ? active : {};
   }
   return message.extra?.storyGridMap ?? {};
 }
 export function writeMetadata(message, patch) {
   const value = structuredClone({ ...metadata(message), ...patch, swipe: message.swipe_id ?? 0 });
+  if (Number.isInteger(message.swipe_id)) value.branchId ??= operationId();
   message.extra = { ...message.extra, storyGridMap: value };
   if (Number.isInteger(message.swipe_id)) {
     message.swipe_info ??= [];
@@ -43,9 +65,14 @@ export function append(message, record) {
 }
 // The active swipe can change while saveChat is pending. Undo only our write
 // in each copy that still contains it, preserving concurrent metadata changes.
-export function rollbackOperation(message, swipe, id, previousTurn) {
-  for (const extra of [message.extra, message.swipe_info?.[swipe]?.extra]) {
+export function rollbackOperation(message, swipe, id, previousTurn, branchId) {
+  // A turn ID may be shared by several generated variants. On a late failure
+  // roll back only the branch that was actually written, even after a splice.
+  const info = branchId ? message.swipe_info?.find(s => s?.extra?.storyGridMap?.branchId === branchId)
+    : message.swipe_info?.[swipe];
+  for (const extra of [message.extra, info?.extra]) {
     const saved = extra?.storyGridMap;
+    if (branchId && saved?.branchId !== branchId) continue;
     if (!saved?.ops?.some(op => op.id === id)) continue;
     extra.storyGridMap = {
       ...saved, ops: saved.ops.filter(op => op.id !== id),
@@ -57,10 +84,10 @@ export function rollbackOperation(message, swipe, id, previousTurn) {
 
 // The cache and its settlement belong to one save, including when a swipe
 // changes during verification. Never revert a newer cache or unrelated fields.
-export function cacheSettlement(user, { id, base, text, result, revisedDecision }) {
+export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey }) {
   const previous = metadata(user).postCache;
   const swipe = user.swipe_id;
-  writeMetadata(user, { postCache: { id, base, text, result, ...(revisedDecision && { revisedDecision }) } });
+  writeMetadata(user, { postCache: { id, base, text, result, settlementKey, ...(revisedDecision && { revisedDecision }) } });
   return () => {
     for (const extra of [user.extra, user.swipe_info?.[swipe]?.extra]) {
       const saved = extra?.storyGridMap;
@@ -155,7 +182,9 @@ function rosterTimeline(chat, chatMetadata) {
     if (exact) next = exact;
     const preceding = positions.get(op.base) ?? positions.get(op.rosterPrevious);
     const swipe = alternate.get(op.id);
-    const swipeTip = swipe && op.rosterAfter?.map(id => positions.get(id)).find(pos => pos?.floor === swipe.floor);
+    // An edit survives deletion of the swipe on which it was made. The
+    // surviving alternative's tail still precedes the edit in that case.
+    const swipeTip = op.rosterAfter?.map(id => positions.get(id)).find(pos => pos?.floor === (swipe?.floor ?? op.rosterAt));
     const location = exact ?? (swipeTip && after(swipeTip)) ?? swipe ?? (preceding && after(preceding)) ??
       { floor: Math.max(0, Math.min(op.rosterAt ?? 0, chat.length - 1)), offset: 0 };
     entries.push({ op, exact, location: next && earlier(next, location) ? next : location });
@@ -178,8 +207,21 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
   const roster = rosterTimeline(chat, chatMetadata);
   const appliedRoster = new Set(), skippedIdle = new Set();
   const changedIdleAffinity = new Set(), releasedInvitations = new Set();
-  let boardRevision = null;
+  let boardRevision = null, rosterRevision = null;
   let coop = emptyCoop(), idleStale = null;
+  let replayWarning = null;
+  function historyAffinity(rows, floor) {
+    // Only tolerate valid deltas orphaned by a missing historical profile.
+    // Keep other participants, validate malformed rows normally and never
+    // rewrite the source journal. Restoring the profile restores its entries.
+    const valid = Array.isArray(rows) ? rows.filter(row => {
+      if (!id(row?.id) || Object.hasOwn(coop.characters, row.id) ||
+          !Number.isSafeInteger(row.delta) || !string(row.reason)) return true;
+      replayWarning ??= '第 ' + floor + ' 楼有好感记录找不到对应角色。已保留原记录，请恢复原分支或核对角色档案。';
+      return false;
+    }) : rows;
+    return applyAffinity(coop, valid, floor);
+  }
   let board = null,
     revision = null,
     lastReview = null,
@@ -198,7 +240,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
         ops.splice(offset, 0, op);
       }
     }
-    let matchedReview;
+    let matchedReview, matchedIdle = false;
     for (const op of ops) {
       const matchesBase = op.base === revision || skippedIdle.has(op.base);
       if (op.kind === 'coopCache') {
@@ -215,7 +257,10 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
           for (const row of op.affinity ?? []) changedIdleAffinity.add(row.id);
           continue;
         }
-        coop = applyAffinity(coop, op.affinity, i + 1);
+        // Older saves may contain multiple chained settlements for the same
+        // normalized body. Keep their revision chain, count the activity once.
+        if (!matchedIdle) coop = historyAffinity(op.affinity, i + 1);
+        matchedIdle = true;
         idleStale = null;
       } else if (op.kind === 'coop') {
         if (op.control) {
@@ -230,6 +275,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
           const durable = Number.isInteger(op.rosterAt);
           if (!durable && !matchesBase && staleSettlement?.index !== i || appliedRoster.has(op.id)) continue;
           appliedRoster.add(op.id);
+          rosterRevision = op.id;
           ({ board, coop } = updateRoster(board, coop, op));
           for (const move of moves) Object.assign(move, updateRoster(move.board, move.coop, op));
           // Older message-level records advanced the revision. Preserve their
@@ -303,7 +349,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
             continue;
           }
           const next = settleBoard(board, op.result);
-          coop = applyAffinity(coop, op.result.coopAffinity, i + 1);
+          coop = historyAffinity(op.result.coopAffinity, i + 1);
           coop = archiveCoop(coop, board, next, i + 1);
           board = next;
           staleSettlement = null;
@@ -314,7 +360,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
       skippedIdle.clear();
     }
   }
-  return { board, revision, lastReview, completedAt, staleSettlement, canUndo: !!moves.length,
+  return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !!moves.length,
     coop: queuedCoop(coop, board), idleStale: idleStale?.index === until ? idleStale : null };
 }
 export const foldBoardState = (chat, until, chatMetadata) => replay(chat, until, chatMetadata).board;

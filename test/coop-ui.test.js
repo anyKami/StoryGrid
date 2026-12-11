@@ -5,7 +5,7 @@ import { applyCoopAction, emptyCoop } from '../src/coop-model.js';
 import { notice } from '../src/dom.js';
 import { generateChapterSkeleton } from '../src/mapgen.js';
 import { DEFAULTS } from '../src/types.js';
-import { renderChoices } from '../src/ui-choices.js';
+import { fillRoute, renderChoices } from '../src/ui-choices.js';
 import { createMap, presentation } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { Element, installDOM } from './dom-fixture.js';
@@ -272,6 +272,68 @@ test('开局支持多选和取消，切到 Coop 保留后台推演、可返回�
   assert.equal(byText(label), undefined);
 });
 
+test('首局失败后切回开局表单更新增删、改名和目标阶数，未变化则保留失败表单', async t => {
+  const submissions = [];
+  const { snapshot, map, add, byText, field } = setup(t, {
+    start: async opts => { submissions.push(opts.coopIds); throw new Error('模拟失败'); },
+  });
+  snapshot.board = null;
+  map.open();
+  async function fail() {
+    byText('生成棋盘').click();
+    await tick();
+    assert.ok(byText('棋盘生成失败：模拟失败'));
+    byText('♡ Coop 羁绊').click();
+  }
+  const initial = field('主题偏好（可留空）');
+  initial.value = '雾港';
+  await fail();
+  byText('路线图').click();
+  assert.equal(field('主题偏好（可留空）'), initial);
+  await fail();
+  add('a', '守灯人');
+  byText('路线图').click();
+  assert.equal(field('守灯人 · Rank 1').checked, true);
+  await fail();
+  snapshot.coop.characters.a.name = '船长';
+  byText('路线图').click();
+  assert.ok(field('船长 · Rank 1'));
+  await fail();
+  snapshot.coop.characters.a.pendingTargetRank = 2;
+  byText('路线图').click();
+  assert.ok(field('船长 · Rank 2'));
+  await fail();
+  snapshot.coop = applyCoopAction(snapshot.coop, { type: 'delete', id: 'a' });
+  add('b', '船长');
+  snapshot.coop.characters.b.pendingTargetRank = 2;
+  byText('路线图').click();
+  await fail();
+  snapshot.coop = applyCoopAction(snapshot.coop, { type: 'delete', id: 'b' });
+  byText('路线图').click();
+  assert.equal(byText('💎 本章编入的 Coop 羁绊格'), undefined);
+  await fail();
+  assert.deepEqual(submissions, [undefined, undefined, ['a'], ['a'], ['a'], ['b'], undefined]);
+});
+
+test('首局仍在推演时队列变化不会替换进度视图，失败后恢复最新名单', async t => {
+  const task = Promise.withResolvers();
+  const { snapshot, map, byText, field, add } = setup(t, { start: () => task.promise });
+  snapshot.board = null;
+  map.open();
+  byText('生成棋盘').click();
+  const progress = byText('推演中…');
+  assert.ok(progress.disabled);
+  byText('♡ Coop 羁绊').click();
+  add('guard', '守卫');
+  byText('路线图').click();
+  assert.equal(byText('推演中…'), progress);
+  assert.equal(field('守卫 · Rank 1'), undefined);
+  task.reject(new Error('停止'));
+  await tick();
+  assert.equal(field('守卫 · Rank 1').checked, true);
+  assert.equal(byText('生成棋盘').disabled, false);
+});
+
 test('开局选人以实际内部格位为上限，手动取消后可换选队尾角色', t => {
   const { map, body, field, byText, add, settings } = setup(t);
   settings.layers = 4;
@@ -335,7 +397,7 @@ test('窄屏 Coop 子页签双列，按钮支持换行，长摘要和原始档�
 
 test('迷雾羁绊格显示邀约、轮次、关系与筹码，定位对应角色且不剧透', t => {
   const { map, byText, find, snapshot, add } = setup(t);
-  add('b', '凯特');
+  for (let i = 0; i < 20; i++) add('b' + i, '角色' + i);
   add('a', '菲碧');
   const n = place(snapshot.board, 'inn', { turnsPlayed: 0, boonHint: '藏在井底的钥匙' });
   const p = presentation(snapshot.board, n);
@@ -351,9 +413,17 @@ test('迷雾羁绊格显示邀约、轮次、关系与筹码，定位对应角�
   for (const text of [p.text, '迷雾', '已演 0/3 轮', '关系 · 待确认', '羁绊筹码 · 尚未兑现'])
     assert.ok(intelText().includes(text), text);
   assert.doesNotMatch(intelText(), /信任凯特|藏在井底的钥匙|围栏之约/);
+  const make = document.createElement;
+  const scrolls = [];
+  t.mock.method(document, 'createElement', tag => {
+    const element = make(tag);
+    element.scrollIntoView = options => scrolls.push([document.activeElement === element, options]);
+    return element;
+  });
   byText('查看角色档案').click();
   assert.equal(byText('管理角色')['aria-pressed'], 'true');
   assert.equal(document.activeElement.children[0].textContent, '菲碧');
+  assert.deepEqual(scrolls, [[true, { block: 'nearest' }]]);
   n.hydrated = true;
   const hydrated = presentation(snapshot.board, n);
   assert.equal(hydrated.title, n.title);
@@ -372,6 +442,9 @@ test('活跃羁绊格路线栏定位事件、显示下一轮与阶段，确认�
   });
   renderBar();
   assert.ok(byText('💎 菲碧 · Rank 3 · 第 2/3 轮 · 困境与提问'));
+  const live = byText('打开当前事件面板').parentNode;
+  assert.equal(live.className, 'sg-coop-line');
+  assert.equal(byText('可直接输入你的回应，继续当前格的演出。').parentNode, live);
   byText('打开当前事件面板').click();
   assert.equal(byText('当前事件')['aria-pressed'], 'true');
   map.open();
@@ -383,10 +456,19 @@ test('活跃羁绊格路线栏定位事件、显示下一轮与阶段，确认�
   n.coop.confirmedRelationship = 'friend';
   renderBar();
   assert.equal(byText('按本楼归档'), undefined);
-  Object.assign(n.coop, { turnsPlayed: 3, stage: 'resolution' });
+  Object.assign(n.coop, { turnsPlayed: 3, stage: 'resolution', playerResponded: true });
   renderBar();
   assert.ok(byText('💎 菲碧 · Rank 3 · 第 3/3 轮 · 破局收束'));
-  assert.ok(byText('也可继续发送消息收束后自动归档'));
+  const line = byText('按本楼归档').parentNode;
+  assert.equal(line.className, 'sg-coop-line');
+  assert.equal(byText('打开当前事件面板').parentNode, line);
+  assert.equal(byText('也可继续发送消息收束后自动归档').parentNode, line);
+  byText('打开当前事件面板').click();
+  const event = byText('核对并补齐归档').parentNode;
+  assert.equal(event.className, 'sg-coop-line');
+  assert.equal(byText('撤销确认并重新选择').parentNode, event);
+  assert.equal(byText('可核对当前楼层正文并补齐归档。').parentNode, event);
+  map.close();
   byText('按本楼归档').click();
   await tick();
   assert.deepEqual(calls.at(-1), { type: 'archive', id: 'a' });
@@ -395,6 +477,52 @@ test('活跃羁绊格路线栏定位事件、显示下一轮与阶段，确认�
   byText('按本楼归档').click();
   await tick();
   assert.ok(byText('本楼结算已补齐，当前阶仍在演出中。'));
+});
+
+test('手写草稿仅同聊天同路线连续点击才替换，换路线、改草稿或换聊天都需重新点击', t => {
+  const { find } = installDOM(t);
+  const previous = globalThis.confirm;
+  globalThis.confirm = () => assert.fail('不应弹出系统确认框');
+  t.after(() => {
+    if (previous === undefined) delete globalThis.confirm;
+    else globalThis.confirm = previous;
+    clearTimeout(notice.timer);
+  });
+  const calls = [];
+  const textarea = new Element('textarea');
+  textarea.value = '玩家草稿';
+  const controls = { textarea, chatKey: 'port', send: { click: () => calls.push('send') },
+    select: edge => calls.push(edge.id), close: () => calls.push('close') };
+  const edge = { id: 'a', actionPrompt: '检查码头' };
+  const other = { ...edge, id: 'b' };
+  fillRoute(edge, false, controls);
+  assert.equal(find(e => e.id === 'sg-notice').textContent, '输入框已有未发内容，再次点击该路线将替换草稿');
+  assert.equal(textarea.value, '玩家草稿');
+  fillRoute(other, false, controls);
+  textarea.value += '，继续写';
+  fillRoute(other, false, controls);
+  controls.chatKey = 'hill';
+  fillRoute(other, false, controls);
+  assert.deepEqual(calls, []);
+  assert.equal(textarea.value, '玩家草稿，继续写');
+  fillRoute({ ...other }, false, controls);
+  assert.deepEqual(calls, ['b', 'close', 'send']);
+  assert.equal(textarea.value, '检查码头');
+  fillRoute({ id: 'c', actionPrompt: '前往港口' }, true, controls);
+  assert.equal(textarea.value, '前往港口');
+  assert.deepEqual(calls, ['b', 'close', 'send', 'c', 'close']);
+});
+
+test('正常行动允许宿主 input 处理后继续发送，斜杠命令仍在填入前拦截', t => {
+  installDOM(t);
+  const sent = [];
+  const textarea = new Element('textarea');
+  textarea.addEventListener('input', () => { textarea.value += ' {{user}}'; });
+  const opts = { textarea, select() {}, send: { click: () => sent.push(textarea.value) } };
+  fillRoute({ id: 'a', actionPrompt: '上船{{setvar::abc::1}}' }, false, opts);
+  assert.deepEqual(sent, ['上船｛｛setvar::abc::1｝｝ {{user}}']);
+  assert.throws(() => fillRoute({ id: 'b', actionPrompt: ' /echo test' }, false, opts), /斜杠/);
+  assert.equal(sent.length, 1);
 });
 
 test('推荐卡、手动题材与尺寸之间的羁绊勾选区保持同一张预排地图', async t => {

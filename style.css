@@ -641,7 +641,9 @@
   display: block;
 }
 .sg-hidden-badge {
-  color: var(--sg-flavor);
+  color: var(--sg-ink);
+  border-inline-start: 3px solid var(--sg-flavor);
+  padding-inline-start: 6px;
 }
 .sg-route-foot {
   justify-content: space-between;
@@ -908,7 +910,7 @@
   border-top: 1px solid var(--sg-line);
   padding-top: 8px;
 }
-.sg-delete-role .sg-danger {
+.sg-coop .sg-danger {
   color: color-mix(in srgb, #cf3038 55%, var(--sg-ink));
   border: 1px solid currentColor;
   border-radius: 6px;
@@ -933,6 +935,34 @@
 .sg-coop-confirm {
   border-inline-start: 3px solid #d484a6;
 }
+.sg-map-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin-block: 4px;
+}
+.sg-map-panel > .sg-text-button {
+  display: block;
+  margin: 4px 0 0 auto;
+}
+.sg-map-panel .sg-intel {
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+.sg-chapter-summary,
+.sg-intel .sg-action-preview {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--sg-accent) 9%, transparent);
+  border-inline-start: 3px solid var(--sg-accent);
+  white-space: pre-wrap;
+}
+.sg-rec-card:disabled[data-selected='true'] {
+  opacity: 1;
+}
 .sg-node[data-type='coop'] .sg-node-icon {
   filter: drop-shadow(0 0 3px color-mix(in srgb, var(--sg-type) 60%, transparent));
 }
@@ -945,4 +975,36 @@
   .sg-coop-confirm > strong {
     flex-basis: 100%;
   }
+  .sg-modal .sg-map-scroll { max-height: min(420px, 43dvh); }
+  .sg-map-panel {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--sg-paper);
+    box-shadow: 0 -6px 12px #0001;
+  }
+  .sg-map-panel .sg-intel {
+    max-height: 29dvh;
+    overflow-y: auto;
+    padding: 10px 12px;
+  }
+  .sg-map-panel .sg-text-button, .sg-map-tools .sg-text-button {
+    color: var(--sg-ink);
+    font-size: 13px;
+  }
+  .sg-route-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
+  .sg-route-card .sg-edit {
+    position: static;
+    justify-self: end;
+    font-size: 13px;
+    min-height: 44px;
+    padding-inline: 14px;
+    margin: 0 8px 8px;
+  }
+  .sg-route-card .sg-route-go strong { padding-right: 0; }
 }

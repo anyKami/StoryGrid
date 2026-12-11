@@ -54,7 +54,12 @@ export function applyCoopAction(before, action) {
     const names = new Set([data.name, ...data.aliases].map(nameKey));
     check(!Object.values(state.characters).some(other => other.id !== data.id &&
       [other.name, ...other.aliases].some(name => names.has(nameKey(name)))), '姓名或别名已由其他角色使用');
-    if (c) Object.assign(c, data);
+    if (c) {
+      // Keep the ID for legacy history. Active nodes own a separate, frozen copy.
+      if (state.capsules[c.id] && (c.name !== data.name || c.notes !== data.notes ||
+          JSON.stringify(c.aliases) !== JSON.stringify(data.aliases))) state.capsules[c.id].stale = true;
+      Object.assign(c, data);
+    }
     else {
       const entry = { ...data, affinity: data.initialAffinity, rank: 0, locked: false, pendingTargetRank: null,
         relationship: '', summaries: [], failures: [], affinityLog: [] };
@@ -76,8 +81,11 @@ export function applyCoopAction(before, action) {
       check(item && object(edit) && ['summary','choice','result','change'].every(k => string(edit[k])) &&
         ['openThreads','resolvedThreads'].every(k => Array.isArray(edit[k]) && edit[k].every(string)),
         '请选择已归档的阶级并补全摘要');
-      for (const key of ['summary','choice','result','change','openThreads','resolvedThreads'])
+      for (const key of ['summary','choice','result','change','openThreads','resolvedThreads']) {
+        if (state.capsules[c.id] && JSON.stringify(item[key]) !== JSON.stringify(edit[key]))
+          state.capsules[c.id].stale = true;
         item[key] = structuredClone(edit[key]);
+      }
     } else throw new Error('未知羁绊操作');
   }
   return state;
@@ -99,6 +107,8 @@ export function applyAffinity(before, rows, floor) {
     check(id(row?.id) && Object.hasOwn(state.characters, row.id) && !seen.has(row.id) &&
       Number.isSafeInteger(row.delta) && string(row.reason), '好感角色、变化量或原因无效');
     seen.add(row.id);
+    // A reported zero means no interaction. Frozen non-zero proposals still matter.
+    if (row.delta === 0) continue;
     const c = state.characters[row.id], frozen = c.locked, previous = c.affinity;
     if (!frozen) {
       c.affinity = Math.max(0, Math.min(100, previous + row.delta));
@@ -183,8 +193,19 @@ export function exportCoop(state, owner) {
 }
 export function importCoop(text, owner) {
   const file = JSON.parse(text);
-  check(file?.format === 'storygrid-coop-1' && string(owner) && file.owner === owner, '只能恢复当前聊天导出的羁绊档案');
+  check(file?.format === 'storygrid-coop-1' && string(owner) && string(file.owner) &&
+    (file.owner === owner || legacyGroupOwner(file.owner, owner)), '只能恢复当前聊天导出的羁绊档案');
   return validatedCoop(file.data);
+}
+
+// Older group exports included the current speaker. Personal chats remain exact matches.
+function legacyGroupOwner(saved, current) {
+  try {
+    const a = JSON.parse(saved), b = JSON.parse(current);
+    return Array.isArray(a) && a.length === 3 && Array.isArray(b) && b.length === 3 &&
+      (string(b[0]) || Number.isSafeInteger(b[0])) && b[1] === null && string(b[2]) &&
+      a[0] === b[0] && a[2] === b[2] && string(a[1]);
+  } catch { return false; }
 }
 
 // Removing a roster entry can release a scheduled invitation, including the

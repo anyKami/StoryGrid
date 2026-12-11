@@ -230,6 +230,7 @@ export const DEFAULTS = {
   endings: 0,
   character: true,
   lore: true,
+  nativeLoreScan: true,
   recent: 12,
   chars: 30000,
 };
@@ -241,6 +242,11 @@ export function object(v) {
 }
 export function string(v) {
   return typeof v === 'string' && Boolean(v.trim());
+}
+// Host prompt assembly and the chat input both run macro expansion. Treat
+// generated text (including historical snapshots) as data at these boundaries.
+export function inertModelText(value) {
+  return String(value ?? '').replaceAll('{{', '｛｛').replaceAll('}}', '｝｝').replaceAll('<%', '＜%');
 }
 // Call only on a private copy of model output. Never coerce required values.
 export function dropBlank(v, optional) {

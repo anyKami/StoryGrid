@@ -80,8 +80,7 @@ export function endpoint(value, resource = 'chat/completions') {
     ['http:', 'https:'].includes(url.protocol) &&
       !url.username &&
       !url.password &&
-      !url.search &&
-      !url.hash,
+      !url.href.includes('#'),
     '请填写有效的 OpenAI 兼容 API 地址',
   );
   const base = url.pathname.replace(/\/+$/, '').replace(/\/(?:chat\/completions|models)$/, '');
@@ -166,7 +165,6 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
       method: 'POST',
       signal: requestSignal,
       credentials: 'omit',
-      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         ...(key ? { Authorization: 'Bearer ' + key } : {}),
@@ -205,7 +203,6 @@ export async function listModels(s, signal, fetcher = globalThis.fetch) {
       method: 'GET',
       signal: requestSignal,
       credentials: 'omit',
-      redirect: 'error',
       headers: key ? { Authorization: 'Bearer ' + key } : {},
     });
     await checkResponse(response, '读取模型列表失败');

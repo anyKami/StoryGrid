@@ -159,6 +159,9 @@ export function renderSettings(container, s, {
     const model = field('模型名', 'text', s.model, { placeholder: '也可手动填写' });
     const status = el('small', 'model-status');
     status.setAttribute('role', 'status');
+    url.addEventListener('change', () => {
+      if (key.value.trim()) status.textContent = '已变更 API 地址，请确认当前密钥适用于新地址。';
+    });
     let ids = [];
     function updatePicker() {
       const prompt = el('option', null, ids.length ? '选择模型' : '请先读取模型');
@@ -296,6 +299,8 @@ export function renderSettings(container, s, {
       save();
     }),
     button('恢复此题材全部格子默认词', () => {
+      if (typeof globalThis.confirm === 'function' &&
+          !globalThis.confirm('确定恢复「' + getGenre(genre.value).name + '」的全部格子默认词？该题材的自定义导演词将被清除。')) return;
       delete s.genreTemplates?.[genre.value];
       populate();
       save();
@@ -323,6 +328,8 @@ export function renderSettings(container, s, {
   }
   add(chapter, 'character', '读取角色卡', 'checkbox');
   add(chapter, 'lore', '读取激活的世界书', 'checkbox');
+  add(chapter, 'nativeLoreScan', '使用酒馆原生世界书扫描（高级）', 'checkbox');
+  chapter.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。'));
   add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
   add(chapter, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
 }

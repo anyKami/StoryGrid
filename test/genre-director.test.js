@@ -192,7 +192,7 @@ test('旧档仍可回放 2 含 1 隐藏和 3 含 2 隐藏，公开保底不依�
   assert.throws(() => validateBoardGraph(board), /至少一个公开终点/);
 });
 
-test('七列长篇仅补写遗漏的终点字段，保留已有标题和路线', async () => {
+test('七列长篇仅补写遗漏的终点字段，忽略回显的完整终点，保留已有标题和路线', async () => {
   const { director, model } = directorMock();
   let omitted, partial, intact, title, intactScene;
   model.answer = prompt => {
@@ -201,7 +201,11 @@ test('七列长篇仅补写遗漏的终点字段，保留已有标题和路线',
       assert.ok(!prompt.includes(intact));
       assert.match(prompt, /同章各终点.*含隐藏终点.*不同的阶段成果或取舍/);
       assert.deepEqual(promptData(prompt, '已写好的公开终点：'), [intactScene]);
-      return { note: '已补写', nodes: { [omitted]: { title: '归潮', situation: '渡船返航。', score: 3 }, [partial]: { situation: '钟声停了。' } } };
+      return { note: '已补写', nodes: {
+        [omitted]: { title: '归潮', situation: '渡船返航。', score: 3 },
+        [partial]: { situation: '钟声停了。' },
+        [intact]: { ...intactScene, title: '不得覆盖原终点' },
+      } };
     }
     const map = promptSkeleton(prompt);
     const writing = writeSkeleton(map);
@@ -219,7 +223,43 @@ test('七列长篇仅补写遗漏的终点字段，保留已有标题和路线',
   assert.equal(board.nodes[partial].title, title);
   assert.equal(board.nodes[partial].situation, '钟声停了。');
   assert.match(board.nodes[intact].title, /^终点/);
+  assert.equal(board.nodes[intact].title, intactScene.title);
   assert.equal(validateBoardGraph(board), true);
+});
+
+test('推演中切换连接不作废结果，终点补写沿用原连接，下一次推演采用新设置', async () => {
+  const first = { mode: 'custom', url: 'https://a.invalid/v1', model: 'A', key: 'test-a' };
+  const second = { mode: 'custom', url: 'https://b.invalid/v1', model: 'B', key: 'test-b' };
+  const settings = { ...DEFAULTS, ...first };
+  const calls = [];
+  let id;
+  const director = createDirector(() => ({ chat: [] }), () => settings, async (_, s, prompt) => {
+    const { mode, url, model, key } = s;
+    calls.push({ mode, url, model, key });
+    if (calls.length === 2) return { nodes: { [id]: { title: '归航' } } };
+    const map = promptSkeleton(prompt);
+    const answer = writeSkeleton(map);
+    if (calls.length === 1) {
+      [id] = map.endingNodeIds;
+      delete answer.nodes[id].title;
+      Object.assign(settings, second);
+    }
+    return answer;
+  });
+  const options = { layers: 4, endings: 2, seed: 12 };
+  const board = await director.start(options);
+  assert.equal(board.nodes[id].title, '归航');
+  await director.start(options);
+  assert.deepEqual(calls, [first, first, second]);
+});
+
+test('推演已被主动取消时仍丢弃迟到的完整响应', async () => {
+  const controller = new AbortController();
+  const director = createDirector(() => ({ chat: [] }), () => DEFAULTS, async (_, _s, prompt) => {
+    controller.abort();
+    return chapterAnswer(prompt);
+  });
+  await assert.rejects(director.start({ layers: 4, endings: 2 }, controller.signal), { name: 'AbortError' });
 });
 
 test('开局拒绝遗漏近景、行动正文和模型擅改拓扑', async () => {

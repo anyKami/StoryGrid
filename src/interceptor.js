@@ -1,6 +1,6 @@
-import { append, cacheSettlement, metadata, operationId, replay, tailAllowsSettlement, writeMetadata } from './state.js';
+import { append, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, tailAllowsSettlement, writeMetadata } from './state.js';
 import { playerAction } from './director.js';
-import { buildPrompt } from './prompt.js';
+import { buildPrompt, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
@@ -121,6 +121,7 @@ function relatedDraft(original, draft, destination) {
 
 export function createEngine({
   context,
+  chatKey = ctx => ctx.chatId,
   settings,
   director,
   inject,
@@ -130,6 +131,7 @@ export function createEngine({
   onPersistenceError = () => {},
   onSettlementError = () => {},
   persistSettlement,
+  persistOrdinary,
   onStale = () => {},
   uid = operationId,
 }) {
@@ -139,6 +141,23 @@ export function createEngine({
     settlement = null,
     continuation = null;
   const lastUser = (chat) => chat.findLastIndex((m) => m.is_user && !m.is_system);
+  // Host mounts use a per-chat transaction for ordinary writes too. Keep the
+  // standalone engine atomic without imposing readback on zero-delta turns.
+  async function saveLocal(_ctx, reply, _index, op, user, turn) {
+    const swipe = reply.swipe_id, previous = metadata(reply);
+    if (op) append(reply, op);
+    if (turn) writeMetadata(reply, { turn });
+    const branchId = metadata(reply).branchId;
+    const undoCache = user && op?.kind === 'settle' ? cacheSettlement(user, op) : null;
+    try {
+      if (await save() === false) throw Error('棋盘保存失败');
+    } catch (error) {
+      undoCache?.();
+      if (op && !previous.ops?.some(row => row.id === op.id))
+        rollbackOperation(reply, swipe, op.id, previous.turn, branchId);
+      throw error;
+    }
+  }
   function cancelSettlement() {
     settlement?.controller.abort();
     settlement = null;
@@ -156,7 +175,7 @@ export function createEngine({
     const ctx = context();
     const { board, revision } = replayContext(ctx);
     selection = {
-      chatId: ctx.chatId,
+      chatId: chatKey(ctx),
       base: revision,
       edgeId: edge.id,
       actionPrompt: edge.actionPrompt,
@@ -166,7 +185,7 @@ export function createEngine({
     };
   }
   function selectedEdge(board, revision) {
-    return board && selection?.locked && selection.chatId === context().chatId && selection.base === revision
+    return board && selection?.locked && selection.chatId === chatKey(context()) && selection.base === revision
       ? (routes(board).find((e) => e.id === selection.edgeId) ?? null)
       : null;
   }
@@ -192,8 +211,8 @@ export function createEngine({
     const entry =
       (selected?.base === base && selected.input === user?.mes ? selected : null) ||
       (receipt?.base === base && receipt.input === user?.mes ? receipt : null);
-    pending = entry ? { entry, user, chatId: ctx.chatId } : null;
-    inject(entry?.prompt ?? '');
+    pending = entry ? { entry, user, chatId: chatKey(ctx) } : null;
+    inject(readPromptSnapshot(entry));
   }
   function captureContinuation(ctx) {
     const index = ctx.chat.length - 1, reply = ctx.chat[index];
@@ -207,7 +226,7 @@ export function createEngine({
     const ownsRevision = commitTurn ? state.revision === entry.base && !state.staleSettlement :
       info.ops.slice(info.ops.findIndex(op => op.id === entry.op.id)).some(op => op.id === state.revision);
     if (!ownsRevision || replayContext(ctx, index - 1).revision !== entry.base) return null;
-    return { entry, user, chatId: ctx.chatId, reply, index, swipe: reply.swipe_id ?? 0,
+    return { entry, user, chatId: chatKey(ctx), reply, index, swipe: reply.swipe_id ?? 0,
       operations: operationIds(reply), commitTurn };
   }
   async function intercept(type = 'normal', dryRun = false) {
@@ -247,12 +266,12 @@ export function createEngine({
       inject('');
       return;
     }
-    const chatId = ctx.chatId,
+    const chatId = chatKey(ctx),
       input = user.mes;
     const existing = metadata(user).receipt;
     if (existing?.base === revision && existing.input === input) {
       pending = { entry: existing, user, chatId };
-      inject(existing.prompt);
+      inject(readPromptSnapshot(existing));
       return;
     }
     if (inflight?.user === user && inflight.base === revision && inflight.input === input)
@@ -263,7 +282,7 @@ export function createEngine({
     const current = () =>
       !signal.aborted &&
       settings().enabled &&
-      context().chatId === chatId &&
+      chatKey(context()) === chatId &&
       context().chat.at(-1) === user &&
       user.mes === input &&
       replayContext(context()).revision === revision;
@@ -287,12 +306,14 @@ export function createEngine({
         }
       }
       if (!current()) return;
-      const entry = { base: revision, input, prompt, op };
+      const entry = { base: revision, input, prompt, op, promptFieldsClean: true };
       writeMetadata(user, { receipt: entry });
       pending = { entry, user, chatId };
       inject(prompt);
       try {
-        await save();
+        // A receipt is also the recovery snapshot for a failed stream. Keep
+        // it in memory and retry it with the delivered reply on a write error.
+        if (await save() === false) throw Error('裁判快照保存失败，收到正文后将再次保存');
       } catch (error) {
         onPersistenceError(error);
       }
@@ -324,7 +345,7 @@ export function createEngine({
         !signal.aborted &&
         settings().enabled &&
         (settings().postTurn || requiredForEvent) &&
-        c.chatId === chatId &&
+        chatKey(c) === chatId &&
         c.chat.length === index + 1 &&
         c.chat[index] === reply &&
         (reply.swipe_id ?? 0) === swipe &&
@@ -339,32 +360,29 @@ export function createEngine({
     changed();
     async function run() {
       try {
-        await savedTurn;
+        if (await savedTurn === false) return;
         if (!current()) return;
         const cache = metadata(user).postCache;
         const { chat, chatMetadata } = context();
         const resolved = await settleText({
           chat, chatMetadata, index, user, board, base, text, director, signal, current,
-          cache: cache?.base === base && cache.text === text ? cache : null,
+          cache: cache?.base === base && sameSettlementText(cache.text, text) ? cache : null,
           recheck: Boolean(task.operations),
         });
         if (!resolved || !current()) return;
         const op = { kind: 'settle', id: uid(), base, text, ...resolved };
-        if (persistSettlement && (requiredForEvent || op.result.coopAffinity?.some(row => row.delta !== 0))) {
-          await persistSettlement(context(), reply, index, op, user);
-          if (selection?.chatId === chatId && selection.base === base) selection.base = op.id;
-          return;
-        }
-        append(reply, op);
-        cacheSettlement(user, op);
+        const verify = requiredForEvent || op.result.coopAffinity?.some(row => row.delta !== 0);
+        const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
+        await persist(context(), reply, index, op, user);
         if (selection?.chatId === chatId && selection.base === base) selection.base = op.id;
-        try {
-          await save();
-        } catch (error) {
-          onPersistenceError(error);
-        }
       } catch (error) {
-        if (current()) onSettlementError(error);
+        // A readback failure intentionally retains the new revision. current()
+        // compares against the old revision and would suppress this warning.
+        if (error?.unverified) {
+          const c = context();
+          if (chatKey(c) === chatId && c.chat[index] === reply && (reply.swipe_id ?? 0) === swipe)
+            onPersistenceError(error);
+        } else if (current()) onSettlementError(error);
       } finally {
         if (settlement?.controller === controller) {
           settlement = null;
@@ -383,7 +401,7 @@ export function createEngine({
     if (type === 'continue' || type === 'appendFinal') {
       const task = continuation;
       continuation = null;
-      if (!task || task.chatId !== ctx.chatId || task.reply !== reply || task.index !== index ||
+      if (!task || task.chatId !== chatKey(ctx) || task.reply !== reply || task.index !== index ||
         (reply.swipe_id ?? 0) !== task.swipe || task.operations !== operationIds(reply) ||
         task.user !== ctx.chat[lastUser(ctx.chat.slice(0, index))] || task.entry.input !== task.user.mes ||
         replayContext(ctx, index - 1).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
@@ -401,7 +419,7 @@ export function createEngine({
     const task = pending;
     if (!reply || reply.is_user || reply.is_system || !task) return;
     const user = ctx.chat[lastUser(ctx.chat.slice(0, index))];
-    if (task.chatId !== ctx.chatId || task.user !== user || task.entry.input !== user?.mes) return;
+    if (task.chatId !== chatKey(ctx) || task.user !== user || task.entry.input !== user?.mes) return;
     const entry = task.entry;
     const before = replayContext(ctx, index - 1);
     if (before.revision !== entry.base) return;
@@ -411,33 +429,36 @@ export function createEngine({
       return;
     }
     const destination = before.board?.nodes[entry.op?.decision.target];
-    if (entry.op && persistSettlement && (activeEvent(before.board) || destination?.type === 'coop')) {
+    const verify = activeEvent(before.board) || destination?.type === 'coop';
+    const persist = (verify && persistSettlement) || persistOrdinary;
+    if (entry.op && persist) {
       const swipe = reply.swipe_id, body = reply.mes;
       try {
-        await persistSettlement(ctx, reply, index, entry.op, null, entry);
+        await persist(ctx, reply, index, entry.op, null, entry);
       } catch (error) {
-        onPersistenceError(error);
-        changed();
+        if (chatKey(context()) === task.chatId && context().chat[index] === reply) {
+          onPersistenceError(error);
+          changed();
+        }
         return;
       }
-      changed(entry.op.decision.route);
-      if (context().chatId === task.chatId && context().chat[index] === reply &&
-          reply.swipe_id === swipe && reply.mes === body)
+      if (chatKey(context()) === task.chatId && context().chat[index] === reply &&
+          reply.swipe_id === swipe && reply.mes === body) {
+        changed(entry.op.decision.route);
         beginSettlement(task, reply, index, Promise.resolve());
+      }
       return;
     }
-    if (entry.op) append(reply, entry.op);
-    writeMetadata(reply, { turn: entry });
-    changed(entry.op?.decision.route);
     // Start while the reply and its selected swipe are still the ones received.
     // Do not await the post-turn request in SillyTavern's event chain.
-    const savedTurn = (async () => {
-      try {
-        await save();
-      } catch (error) {
+    const savedTurn = saveLocal(ctx, reply, index, entry.op, null, entry).catch(error => {
+      if (chatKey(context()) === task.chatId && context().chat[index] === reply) {
         onPersistenceError(error);
+        changed();
       }
-    })();
+      return false;
+    });
+    changed(entry.op?.decision.route);
     beginSettlement(task, reply, index, savedTurn);
     await savedTurn;
   }

@@ -1,4 +1,4 @@
-import { getGenre, getNodeMeta, LAYER_RANGES, normalizeLayers } from './types.js';
+import { getGenre, getNodeMeta, inertModelText, LAYER_RANGES, normalizeLayers } from './types.js';
 import { routes, visibleEnding } from './board.js';
 import { generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
@@ -15,6 +15,17 @@ const states = {
 };
 function nodeStatus(b, n) {
   return n.hiddenEnding && !visibleEnding(b, n) ? '未解锁' : states[n.status];
+}
+
+function queuedCharacters(coop) {
+  return (coop?.pendingQueue ?? []).filter(id => Object.hasOwn(coop.characters, id));
+}
+
+function queueSignature(coop, ids = queuedCharacters(coop)) {
+  return JSON.stringify(ids.map(id => {
+    const { name, pendingTargetRank } = coop.characters[id];
+    return [id, name, pendingTargetRank];
+  }));
 }
 
 export function presentation(b, n) {
@@ -63,7 +74,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   floating.id = 'sg-float-map';
   floating.setAttribute('aria-label', '悬浮路线图');
   floating.hidden = true;
-  let collapsed = false;
+  const compact = () => !!globalThis.matchMedia?.('(max-width: 600px)').matches;
+  let collapsed = compact();
   let floatDrag = null;
   let floatPosition = null;
   let floatMoved = false;
@@ -114,6 +126,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
 
   let tab = 'map',
     selected = null,
+    pinned = false,
     drawer = null,
     scroll = null,
     oldId = null,
@@ -121,8 +134,6 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   const coopView = { tab: 'roles', character: null };
   let coopBadge = null;
   let lastChat;
-  let chapterPickerChat;
-  let hasChapterPicker = false;
   let recommendationRequest = null;
   let chapterRequest = null;
   let chapterView = null;
@@ -213,9 +224,11 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     true,
   );
   const canRecommend = () => settings().recommendChapters === true && typeof actions.recommend === 'function';
-  function chapterForm(body, board) {
+  function chapterForm(body, snapshot, changedChat) {
+    const { board, coop: roster } = snapshot;
+    const formChat = actions.chatKey?.();
     body.append(el('h3', null, '开启新剧情副本'));
-    const previous = !state().staleSettlement && chapterCarryOver(board);
+    const previous = snapshot.staleSettlement ? null : chapterCarryOver(board);
     const inherit = previous && field('继承上一章结局与未解遗留', 'checkbox', true);
     if (inherit) {
       const panel = el('section', 'inheritance');
@@ -247,10 +260,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const row = el('div', 'form-row');
     row.append(layers.wrap, width.wrap, ends.wrap);
 
-    const roster = state().coop;
-    const queue = (roster?.pendingQueue ?? []).filter(id => Object.hasOwn(roster.characters, id));
-    hasChapterPicker = queue.length > 0;
-    chapterPickerChat = actions.chatKey?.();
+    const queue = queuedCharacters(roster);
     let submitting = false;
     const picks = [];
     let pickerPanel;
@@ -312,6 +322,19 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     let batch = [];
     let visibleKey;
     let retryTitles;
+    let directionCards = [];
+    const plan = el('p', 'chapter-summary');
+    function describePlan() {
+      const chosen = picks.filter(p => p.control.checked).length;
+      const size = chosen ? plannedMap.layers : layerItems.find(([k]) => String(k) === String(layers.control.value))?.[1];
+      const title = recommended ? direction?.title : theme.control.value?.trim() || getGenre(genre.value).name;
+      plan.textContent = [title, inherit?.control.checked ? '继承上章' : '独立开局',
+        typeof size === 'number' ? size + ' 层' : size, width.control.value + ' 列',
+        chosen ? '编入 ' + chosen + ' 人，未缓存的事件将逐人生成' : null].filter(Boolean).join(' · ');
+    }
+    for (const control of [theme.control, genre, layers.control, width.control, ends.control, inherit?.control, ...picks.map(p => p.control)]) {
+      control?.addEventListener('change', describePlan);
+    }
 
     function selectionContext() {
       const current = state().board;
@@ -328,7 +351,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       submit.disabled = submitting || (recommended && !direction);
       if (inherit) inherit.control.disabled = submitting;
       for (const f of [layers, width, ends]) f.control.disabled = submitting;
+      for (const field of [theme.control, genre, rule, ...directionCards]) field.disabled = submitting;
       syncPicker();
+      describePlan();
       refresh.hidden = !recommended || !batch.length;
       refresh.disabled = submitting;
       toggle.disabled = submitting;
@@ -341,6 +366,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const grid = el('div', 'rec-grid');
       const cards = items.map(item => {
         const card = button('', () => {
+          if (submitting || formChat !== actions.chatKey?.()) return;
           direction = item;
           cards.forEach((entry, index) => {
             const selected = String(items[index] === item);
@@ -357,6 +383,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         card.append(head, el('strong', 'rec-title', item.title), el('span', 'rec-summary', item.summary));
         return card;
       });
+      directionCards = cards;
       grid.append(...cards);
       result.replaceChildren(grid);
       updateControls();
@@ -370,6 +397,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       updateControls();
     }
     async function loadRecommendations(avoidTitles) {
+      if (submitting || formChat !== actions.chatKey?.() || body.parentNode !== content) return;
       cancelRecommendation();
       const { key, options } = selectionContext();
       visibleKey = key;
@@ -410,6 +438,10 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
 
     const submit = button('生成棋盘', async () => {
       if (submitting || (recommended && !direction)) return;
+      if (formChat !== actions.chatKey?.() || body.parentNode !== content) {
+        notice('聊天已切换，请重新打开开局表单');
+        return;
+      }
       const current = state().board;
       if (recommended && selectionContext().key !== visibleKey) {
         checkRecommendationProgress();
@@ -479,6 +511,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const controls = el('div', 'form-row');
     const refresh = button('换一批推荐', () => loadRecommendations(batch.map(item => item.title)));
     const toggle = button('', () => {
+      if (submitting) return;
       recommended = !recommended;
       if (recommended) loadRecommendations();
       else {
@@ -500,7 +533,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     if (recommendEnabled) body.append(recommendation);
     body.append(manualFields);
     if (pickerPanel) body.append(pickerPanel);
-    body.append(row, generationError, generationStatus, controls);
+    body.append(row, plan, generationError, generationStatus, controls);
     checkRecommendationProgress = () => {
       if (!recommended || submitting || visibleKey === selectionContext().key) return;
       cancelRecommendation();
@@ -512,6 +545,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     };
     const view = {
       body,
+      queueSignature: queueSignature(roster, queue),
       checkProgress: checkRecommendationProgress,
       recommendationCancelled() {
         if (recommended && !submitting) showRecommendationError('剧情方向推荐已取消，请点击“重新推荐”。');
@@ -530,7 +564,10 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         if (recommended && !submitting) loadRecommendations();
       });
     }
-    if (recommended) loadRecommendations();
+    if (recommended && changedChat) {
+      visibleKey = selectionContext().key;
+      showRecommendationError('聊天已切换，请按当前进度重新推荐。');
+    } else if (recommended) loadRecommendations();
   }
   function chart(body, b, inspect) {
     const overview = !inspect;
@@ -595,7 +632,11 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const exit = exits.get(n.id);
       const role = n.type === 'ending' ? 'ending'
         : n.id === b.currentNodeId ? 'current' : exit ? 'choice' : 'token';
-      const card = overview ? el('span', 'node') : button('', () => select(n.id), 'node');
+      const card = overview ? el('span', 'node') : button('', () => {
+        pinned = true;
+        select(n.id);
+        if (compact()) showInspector(true);
+      }, 'node');
       const label = p.typeName + ' · ' + nodeStatus(b, n) + ' · ' + p.title;
       cards.set(n.id, card);
       card.dataset.nodeId = n.id;
@@ -617,7 +658,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         card.setAttribute('aria-controls', 'sg-node-intel');
         if (role !== 'token' || n.coop) card.append(el('strong', 'node-title', p.title));
         card.addEventListener('pointerenter', (event) => {
-          if (event.pointerType === 'mouse') select(n.id);
+          if (!pinned && event.pointerType === 'mouse') select(n.id);
         });
         card.addEventListener('focus', () => select(n.id));
       }
@@ -643,11 +684,27 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       groups[state].append(line);
     }
     scroller.append(plane);
+    if (!overview) {
+      const tools = el('div', 'map-tools');
+      tools.append(el('small', null, cols > 5 && compact() ? '左右滑动查看分支 · 点击固定详情' : '从下向上推进 · 点击固定详情'),
+        button('回到当前格', () => {
+          pinned = false;
+          select(b.currentNodeId);
+          center(positions.get(b.currentNodeId));
+        }, 'text-button'));
+      body.append(tools);
+    }
     body.append(scroller);
-    const here = positions.get(!overview && selected || b.currentNodeId);
+    const here = positions.get(!overview && selected) ?? positions.get(b.currentNodeId);
     const saved = !overview && scroll;
-    scroller.scrollTop = saved ? saved.top : here.y - scroller.clientHeight / 2;
-    scroller.scrollLeft = saved ? saved.left : (overview ? 0 : plot.offsetLeft) + here.x / width * plot.clientWidth - scroller.clientWidth / 2;
+    function center(point) {
+      scroller.scrollTop = point.y - scroller.clientHeight / 2;
+      scroller.scrollLeft = (overview ? 0 : plot.offsetLeft) + point.x / width * plot.clientWidth - scroller.clientWidth / 2;
+    }
+    if (saved) {
+      scroller.scrollTop = saved.top;
+      scroller.scrollLeft = saved.left;
+    } else center(here);
     if (!overview) scroller.addEventListener('scroll', () => {
       if (scroller.isConnected) scroll = { top: scroller.scrollTop, left: scroller.scrollLeft };
     });
@@ -685,10 +742,15 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
     const access = staleSettlement ? [] : routes(b).filter((e) => e.to === n.id);
+    const displayedChat = actions.chatKey?.();
     const actionLabel = settings().actionMode === 'draft' ? '填入此路线草稿' : '从此路线出发';
     for (const e of access) {
       if (e.opportunityCost) box.append(el('small', 'cost', '⚠ ' + e.opportunityCost));
-      box.append(button(actionLabel, () => actions.choose(e)));
+      box.append(el('p', 'action-preview', '行动内容 · ' + inertModelText(e.actionPrompt)));
+      box.append(button(actionLabel, () => {
+        if (actions.chatKey?.() === displayedChat) actions.choose(e);
+        else notice('聊天已切换，请重新选择路线');
+      }));
     }
     const log = el('details', 'log'),
       sum = el('summary', null, '世界标记 ' + b.flags.length + ' · 世界锚点 ' + b.anchors.length);
@@ -736,8 +798,14 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     body.append(box);
   }
-  function render(userAction = false, coopTarget = null) {
-    const snapshot = state();
+  let inspectorPanel, inspectorToggle;
+  function showInspector(expanded) {
+    if (!inspectorPanel || !inspectorToggle) return;
+    inspectorPanel.hidden = !expanded;
+    inspectorToggle.textContent = expanded ? '收起详情' : '展开详情';
+    inspectorToggle.setAttribute('aria-expanded', String(expanded));
+  }
+  function render(userAction = false, coopTarget = null, snapshot = state()) {
     const { board: b, canUndo, lastReview, staleSettlement } = snapshot,
       n = b?.nodes[b.currentNodeId];
     const recovery = settlementStatus?.(snapshot);
@@ -746,8 +814,23 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const chatChanged = lastChat !== chat;
     lastChat = chat;
     if (chatChanged) {
+      cancelRecommendation();
+      cancelChapter();
+      checkRecommendationProgress = null;
+      scroll = selected = oldId = oldNodeId = null;
+      pinned = false;
       coopView.tab = 'roles';
       coopView.character = null;
+      delete coopView.drafts;
+      delete coopView.captureDrafts;
+    }
+    // Failed submissions keep their form until the selectable characters change.
+    const queueChanged = showingChapter && chapterView && !chapterRequest &&
+      chapterView.queueSignature !== queueSignature(snapshot.coop);
+    if (queueChanged) {
+      cancelRecommendation();
+      chapterView = null;
+      checkRecommendationProgress = null;
     }
     if (coopTarget) Object.assign(coopView, coopTarget);
     const queueCount = snapshot.coop?.pendingQueue?.length ?? 0;
@@ -762,6 +845,33 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     if (undoButton) undoButton.disabled = !canUndo || Boolean(staleSettlement);
     alerts.replaceChildren();
+    const saveError = actions.lastSaveError?.();
+    if (snapshot.replayWarning) {
+      const warning = el('p', 'route-status', snapshot.replayWarning);
+      warning.setAttribute('role', 'alert');
+      alerts.append(warning);
+    }
+    if (saveError) {
+      const detail = saveError.confirmedMissing
+        ? '已核对服务器：本次操作未写入存档，请刷新聊天同步。'
+        : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
+      const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + detail);
+      status.setAttribute('role', 'alert');
+      if (!saveError.rolledBack && !saveError.confirmedMissing && actions.recheckSave) {
+        const retry = button('重新核对保存', async () => {
+          if (retry.disabled || actions.chatKey?.() !== chat) return;
+          retry.disabled = true;
+          try {
+            const checked = await actions.recheckSave();
+            if (actions.chatKey?.() === chat && checked) notice('已确认存档包含本次操作');
+          } catch (error) {
+            if (actions.chatKey?.() === chat) notice(error.message);
+          } finally { retry.disabled = false; }
+        });
+        status.append(retry);
+      }
+      alerts.append(status);
+    }
     if (recovery) {
       const warning = settlementNotice(recovery);
       warning.id = 'sg-settlement-warning';
@@ -791,7 +901,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     overviewBody.replaceChildren();
     if (!floating.hidden) {
       floating.dataset.collapsed = String(collapsed);
-      floatingHeader.textContent = collapsed ? '路线图 ▸' : '路线图 · ' + progress + ' ▾';
+      floatingHeader.textContent = collapsed ? (compact() ? progress + (coopStatus ? ' · 羁绊 ' + coopStatus : '') + ' ▸' : '路线图 ▸') : '路线图 · ' + progress + ' ▾';
       floatingHeader.setAttribute('aria-expanded', String(!collapsed));
       overviewBody.hidden = collapsed;
       if (!collapsed) chart(overviewBody, b);
@@ -804,8 +914,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         if (ancestor === content) return;
       }
     }
-    const obsoletePicker = showingChapter && (hasChapterPicker || queueCount > 0) && chapterPickerChat !== chat;
-    if (!userAction && !obsoletePicker && (tab === 'settings' || drawer !== null)) {
+    if (!userAction && (tab === 'settings' || (!chatChanged && !queueChanged && drawer !== null))) {
       checkRecommendationProgress?.();
       return;
     }
@@ -814,7 +923,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       scroll = null;
       oldId = b?.id;
     }
-    if (oldNodeId !== n?.id) {
+    if (oldNodeId !== n?.id || (b && !Object.hasOwn(b.nodes, selected))) {
+      pinned = false;
       scroll = null;
       selected = n?.id;
       oldNodeId = n?.id;
@@ -856,6 +966,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     const restoreChapter = showingChapter && chapterView;
     const body = restoreChapter ? chapterView.body : el('div', 'body');
+    coopView.captureDrafts?.();
+    delete coopView.captureDrafts;
     content.replaceChildren(header, tabs, alerts, body);
     if (tab === 'coop') {
       renderCoop(body, { snapshot, settings: settings(), actions, view: coopView, focusCharacter: coopTarget?.character,
@@ -877,7 +989,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       if (restoreChapter) {
         checkRecommendationProgress = chapterView.checkProgress;
         checkRecommendationProgress();
-      } else chapterForm(body, b);
+      } else chapterForm(body, snapshot, chatChanged && !userAction);
       return;
     }
     body.append(el('p', 'premise', b.premise));
@@ -900,7 +1012,13 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       intel(inspector, b, lastReview, staleSettlement || recovery?.pending);
     };
     chart(body, b, inspect);
-    body.append(inspector);
+    const panel = el('section', 'map-panel');
+    inspectorPanel = inspector;
+    inspectorToggle = button('收起详情', () => showInspector(inspector.hidden), 'text-button');
+    inspectorToggle.setAttribute('aria-controls', inspector.id);
+    showInspector(true);
+    panel.append(inspectorToggle, inspector);
+    body.append(panel);
     inspect();
   }
   return {

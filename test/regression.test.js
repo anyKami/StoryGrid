@@ -137,12 +137,42 @@ test('自定义模型列表使用同一 API 路径和 Key，拒绝错误响应',
     assert.equal(url, 'https://api.example.test/openai/v1/models');
     assert.equal(options.method, 'GET');
     assert.equal(options.headers.Authorization, 'Bearer demo');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, undefined);
     return { ok: true, json: async () => ({ data: [{ id: 'z' }, { id: 'a' }, { id: 'z' }] }) };
   });
   assert.deepEqual(result, ['a', 'z']);
   await assert.rejects(listModels(settings, undefined, async () => ({ ok: false, status: 401 })), /401/);
   await assert.rejects(listModels(settings, undefined, async () => ({ ok: true, json: async () => ({ data: [] }) })), /模型/);
+});
+
+test('独立接口与模型列表实际跟随本机 308 跳转，保留查询参数与 POST 请求体', { timeout: 10000 }, async t => {
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ method: req.method, path: req.url, body });
+    if (!req.url.includes('/?')) {
+      res.writeHead(308, { Location: req.url.replace('?', '/?') });
+      return res.end();
+    }
+    const reply = req.method === 'GET' ? { data: [{ id: 'local' }] }
+      : { choices: [{ message: { content: '{"ok":true}' } }] };
+    res.end(JSON.stringify(reply));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const query = '?api-version=2024-06-01&route=a%2Fb';
+  const url = 'http://127.0.0.1:' + server.address().port + '/v1' + query;
+  const s = { ...DEFAULTS, mode: 'custom', model: 'local', chatPreset: '', url };
+  assert.deepEqual(await listModels(s), ['local']);
+  assert.deepEqual(await requestJSON({}, s, '演练'), { ok: true });
+  assert.deepEqual(calls.map(c => c.method + ' ' + c.path), [
+    'GET /v1/models' + query, 'GET /v1/models/' + query,
+    'POST /v1/chat/completions' + query, 'POST /v1/chat/completions/' + query,
+  ]);
+  assert.equal(calls[2].body, calls[3].body);
+  assert.equal(JSON.parse(calls[3].body).messages[0].content, '演练');
 });
 
 test('独立裁判请求清理旧设置中的空白，拒绝空白模型名', async () => {

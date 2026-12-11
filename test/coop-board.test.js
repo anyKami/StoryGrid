@@ -211,3 +211,28 @@ test('清洗楼后结算保留好感操作，同时验证归档结果的形状',
   assert.throws(() => cleanSettlement({ ...raw, coopEvent: { progressed: true, completed: true } }), /完整归档/);
   assert.throws(() => cleanSettlement({ ...raw, coopAffinity: [{ id: 'x', delta: '3', reason: '错误' }] }), /好感变动/);
 });
+
+test('好感、羁绊事件及归档按各自字段清洗，不接受模型改写关系或阶级', () => {
+  const change = { id: 'person_1', delta: 3, reason: '一起点亮信号灯' };
+  const event = success();
+  const raw = { flags: [], recap: '灯已亮起', coopAffinity: [{ ...change, rank: 9, name: '菲碧' }],
+    coopEvent: { ...event, confirmedRelationship: 'lover', summary: { ...event.summary, rank: 9, note: '附注' } } };
+  const original = structuredClone(raw);
+  const cleaned = cleanSettlement(raw);
+  assert.deepEqual(cleaned.coopAffinity, [change]);
+  assert.deepEqual(cleaned.coopEvent, event);
+  assert.deepEqual(raw, original);
+  delete raw.coopEvent.summary.result;
+  assert.throws(() => cleanSettlement(raw), /缺少必填字段.*result/);
+});
+
+test('羁绊进行中允许空的可选归档和筹码，已完成时仍要求两项齐全', () => {
+  const base = { flags: [], recap: '等待回应' };
+  for (const value of [null, '  ']) {
+    const coopEvent = { progressed: true, completed: false, summary: value, boon: value, preThink: '说明' };
+    assert.deepEqual(cleanSettlement({ ...base, coopEvent }).coopEvent, { progressed: true, completed: false });
+    assert.throws(() => cleanSettlement({ ...base, coopEvent: { ...coopEvent, completed: true } }), /完整归档/);
+  }
+  for (const bad of [null, [], { progressed: 'true', completed: false }])
+    assert.throws(() => cleanSettlement({ ...base, coopEvent: bad }), /羁绊/);
+});
