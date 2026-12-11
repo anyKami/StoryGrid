@@ -1,6 +1,7 @@
 import { getFlavorMeta, getNodeMeta, getOutcomeMeta } from './types.js';
 import { routes } from './board.js';
 import { el, button } from './dom.js';
+import { archiveButton, relationshipBar, stageNames } from './ui-coop.js';
 
 export function chapterCarryOver(board) {
   if (board?.status !== 'completed') return null;
@@ -127,6 +128,21 @@ export function renderChoices(anchor, b, actions) {
   if (b.status === 'completed') {
     bar.append(endingReport(b, actions.start));
   } else {
+    const current = b.nodes[b.currentNodeId];
+    const confirmation = relationshipBar(current, actions.coop);
+    if (confirmation) bar.append(confirmation);
+    if (current.coop?.status === 'active') {
+      const event = current.coop;
+      const round = Math.min(event.turnsPlayed + 1, event.totalTurns);
+      bar.append(el('strong', 'route-heading',
+        `💎 ${event.characterName} · Rank ${event.targetRank} · 第 ${round}/${event.totalTurns} 轮 · ${stageNames[event.stage]}`));
+      if (actions.openCoopEvent) bar.append(button('打开当前事件面板', actions.openCoopEvent, 'text-button'));
+      if (event.requiresRelationship && event.confirmedRelationship && event.turnsPlayed >= event.totalTurns && actions.coop) {
+        bar.append(archiveButton('按本楼归档', event, actions.coop), el('small', null, '也可继续发送消息收束后自动归档'));
+      } else bar.append(el('small', null, '可直接输入你的回应，继续当前格的演出。'));
+      anchor.after(bar);
+      return;
+    }
     const selected = actions.selection;
     if (selected && b.nodes[selected.to]) {
       const lock = el('div', 'route-status');

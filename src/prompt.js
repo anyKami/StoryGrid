@@ -1,5 +1,28 @@
 import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, resolveTemplate, string } from './types.js';
-import { routes, visibleEnding } from './board.js';
+import { coopInProgress, routes, visibleEnding } from './board.js';
+
+function coopGuidance(n) {
+  if (!n.coop) return [];
+  const c = n.coop;
+  if (!coopInProgress(n)) return ['本格羁绊事件已结束，承接本格小结和已兑现后果。'];
+  const beat = Math.min(c.turnsPlayed, c.totalTurns - 1);
+  const finalBeat = beat === c.totalTurns - 1;
+  const instruction = finalBeat
+    ? (c.requiresRelationship && !c.confirmedRelationship
+      ? '关系仍待确认。玩家已真实回应时，写出该选择引起的局部结果与主线可用的具体帮助，停在关系选择面前。玩家尚未回应时停笔等候。关系性质留待玩家点选，不可替玩家表态。'
+      : '依据玩家在对话里作出的真实回应写破局与局部结果，交代羁绊如何给眼前主线带来帮助。玩家尚未回应困境时，停笔等待。')
+    : (beat === c.totalTurns - 2
+      ? (c.totalTurns === 2 ? '以眼前的反常细节切入，随即展开困境。' : '展开此前铺垫的困境。') +
+        '明确向玩家提问，在等待玩家回答处停笔。严禁代替玩家表态或解决问题。'
+      : '从现场可观察的反常细节切入，展示角色处境，在可以参与的地方停笔。');
+  return [
+    '【羁绊格内演出】',
+    c.characterName + ' · 第 ' + (beat + 1) + '/' + c.totalTurns + ' 轮 · ' + c.capsule.title,
+    '只用本轮的计划承接现场的时间、地点、物品和同伴：' + c.capsule.beatPlan[beat],
+    instruction,
+    c.confirmedRelationship && '玩家已点击确认关系：' + (c.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') + '。',
+  ];
+}
 
 export function buildPrompt(b, settings = {}) {
   const n = b.nodes[b.currentNodeId],
@@ -25,7 +48,8 @@ export function buildPrompt(b, settings = {}) {
     '写成完整单元剧。① 承接入场定调。② 充分展开本格冲突或事件，禁止一笔带过。③ 写至阶段性落点。④ ' +
       (b.status === 'completed'
         ? '收束本章，兑现结局。'
-        : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。'),
+        : coopInProgress(n) ? '停在本轮羁绊演出的指定落点，等待玩家下一次回应。'
+          : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。'),
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
     '【当前格剧本与类型导演指令】',
     type[1] + ' · ' + n.title,
@@ -33,7 +57,8 @@ export function buildPrompt(b, settings = {}) {
     n.situation,
     string(n.recap) && '本格最新进展（以本段为准承接）：' + n.recap,
     n.script,
-    '收束条件：' + n.goal,
+    (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + n.goal,
+    ...coopGuidance(n),
     n.entryModifier && '特殊入场：' + n.entryModifier,
     '已获得的状态与线索：' + flagTexts(false),
     '已背负的未解代价：' + flagTexts(true),
@@ -44,9 +69,9 @@ export function buildPrompt(b, settings = {}) {
       ...outcome.payoffs.map((item, i) => (i + 1) + '、' + item),
       outcome.aftermath && '留给下一章的余波与钩子：' + outcome.aftermath,
     ] : []),
-    '【下游直连路线伏笔预告（仅埋线、严禁提前进入）】',
+    !coopInProgress(n) && '【下游直连路线伏笔预告（仅埋线、严禁提前进入）】',
     ...hooks,
-    !hooks.length && '本楼收束，无需铺新路线。',
+    !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
     ...(b.status === 'active' ? [
       '【本章可能的结局】',
       ends.map((n) => n.title).join(' / ') || '本章结局仍未揭晓。',

@@ -1,5 +1,7 @@
-import { getGenre, getNodeMeta, normalizeLayers } from './types.js';
+import { getGenre, getNodeMeta, LAYER_RANGES, normalizeLayers } from './types.js';
 import { routes, visibleEnding } from './board.js';
+import { generateChapterSkeleton } from './mapgen.js';
+import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice } from './dom.js';
 import { chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
@@ -22,6 +24,13 @@ export function presentation(b, n) {
   const unreachedEnding = n.type === 'ending' && !visited;
   const clear = !unknown && !hidden && !unreachedEnding && (n.hydrated || visited);
   const [icon, name, color] = getNodeMeta(n.type, b.genre);
+  if (n.type === 'coop' && n.coop && (!clear || n.status === 'fog')) {
+    const invitee = n.coop.characterName + ' · Rank ' + n.coop.targetRank;
+    return {
+      icon, typeName: name, color, title: n.hydrated ? n.title : invitee, clear: false,
+      text: '尚未抵达的羁绊邀约（' + invitee + '），抵达后按真实现场展开。',
+    };
+  }
   return {
     icon: hidden ? '🔒' : icon,
     typeName: hidden ? '隐藏格' : name,
@@ -109,6 +118,11 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     scroll = null,
     oldId = null,
     oldNodeId = null;
+  const coopView = { tab: 'roles', character: null };
+  let coopBadge = null;
+  let lastChat;
+  let chapterPickerChat;
+  let hasChapterPicker = false;
   let recommendationRequest = null;
   let chapterRequest = null;
   let chapterView = null;
@@ -149,15 +163,15 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       render();
     }
   });
-  function open(name = 'map', view = null) {
+  function open(name = 'map', view = null, character = null) {
     cancelRecommendation();
     checkRecommendationProgress = null;
     if (!modal.open) scroll = null;
     tab = name;
-    drawer = view;
+    drawer = name === 'map' ? view : null;
     if (!modal.open) modal.showModal();
     moveRecovery(modal);
-    render(true);
+    render(true, name === 'coop' && view ? { tab: view, character } : null);
   }
   function start() {
     open('map', 'new');
@@ -233,14 +247,67 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const row = el('div', 'form-row');
     row.append(layers.wrap, width.wrap, ends.wrap);
 
+    const roster = state().coop;
+    const queue = (roster?.pendingQueue ?? []).filter(id => Object.hasOwn(roster.characters, id));
+    hasChapterPicker = queue.length > 0;
+    chapterPickerChat = actions.chatKey?.();
+    let submitting = false;
+    const picks = [];
+    let pickerPanel;
+    let plannedMap;
+    let capacity = 0;
+    let syncPicker = () => {};
+    if (queue.length) {
+      pickerPanel = el('fieldset', 'settings-group');
+      const list = el('div', 'coop-picks');
+      pickerPanel.append(el('legend', null, '💎 本章编入的 Coop 羁绊格'), list);
+      const count = el('small', 'coop-preview');
+      let previousDimensions;
+      function updateCapacity() {
+        const dimensions = [layers.control.value, width.control.value, ends.control.value].join('/');
+        if (dimensions === previousDimensions) return;
+        previousDimensions = dimensions;
+        const pickInteger = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
+        const range = normalizeLayers(layers.control.value);
+        const length = typeof range === 'number' ? range : pickInteger(...LAYER_RANGES[range]);
+        plannedMap = { layers: length, maxPerLayer: Number(width.control.value),
+          endings: Number(ends.control.value) || pickInteger(2, 4), seed: pickInteger(0, 0xffffffff) };
+        const skeleton = generateChapterSkeleton({ ...plannedMap, width: plannedMap.maxPerLayer, includeHidden: true });
+        capacity = Object.values(skeleton.nodes).filter(n => n.layer > 0 && n.layer < length - 1).length;
+        syncPicker();
+      }
+      syncPicker = () => {
+        let selected = 0;
+        for (const pick of picks) {
+          if (pick.control.checked && selected >= capacity) pick.control.checked = false;
+          if (pick.control.checked) selected++;
+        }
+        for (const pick of picks) pick.control.disabled = submitting || (!pick.control.checked && selected >= capacity);
+        count.textContent = '已选 ' + selected + ' 人 · 可用内部格位 ' + capacity;
+      };
+      for (const id of queue) {
+        const p = roster.characters[id];
+        const pick = field(p.name + ' · Rank ' + p.pendingTargetRank, 'checkbox', s.coopAutoSelect !== false);
+        picks.push({ id, control: pick.control });
+        pick.control.addEventListener('change', syncPicker);
+        list.append(pick.wrap);
+      }
+      pickerPanel.append(count, el('small', 'coop-preview', '未勾选的角色会留在待编入队列，下个副本仍可编入。'));
+      for (const f of [layers, width, ends]) f.control.addEventListener('change', updateCapacity);
+      // Preparing the local skeleton samples the same dimensions and seed sent to the director.
+      updateCapacity();
+    }
+
     const recommendation = el('section');
     const result = el('div');
     recommendation.append(result);
+    const generationStatus = el('p', 'rec-loading');
+    generationStatus.setAttribute('role', 'status');
+    generationStatus.hidden = true;
     const generationError = el('p', 'rec-error');
     generationError.setAttribute('role', 'alert');
     generationError.hidden = true;
     let recommended = recommendEnabled && drawer !== 'new-manual';
-    let submitting = false;
     let direction = null;
     let batch = [];
     let visibleKey;
@@ -260,6 +327,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       recommendation.hidden = !recommended;
       submit.disabled = submitting || (recommended && !direction);
       if (inherit) inherit.control.disabled = submitting;
+      for (const f of [layers, width, ends]) f.control.disabled = submitting;
+      syncPicker();
       refresh.hidden = !recommended || !batch.length;
       refresh.disabled = submitting;
       toggle.disabled = submitting;
@@ -358,11 +427,22 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       options.layers = normalizeLayers(layers.control.value);
       options.maxPerLayer = Number(width.control.value);
       options.endings = ends.control.value;
+      if (queue.length) {
+        options.coopIds = picks.filter(p => p.control.checked).map(p => p.id);
+        if (options.coopIds.length) Object.assign(options, plannedMap);
+      }
       const carryOver = selectedCarryOver(current);
       if (carryOver) options.carryOver = carryOver;
       const controller = new AbortController();
       chapterRequest = controller;
       chapterView = view;
+      generationStatus.textContent = options.coopIds?.length ? '' : '正在生成本章棋盘…';
+      generationStatus.hidden = !generationStatus.textContent;
+      if (options.coopIds?.length) options.progress = message => {
+        if (chapterRequest !== controller || controller.signal.aborted) return;
+        generationStatus.textContent = message;
+        generationStatus.hidden = false;
+      };
       generationError.hidden = true;
       submitting = true;
       submit.textContent = '推演中…';
@@ -418,7 +498,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       open('map');
     }));
     if (recommendEnabled) body.append(recommendation);
-    body.append(manualFields, row, generationError, controls);
+    body.append(manualFields);
+    if (pickerPanel) body.append(pickerPanel);
+    body.append(row, generationError, generationStatus, controls);
     checkRecommendationProgress = () => {
       if (!recommended || submitting || visibleKey === selectionContext().key) return;
       cancelRecommendation();
@@ -436,6 +518,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       },
       reset() {
         submitting = false;
+        generationStatus.hidden = true;
+        generationStatus.textContent = '';
         submit.textContent = '生成棋盘';
         updateControls();
       },
@@ -515,6 +599,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const label = p.typeName + ' · ' + nodeStatus(b, n) + ' · ' + p.title;
       cards.set(n.id, card);
       card.dataset.nodeId = n.id;
+      card.dataset.type = n.type;
       card.dataset.status = n.status;
       card.dataset.role = role;
       if (!overview && (n.col === 0 || n.col === cols - 1))
@@ -530,7 +615,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       card.append(el('span', 'node-icon', p.icon));
       if (!overview) {
         card.setAttribute('aria-controls', 'sg-node-intel');
-        if (role !== 'token') card.append(el('strong', 'node-title', p.title));
+        if (role !== 'token' || n.coop) card.append(el('strong', 'node-title', p.title));
         card.addEventListener('pointerenter', (event) => {
           if (event.pointerType === 'mouse') select(n.id);
         });
@@ -559,7 +644,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     scroller.append(plane);
     body.append(scroller);
-    const here = positions.get(b.currentNodeId);
+    const here = positions.get(!overview && selected || b.currentNodeId);
     const saved = !overview && scroll;
     scroller.scrollTop = saved ? saved.top : here.y - scroller.clientHeight / 2;
     scroller.scrollLeft = saved ? saved.left : (overview ? 0 : plot.offsetLeft) + here.x / width * plot.clientWidth - scroller.clientWidth / 2;
@@ -583,6 +668,20 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       if (n.entryModifier) script.append(el('p', null, '入场方式 · ' + n.entryModifier));
       if (n.status === 'available') script.append(el('p', null, '收束条件 · ' + n.goal));
       box.append(script);
+    }
+    if (n.type === 'coop' && n.coop) {
+      const event = n.coop;
+      const info = el('section', 'coop-card');
+      const relationship = relationshipNames[event.confirmedRelationship] || (event.requiresRelationship ? '待确认' : '本阶无需确认');
+      const boon = b.flags.find(flag => flag.id === event.boonId);
+      info.append(el('strong', null, event.characterName + ' · Rank ' + event.targetRank),
+        el('p', null, coopNodeStatus(n) + ' · 已演 ' + event.turnsPlayed + '/' + event.totalTurns + ' 轮'),
+        el('p', null, '关系 · ' + relationship),
+        el('p', null, '羁绊筹码 · ' + (boon?.text ?? '尚未兑现')));
+      if (event.status === 'active')
+        info.append(button('前往当前事件', () => open('coop', 'event')));
+      else info.append(button('查看角色档案', () => open('coop', 'roles', event.characterId)));
+      box.append(info);
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
     const access = staleSettlement ? [] : routes(b).filter((e) => e.to === n.id);
@@ -637,12 +736,26 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     body.append(box);
   }
-  function render(userAction = false) {
+  function render(userAction = false, coopTarget = null) {
     const snapshot = state();
     const { board: b, canUndo, lastReview, staleSettlement } = snapshot,
       n = b?.nodes[b.currentNodeId];
     const recovery = settlementStatus?.(snapshot);
     const showingChapter = tab === 'map' && (!b || drawer !== null);
+    const chat = actions.chatKey?.();
+    const chatChanged = lastChat !== chat;
+    lastChat = chat;
+    if (chatChanged) {
+      coopView.tab = 'roles';
+      coopView.character = null;
+    }
+    if (coopTarget) Object.assign(coopView, coopTarget);
+    const queueCount = snapshot.coop?.pendingQueue?.length ?? 0;
+    const coopStatus = n?.coop?.status === 'active' ? '演出中' : queueCount ? String(queueCount) : '';
+    if (coopBadge) {
+      coopBadge.textContent = coopStatus;
+      coopBadge.hidden = !coopStatus;
+    }
     if (chapterProgressButton) {
       chapterProgressButton.hidden = !chapterView || showingChapter;
       chapterProgressButton.textContent = chapterRequest ? '查看推演进度' : '返回生成表单';
@@ -685,7 +798,14 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       positionFloating();
     }
     if (!modal.open) return;
-    if (!userAction && (tab === 'settings' || drawer !== null)) {
+    if (!userAction && !chatChanged && tab === 'coop' &&
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+      for (let ancestor = document.activeElement; ancestor; ancestor = ancestor.parentNode) {
+        if (ancestor === content) return;
+      }
+    }
+    const obsoletePicker = showingChapter && (hasChapterPicker || queueCount > 0) && chapterPickerChat !== chat;
+    if (!userAction && !obsoletePicker && (tab === 'settings' || drawer !== null)) {
       checkRecommendationProgress?.();
       return;
     }
@@ -703,16 +823,22 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       heading = el('div');
     heading.append(
       el('small', 'section-label', tab === 'map' && b ? '剧情棋盘 · ' + getGenre(b.genre).name : '剧情棋盘'),
-      el('h2', null, tab === 'settings' ? '扩展设置' : b?.title || '剧情棋盘'),
+      el('h2', null, tab === 'coop' ? 'Coop 羁绊' : tab === 'settings' ? '扩展设置' : b?.title || '剧情棋盘'),
     );
     header.append(heading, button('关闭', close, 'close'));
     const tabs = el('nav', 'toolbar');
     for (const [key, title] of [
       ['map', '路线图'],
+      ['coop', '♡ Coop 羁绊'],
       ['settings', '设置'],
     ]) {
       const t = button(title, () => open(key), 'tab');
       t.setAttribute('aria-pressed', String(tab === key));
+      if (key === 'coop') {
+        coopBadge = el('span', 'coop-badge', coopStatus);
+        coopBadge.hidden = !coopStatus;
+        t.append(coopBadge);
+      }
       tabs.append(t);
     }
     chapterProgressButton = button(chapterRequest ? '查看推演进度' : '返回生成表单', start);
@@ -731,6 +857,17 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const restoreChapter = showingChapter && chapterView;
     const body = restoreChapter ? chapterView.body : el('div', 'body');
     content.replaceChildren(header, tabs, alerts, body);
+    if (tab === 'coop') {
+      renderCoop(body, { snapshot, settings: settings(), actions, view: coopView, focusCharacter: coopTarget?.character,
+        refresh: () => { if (modal.open && tab === 'coop') render(true); },
+        locate: id => {
+          selected = id;
+          scroll = null;
+          open('map');
+        },
+      });
+      return;
+    }
     if (tab === 'settings') {
       settingsView(body);
       return;

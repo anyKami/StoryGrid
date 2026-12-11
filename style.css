@@ -820,3 +820,129 @@
     min-height: 36px;
   }
 }
+
+.sg-coop-tabs,
+.sg-coop-line,
+.sg-coop-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sg-coop-tabs {
+  margin: 0 0 14px;
+}
+.sg-coop-badge {
+  display: inline-block;
+  margin-inline-start: 5px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #d484a6 26%, var(--sg-paper));
+  color: var(--sg-ink);
+  font-size: 12px;
+  vertical-align: middle;
+}
+.sg-tab[aria-pressed='true'] .sg-coop-badge {
+  background: var(--sg-paper);
+  color: var(--sg-ink);
+}
+.sg-coop-badge[hidden] {
+  display: none;
+}
+.sg-coop-card,
+.sg-coop > .sg-coop-fold,
+.sg-coop-confirm {
+  min-width: 0;
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid var(--sg-line);
+  border-radius: 10px;
+}
+.sg-coop-card p {
+  margin: 6px 0;
+  white-space: pre-line;
+}
+.sg-coop-card,
+.sg-coop-fold {
+  overflow-wrap: anywhere;
+}
+.sg-coop-card h3 {
+  margin-block: 0 8px;
+}
+.sg-coop-meter {
+  display: block;
+  margin: 4px 0;
+  width: min(100%, 26em);
+  height: 8px;
+  accent-color: #d484a6;
+}
+.sg-coop-muted,
+.sg-coop-preview {
+  color: var(--sg-muted);
+}
+.sg-coop-fold {
+  margin-block: 8px;
+}
+.sg-coop-fold summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.sg-coop-fold[open] > summary {
+  margin-bottom: 8px;
+}
+.sg-coop-fold pre {
+  white-space: pre-wrap;
+  max-height: 18rem;
+  overflow: auto;
+}
+.sg-coop-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-bottom: 6px;
+}
+.sg-coop-picks .sg-field {
+  margin: 0;
+}
+.sg-delete-role {
+  border-top: 1px solid var(--sg-line);
+  padding-top: 8px;
+}
+.sg-delete-role .sg-danger {
+  color: color-mix(in srgb, #cf3038 55%, var(--sg-ink));
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 4px 8px;
+  width: fit-content;
+}
+.sg-coop-plans {
+  margin: 0 0 10px;
+  padding: 8px;
+  border: 1px solid var(--sg-line);
+  border-radius: 8px;
+}
+.sg-coop-plan {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-inline-end: 12px;
+}
+.sg-coop-preview {
+  display: block;
+}
+.sg-coop-confirm {
+  border-inline-start: 3px solid #d484a6;
+}
+.sg-node[data-type='coop'] .sg-node-icon {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--sg-type) 60%, transparent));
+}
+@media (max-width: 600px) {
+  .sg-coop-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sg-coop-line > span,
+  .sg-coop-confirm > strong {
+    flex-basis: 100%;
+  }
+}

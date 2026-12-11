@@ -65,8 +65,32 @@ export function genreFields(label, s) {
   showRule();
   return { wrap, genre: genre.control, rule: rule.control };
 }
+export function promptBookPanel(bookStatus, refreshBook) {
+  const panel = el('section', 'settings-group');
+  panel.append(el('h3', null, '专属提示词世界书'));
+  const status = el('p', null, bookStatus?.()?.message || '尚未同步');
+  status.setAttribute('role', 'status');
+  const refresh = button('刷新提示词世界书', async () => {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    status.textContent = '正在同步…';
+    try {
+      const result = await refreshBook();
+      status.textContent = result?.message || bookStatus?.()?.message || '已同步';
+    } catch (error) {
+      status.textContent = error?.message || String(error);
+    } finally {
+      refresh.disabled = !refreshBook;
+    }
+  });
+  refresh.disabled = !refreshBook;
+  panel.append(el('strong', null, '剧情棋盘（StoryGrid）'),
+    el('p', null, '在酒馆世界书面板打开同名世界书，修改并启用对应条目即可覆盖内置默认；关闭条目不会污染主聊天。'), status, refresh);
+  return panel;
+}
+
 export function renderSettings(container, s, {
-  save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }),
+  save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }), bookStatus, refreshBook,
 }) {
   container.replaceChildren();
   let request = null;
@@ -98,7 +122,7 @@ export function renderSettings(container, s, {
       else s[key] = control.value;
       if (key === 'mode') request?.abort();
       save();
-      if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels, chatPresets });
+      if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels, chatPresets, bookStatus, refreshBook });
     });
     return control;
   }
@@ -271,12 +295,13 @@ export function renderSettings(container, s, {
       populate();
       save();
     }),
-    button('恢复此题材全部八种默认词', () => {
+    button('恢复此题材全部格子默认词', () => {
       delete s.genreTemplates?.[genre.value];
       populate();
       save();
     }),
   );
+  container.append(promptBookPanel(bookStatus, refreshBook));
   const chapter = group('副本与上下文');
   add(chapter, 'recommendChapters', '开启新副本时推荐 3 条剧情方向（多 1 次轻量请求）', 'checkbox');
   add(chapter, 'floatingMap', '显示悬浮路线图', 'checkbox');

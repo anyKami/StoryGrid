@@ -1,12 +1,12 @@
 import { append, cacheSettlement, metadata, operationId, replay, tailAllowsSettlement, writeMetadata } from './state.js';
 import { playerAction } from './director.js';
 import { buildPrompt } from './prompt.js';
-import { routes } from './board.js';
+import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
-function hasCompletedReply(ctx, reply, index) {
+export function hasCompletedReply(ctx, reply, index) {
   const text = typeof reply?.mes === 'string' ? reply.mes.trim() : '';
   if (!text || text === '...' || text === '…') return false;
   // SillyTavern also emits MESSAGE_RECEIVED from its streaming error handler.
@@ -14,6 +14,20 @@ function hasCompletedReply(ctx, reply, index) {
   return stream?.messageId !== index || !(stream.isStopped || stream.isFinished === false || stream.abortController?.signal?.aborted);
 }
 const operationIds = (reply) => (metadata(reply).ops ?? []).map(op => op.id).join('\n');
+const replayContext = (ctx, until) => replay(ctx.chat, until, ctx.chatMetadata);
+const activeEvent = board => coopInProgress(board?.nodes[board.currentNodeId]);
+
+// Old message-level roster edits could advance the revision between the turn
+// and its first settlement. Only those edits can be skipped along this chain.
+function followsRosterEdits(reply, revision, base) {
+  const ops = metadata(reply).ops ?? [];
+  for (let i = ops.length - 1; i >= 0 && revision !== base; i--) {
+    const op = ops[i];
+    if (op.id === revision && op.kind === 'coop' && !op.control) revision = op.base;
+  }
+  return revision === base;
+}
+
 const actionWords = (text) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const movement = /改走|改去|改往|改道|改从|另走|前往|赶往|奔向|走向|返回|撤往/u;
 const quotes = /“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)/gu;
@@ -115,6 +129,7 @@ export function createEngine({
   changed,
   onPersistenceError = () => {},
   onSettlementError = () => {},
+  persistSettlement,
   onStale = () => {},
   uid = operationId,
 }) {
@@ -139,7 +154,7 @@ export function createEngine({
   }
   function select(edge, edit = false) {
     const ctx = context();
-    const { board, revision } = replay(ctx.chat);
+    const { board, revision } = replayContext(ctx);
     selection = {
       chatId: ctx.chatId,
       base: revision,
@@ -173,7 +188,7 @@ export function createEngine({
       tail = chat.at(-1);
     const receipt = metadata(user).receipt;
     const selected = tail && !tail.is_user && metadata(tail).turn;
-    const base = replay(chat, i).revision;
+    const base = replayContext(ctx, i).revision;
     const entry =
       (selected?.base === base && selected.input === user?.mes ? selected : null) ||
       (receipt?.base === base && receipt.input === user?.mes ? receipt : null);
@@ -188,11 +203,10 @@ export function createEngine({
     const entry = info.turn ?? (commitTurn ? metadata(user).receipt : null);
     if (!entry?.op || !user || entry.input !== user.mes) return null;
     if (!commitTurn && !tailAllowsSettlement(reply, entry.op.id)) return null;
-    const state = replay(ctx.chat);
+    const state = replayContext(ctx);
     const ownsRevision = commitTurn ? state.revision === entry.base && !state.staleSettlement :
-      state.revision === entry.op.id || (info.ops ?? []).some(op =>
-        op.kind === 'settle' && op.base === entry.op.id && op.id === state.revision);
-    if (!ownsRevision || replay(ctx.chat, index - 1).revision !== entry.base) return null;
+      info.ops.slice(info.ops.findIndex(op => op.id === entry.op.id)).some(op => op.id === state.revision);
+    if (!ownsRevision || replayContext(ctx, index - 1).revision !== entry.base) return null;
     return { entry, user, chatId: ctx.chatId, reply, index, swipe: reply.swipe_id ?? 0,
       operations: operationIds(reply), commitTurn };
   }
@@ -212,7 +226,7 @@ export function createEngine({
       inject('');
       return;
     }
-    const { board, revision, staleSettlement } = replay(chat);
+    const { board, revision, staleSettlement } = replayContext(ctx);
     if (staleSettlement) {
       pending = null;
       selection = null;
@@ -252,7 +266,7 @@ export function createEngine({
       context().chatId === chatId &&
       context().chat.at(-1) === user &&
       user.mes === input &&
-      replay(context().chat).revision === revision;
+      replayContext(context()).revision === revision;
     updateDraft(playerAction(input));
     const edge = selectedEdge(board, revision);
     selection = null;
@@ -294,11 +308,14 @@ export function createEngine({
 
   function beginSettlement(task, reply, index, savedTurn) {
     const { user, entry, chatId } = task;
-    if (!entry.op || !settings().postTurn || !director.settleReply) return;
+    if (!entry.op || !director.settleReply) return;
+    const { board, revision } = replayContext(context());
+    const requiredForEvent = activeEvent(board);
+    if (!settings().postTurn && !requiredForEvent) return;
     const base = entry.op.id,
       text = reply.mes,
       swipe = reply.swipe_id ?? 0;
-    if (typeof text !== 'string' || !text.trim()) return;
+    if (typeof text !== 'string' || !text.trim() || !followsRosterEdits(reply, revision, base)) return;
     const controller = new AbortController(),
       signal = controller.signal;
     const current = () => {
@@ -306,18 +323,17 @@ export function createEngine({
       return (
         !signal.aborted &&
         settings().enabled &&
-        settings().postTurn &&
+        (settings().postTurn || requiredForEvent) &&
         c.chatId === chatId &&
         c.chat.length === index + 1 &&
         c.chat[index] === reply &&
         (reply.swipe_id ?? 0) === swipe &&
-        reply.mes === text &&
+        reply.mes === text && user.mes === entry.input &&
         (!task.operations || operationIds(reply) === task.operations) &&
-        replay(c.chat).revision === base
+        replayContext(c).revision === revision
       );
     };
     if (!current()) return;
-    const board = replay(context().chat).board;
     cancelSettlement();
     settlement = { controller, reply, swipe };
     changed();
@@ -326,13 +342,19 @@ export function createEngine({
         await savedTurn;
         if (!current()) return;
         const cache = metadata(user).postCache;
+        const { chat, chatMetadata } = context();
         const resolved = await settleText({
-          chat: context().chat, index, user, board, base, text, director, signal, current,
+          chat, chatMetadata, index, user, board, base, text, director, signal, current,
           cache: cache?.base === base && cache.text === text ? cache : null,
           recheck: Boolean(task.operations),
         });
         if (!resolved || !current()) return;
         const op = { kind: 'settle', id: uid(), base, text, ...resolved };
+        if (persistSettlement && (requiredForEvent || op.result.coopAffinity?.some(row => row.delta !== 0))) {
+          await persistSettlement(context(), reply, index, op, user);
+          if (selection?.chatId === chatId && selection.base === base) selection.base = op.id;
+          return;
+        }
         append(reply, op);
         cacheSettlement(user, op);
         if (selection?.chatId === chatId && selection.base === base) selection.base = op.id;
@@ -364,7 +386,7 @@ export function createEngine({
       if (!task || task.chatId !== ctx.chatId || task.reply !== reply || task.index !== index ||
         (reply.swipe_id ?? 0) !== task.swipe || task.operations !== operationIds(reply) ||
         task.user !== ctx.chat[lastUser(ctx.chat.slice(0, index))] || task.entry.input !== task.user.mes ||
-        replay(ctx.chat, index - 1).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
+        replayContext(ctx, index - 1).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
       if (task.commitTurn) {
         // A failed stream has a user receipt but no committed turn yet. Completing that
         // same reply is its first successful delivery, not a second move.
@@ -381,10 +403,27 @@ export function createEngine({
     const user = ctx.chat[lastUser(ctx.chat.slice(0, index))];
     if (task.chatId !== ctx.chatId || task.user !== user || task.entry.input !== user?.mes) return;
     const entry = task.entry;
-    if (replay(ctx.chat, index - 1).revision !== entry.base) return;
+    const before = replayContext(ctx, index - 1);
+    if (before.revision !== entry.base) return;
     pending = null;
     if (!hasCompletedReply(ctx, reply, index)) {
       inject('');
+      return;
+    }
+    const destination = before.board?.nodes[entry.op?.decision.target];
+    if (entry.op && persistSettlement && (activeEvent(before.board) || destination?.type === 'coop')) {
+      const swipe = reply.swipe_id, body = reply.mes;
+      try {
+        await persistSettlement(ctx, reply, index, entry.op, null, entry);
+      } catch (error) {
+        onPersistenceError(error);
+        changed();
+        return;
+      }
+      changed(entry.op.decision.route);
+      if (context().chatId === task.chatId && context().chat[index] === reply &&
+          reply.swipe_id === swipe && reply.mes === body)
+        beginSettlement(task, reply, index, Promise.resolve());
       return;
     }
     if (entry.op) append(reply, entry.op);
@@ -420,8 +459,9 @@ export function createEngine({
         continuation = null;
     },
     settlingReply(reply) {
-      const task = settlement ?? (settings().postTurn && continuation);
-      return Boolean(task && task.reply === reply && task.swipe === (reply.swipe_id ?? 0));
+      const task = settlement ?? continuation;
+      if (!task || task.reply !== reply || task.swipe !== (reply.swipe_id ?? 0)) return false;
+      return Boolean(settlement || settings().postTurn || activeEvent(replayContext(context()).board));
     },
     get settling() {
       return !!settlement;

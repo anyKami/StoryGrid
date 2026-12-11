@@ -29,10 +29,33 @@ const nodeOptional = [
   'entryModifier',
   'origin',
   'revealed',
+  'coop',
 ];
 const edgeOptional = ['opportunityCost', 'conditionFlag', 'locked', 'pendingAction'];
 export const cleanNode = (n) => dropBlank(n, nodeOptional);
 export const cleanEdge = (e) => dropBlank(e, edgeOptional);
+
+function validateCoop(c) {
+  fields(c, ['characterId', 'characterName', 'targetRank', 'capsuleId', 'totalTurns', 'turnsPlayed',
+    'stage', 'requiresRelationship', 'confirmedRelationship', 'status', 'boonHint', 'playerResponded', 'capsule'],
+    ['archive', 'failure', 'boonId'], '羁绊格');
+  check(id(c.characterId) && string(c.characterName) && id(c.capsuleId) &&
+    Number.isInteger(c.targetRank) && c.targetRank >= 1 && c.targetRank <= 10, '羁绊格角色或阶级无效');
+  check([2, 3].includes(c.totalTurns) && Number.isInteger(c.turnsPlayed) &&
+    c.turnsPlayed >= 0 && c.turnsPlayed <= c.totalTurns, '羁绊格轮数无效');
+  check(typeof c.requiresRelationship === 'boolean' && typeof c.playerResponded === 'boolean' &&
+    ['', 'friend', 'lover'].includes(c.confirmedRelationship), '羁绊关系确认状态无效');
+  check(['pending', 'active', 'completed', 'failed', 'missed'].includes(c.status) &&
+    ['opening', 'question', 'resolution', 'completed', 'failed', 'missed'].includes(c.stage), '羁绊格阶段无效');
+  check(string(c.boonHint) && object(c.capsule) &&
+    ['title', 'form', 'coreIssue', 'growthGoal', 'promptDirection', 'boonIdea'].every(k => string(c.capsule[k])) &&
+    c.capsule.requiresRelationship === c.requiresRelationship &&
+    Array.isArray(c.capsule.beatPlan) && c.capsule.beatPlan.length === c.totalTurns &&
+    c.capsule.beatPlan.every(string), '羁绊事件胶囊无效');
+}
+
+export const coopBoonId = node => 'coop_boon_' + node.layer + '_' + node.col;
+export const coopInProgress = node => node?.type === 'coop' && node.coop?.status === 'active';
 
 export function nodeSchema(n) {
   fields(n, ['id', 'layer', 'col', 'type', 'title', 'situation'], nodeOptional);
@@ -55,6 +78,8 @@ export function nodeSchema(n) {
       ['fog', 'available', 'current', 'completed', 'missed'].includes(n.status),
       '无效的格子状态',
     );
+  if (n.type === 'coop') validateCoop(n.coop);
+  else check(!('coop' in n), '只有羁绊格可以包含羁绊元数据');
   if (n.hiddenEnding) check(n.type === 'ending', '只有终点可以隐藏');
   if ('origin' in n)
     check(['planned', 'wildcard', 'replanned'].includes(n.origin), '无效的格子来源');
@@ -76,7 +101,7 @@ export function edgeSchema(e) {
 export const outgoing = (b, from = b.currentNodeId) => b.edges.filter((e) => e.from === from);
 export const unlocked = (b, e) =>
   e.conditionFlag ? b.flags.some((f) => f.id === e.conditionFlag) : !e.locked;
-export const routes = (b) =>
+export const routes = (b) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
   outgoing(b).filter(
     (e) => unlocked(b, e) && !['completed', 'missed'].includes(b.nodes[e.to].status),
   );
@@ -113,6 +138,10 @@ function structure(b) {
   check(new Set(b.edges.map((e) => e.id)).size === b.edges.length, '路线编号重复');
   const starts = ns.filter((n) => n.layer === 0);
   const ends = ns.filter((n) => n.type === 'ending');
+  const lastLayer = Math.max(...ns.map(n => n.layer));
+  const coopNodes = ns.filter(n => n.type === 'coop');
+  check(coopNodes.every(n => n.layer > 0 && n.layer < lastLayer), '羁绊格只能放入内部层');
+  check(new Set(coopNodes.map(n => n.coop.characterId)).size === coopNodes.length, '同章羁绊角色重复');
   check(
     starts.length === 1 &&
       starts[0].type === 'story' &&
@@ -227,6 +256,9 @@ export function prepareBoard(input) {
     n.status = n.id === b.currentNodeId ? 'current' : near.has(n.id) ? 'available' : 'fog';
     n.hydrated = n.status !== 'fog';
     n.origin = 'planned';
+    if (n.coop) check(n.coop.status === 'pending' && n.coop.stage === 'opening' && n.coop.turnsPlayed === 0 &&
+      !n.coop.playerResponded && !n.coop.confirmedRelationship && !n.coop.archive && !n.coop.failure &&
+      !n.coop.boonId, '开局羁绊格须处于未演出状态');
     delete n.revealed;
     delete n.recap;
     delete n.entryModifier;
@@ -238,6 +270,8 @@ export function prepareBoard(input) {
       );
     else for (const k of ['script', 'goal', 'foreshadowHook']) delete n[k];
   }
+  const boonIds = new Set(Object.values(b.nodes).filter(n => n.coop).map(coopBoonId));
+  check(b.flags.every(f => !boonIds.has(f.id)), '开局不能预领羁绊筹码');
   b.status = 'active';
   b.replanCount = 0;
   check(routes(b).length, '起点没有已解锁路线');

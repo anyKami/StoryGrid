@@ -19,7 +19,7 @@ const presets = {
   growth: ['📣交手格 ⚡瓶颈格 📖研习格 🌟顿悟格 🍵沉淀格', '硬拼 巧破 稳扎 顺势 隐藏'],
   custom: ['💬剧情格 ⚠️冲突格 🔍探索格 🎁契机格 ☕休整格', '主动 迂回 稳妥 顺势 隐藏'],
 };
-test('九种内置流派与自定义题材的八类格子和五种路线映射准确，三种路标及颜色保持一致', () => {
+test('九种内置流派与自定义题材的九类格子和五种路线映射准确，三种路标及颜色保持一致', () => {
   assert.deepEqual(Object.keys(GENRES), Object.keys(presets));
   assert.deepEqual(Object.values(GENRES).map(g => g.name), [
     '🗡️ 冒险探索', '💕 情感恋爱', '🔎 悬疑推理', '🌿 轻松日常', '🏛️ 权谋博弈',
@@ -31,7 +31,7 @@ test('九种内置流派与自定义题材的八类格子和五种路线映射�
   }
   for (const [genre, [nodes, flavors]] of Object.entries(presets)) {
     assert.deepEqual(Object.keys(TYPES).map(type => getNodeMeta(type, genre).slice(0, 2).join('')),
-      [...nodes.split(' '), '❓未知格', '⚡奇招格', '👑终点格']);
+      [...nodes.split(' '), '❓未知格', '⚡奇招格', '💎羁绊格', '👑终点格']);
     assert.deepEqual(Object.keys(FLAVORS).map(flavor => getFlavorMeta(flavor, genre)), flavors.split(' '));
     for (const type of Object.keys(TYPES)) {
       assert.equal(getNodeMeta(type, genre)[2], TYPES[type][2]);

@@ -11,6 +11,7 @@ export const TYPES = {
   rest: ['⛺', '休整格', '#80aa91', '放慢节奏，写队友互动、情绪消化与状态整备，禁止空降战斗。'],
   mystery: ['❓', '未知格', '#a593bb', '随入场线索逐步揭示真实局面，兑现悬念。'],
   wildcard: ['⚡', '奇招格', '#c79859', '尊重并放大玩家的创意破局方式，让行动产生可信的后果。'],
+  coop: ['💎', '羁绊格', '#d484a6', '展开角色专属羁绊事件，在当前副本的真实舞台里推进人物成长与情感互动，达成后兑现羁绊升阶并反哺本章局势。'],
   ending: ['👑', '终点格', '#caac60', '回收伏笔与世界标记，兑现积累的真实代价，写出高潮并落定本章结局。'],
 };
 export const OUTCOMES = {
@@ -206,6 +207,9 @@ export const DEFAULTS = {
   hideFloatingPill: false,
   actionMode: 'draft',
   postTurn: true,
+  coopTurns: 3,
+  coopAutoSelect: true,
+  coopIdleSettlement: false,
   chatPreset: '@oracle',
   mode: 'main',
   profile: '',

@@ -15,6 +15,8 @@ import {
 import {
   cleanEdge,
   cleanNode,
+  coopBoonId,
+  coopInProgress,
   edgeSchema,
   nodeSchema,
   outgoing,
@@ -35,7 +37,8 @@ const routeFields = {
 // Keep known control fields for route-specific validation (e.g. stay cannot move).
 const optionalDecision = [...new Set(Object.values(routeFields).flat())];
 const decisionFields = [...requiredDecision, ...optionalDecision];
-const settlementFields = decisionFields.filter(key => key !== 'audit');
+const coopSettlementFields = ['coopAffinity', 'coopEvent', 'coopPlayerResponded'];
+const settlementFields = [...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
 const auditFields = ['stage', 'goal', 'bottleneck'];
 const detailFields = ['id', 'script', 'goal', 'foreshadowHook'];
 const choiceFields = ['id', 'actionTitle', 'actionPrompt'];
@@ -220,6 +223,12 @@ function replaceFuture(b, r) {
       .map((n) => n.id),
   );
   const previous = b.nodes;
+  for (const node of Object.values(previous)) {
+    if (!history.has(node.id) && node.coop?.status === 'pending') {
+      node.status = 'missed';
+      Object.assign(node.coop, { status: 'missed', stage: 'missed' });
+    }
+  }
   b.archive ??= [];
   b.archive.push({
     anchors: b.anchors,
@@ -232,6 +241,7 @@ function replaceFuture(b, r) {
   const near = new Set(part.edges.filter((e) => e.from === current.id).map((e) => e.to));
   for (const n of part.nodes) {
     nodeSchema(n);
+    check(n.type !== 'coop', '只有本地开局能编入羁绊格');
     check(
       !Object.hasOwn(previous, n.id) && !Object.hasOwn(b.nodes, n.id) &&
         n.layer > current.layer && n.layer <= current.layer + 5,
@@ -269,6 +279,7 @@ function settle(b, old, target, selected, r) {
   for (const n of Object.values(b.nodes)) {
     if (remaining.has(n.id) || ['completed', 'current', 'missed'].includes(n.status)) continue;
     n.status = 'missed';
+    if (n.coop?.status === 'pending') Object.assign(n.coop, { stage: 'missed', status: 'missed' });
   }
   if (selected?.opportunityCost)
     b.flags.push({
@@ -277,6 +288,7 @@ function settle(b, old, target, selected, r) {
       kind: 'cost',
     });
   target.status = 'current';
+  if (target.coop?.status === 'pending') target.coop.status = 'active';
   b.currentNodeId = target.id;
   if (r.entryModifier) target.entryModifier = r.entryModifier;
   if (target.type === 'ending') b.status = 'completed';
@@ -291,17 +303,96 @@ function validateOutcome(outcome) {
   if (Object.hasOwn(outcome, 'aftermath')) check(string(outcome.aftermath), '下章余波应为文本');
 }
 function mergeFlags(b, delta) {
+  const reserved = new Set(Object.values(b.nodes).filter(n => n.coop).map(coopBoonId));
   for (const f of delta) {
+    if (reserved.has(f.id)) continue; // Only a locally verified archive awards this boon.
     const index = b.flags.findIndex((x) => x.id === f.id);
     if (index >= 0) b.flags[index] = { ...f };
     else b.flags.push({ ...f });
   }
 }
+function validateCoopEvent(event) {
+  fields(event, ['progressed', 'completed'], ['summary', 'boon'], '羁绊格结算');
+  check(typeof event.progressed === 'boolean' && typeof event.completed === 'boolean', '羁绊演出进展应为布尔值');
+  if (event.summary !== undefined) {
+    fields(event.summary, ['choice', 'result', 'change', 'openHooks', 'resolvedHooks'], [], '羁绊归档');
+    check(['choice', 'result', 'change'].every(k => string(event.summary[k])) &&
+      ['openHooks', 'resolvedHooks'].every(k => Array.isArray(event.summary[k]) && event.summary[k].every(string)),
+      '羁绊归档缺少真实选择、局部结果、人物变化或伏笔');
+  }
+  if (event.boon !== undefined) check(string(event.boon), '羁绊筹码应为非空文本');
+  if (event.completed) check(event.summary && event.boon, '羁绊收束须提供完整归档与筹码');
+}
+
+function finishCoop(board, node, event) {
+  const c = node.coop;
+  const ready = c.turnsPlayed === c.totalTurns &&
+    (!c.requiresRelationship || (c.playerResponded && c.confirmedRelationship));
+  if (!event.completed || !ready) return false;
+  const id = coopBoonId(node);
+  Object.assign(c, { status: 'completed', stage: 'completed', archive: structuredClone(event.summary), boonId: id });
+  board.flags.push({ id, kind: 'state', text: c.characterName + ' · ' + event.boon });
+  return true;
+}
+
+function settleCoop(board, node, result) {
+  if (!coopInProgress(node)) return;
+  const c = node.coop;
+  if (result.coopPlayerResponded && c.turnsPlayed >= c.totalTurns - 1) c.playerResponded = true;
+  const event = result.coopEvent;
+  if (!event) return;
+  if (event.progressed) c.turnsPlayed = Math.min(c.turnsPlayed + 1, c.totalTurns);
+  if (c.turnsPlayed) c.stage = c.turnsPlayed >= c.totalTurns - 1 ? 'resolution' : 'question';
+  finishCoop(board, node, event);
+}
+
+export function applyCoopControl(before, control) {
+  check(before?.status === 'active' && control?.nodeId === before.currentNodeId &&
+    coopInProgress(before.nodes[control.nodeId]), '当前没有可操作的羁绊演出');
+  const board = structuredClone(before);
+  const node = board.nodes[board.currentNodeId], c = node.coop;
+  switch (control.action) {
+    case 'confirm':
+      check(c.requiresRelationship && c.playerResponded && !c.confirmedRelationship &&
+        ['friend', 'lover'].includes(control.relationship), '需要玩家真实回应后明确确认关系');
+      c.confirmedRelationship = control.relationship;
+      break;
+    case 'fail':
+      check(string(control.reason), '请提供本次失败的真实后果');
+      Object.assign(c, { stage: 'failed', status: 'failed', failure: control.reason.trim() });
+      break;
+    case 'regenerate': {
+      const plan = control.beatPlan;
+      const remaining = c.totalTurns - c.turnsPlayed;
+      check(remaining > 0 && Array.isArray(plan) && [remaining, c.totalTurns].includes(plan.length) &&
+        plan.every(string), '重新生成需要剩余各轮的演出计划');
+      c.capsule.beatPlan.splice(c.turnsPlayed, remaining, ...plan.slice(-remaining));
+      break;
+    }
+    case 'archive':
+      validateCoopEvent(control.event);
+      check(finishCoop(board, node, control.event), '尚未满足轮数、关系确认或剧情收束条件');
+      break;
+    default:
+      throw new Error('未知羁绊操作');
+  }
+  return board;
+}
+
 export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices']);
+  fields(r, ['flags', 'recap'], ['details', 'choices', ...coopSettlementFields]);
+  if (r.coopAffinity !== undefined) {
+    check(Array.isArray(r.coopAffinity), '羁绊好感变动应为列表');
+    for (const change of r.coopAffinity) {
+      fields(change, ['id', 'delta', 'reason'], [], '羁绊好感变动');
+      check(id(change.id) && Number.isInteger(change.delta) && string(change.reason), '羁绊好感变动无效');
+    }
+  }
+  if (r.coopEvent !== undefined) validateCoopEvent(r.coopEvent);
+  if (r.coopPlayerResponded !== undefined) check(typeof r.coopPlayerResponded === 'boolean', '玩家回应标记无效');
   r.details ??= [];
   r.choices ??= [];
   cleanUpdates(r, { allowCostRemoval: true });
@@ -317,6 +408,7 @@ export function settleBoard(before, result) {
   applyUpdates(b, current, r, false);
   mergeFlags(b, r.flags);
   current.recap = r.recap;
+  settleCoop(b, current, r);
   return b;
 }
 export function transition(before, decision, { fromHistory = false } = {}) {
@@ -342,6 +434,7 @@ export function transition(before, decision, { fromHistory = false } = {}) {
     );
   const b = structuredClone(before),
     old = b.nodes[b.currentNodeId];
+  if (coopInProgress(old)) check(r.route === 'stay', '羁绊演出完成前须留在本格');
   const options = routes(b);
   const accessible = reachable(b, b.currentNodeId, true);
   mergeFlags(b, r.flags);
@@ -394,6 +487,6 @@ export function transition(before, decision, { fromHistory = false } = {}) {
   }
   hydrate(b, b.nodes[key], r);
   validateBoardGraph(b);
-  check(b.status === 'completed' || routes(b).length, '当前格没有可选出口');
+  check(b.status === 'completed' || coopInProgress(b.nodes[key]) || routes(b).length, '当前格没有可选出口');
   return b;
 }

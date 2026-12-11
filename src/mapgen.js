@@ -74,7 +74,35 @@ function assignTypes(row, links, first, penultimate, random) {
   }
 }
 
-function generate({ startLayer, startCol, startType, layers, width, endings, includeHidden, seed, replan }) {
+function placeCoopSlots(nodes, slots, lastLayer, random) {
+  if (!Array.isArray(slots)) throw new TypeError('羁绊格列表无效');
+  if (!slots.length) return;
+  const available = Object.values(nodes).filter(n => n.layer > 0 && n.layer < lastLayer);
+  if (slots.length > available.length)
+    throw new RangeError('本章只有 ' + available.length + ' 个可用内部格位');
+  if (new Set(slots.map(s => s.characterId)).size !== slots.length)
+    throw new Error('本章编入的羁绊角色重复');
+  const counts = new Map();
+  for (const n of available) counts.set(n.layer, (counts.get(n.layer) ?? 0) + 1);
+  for (const slot of slots) {
+    const { characterId, characterName, targetRank, capsuleId, totalTurns, capsule } = slot;
+    if (![2, 3].includes(totalTurns) || capsule?.beatPlan?.length !== totalTurns)
+      throw new Error('羁绊格的胶囊与演出轮数不符');
+    // Reserve one ordinary choice in each layer whenever total capacity permits.
+    const alternatives = available.filter(n => counts.get(n.layer) > 1);
+    const node = pick(alternatives.length ? alternatives : available, random);
+    available.splice(available.indexOf(node), 1);
+    counts.set(node.layer, counts.get(node.layer) - 1);
+    node.type = 'coop';
+    node.coop = {
+      characterId, characterName, targetRank, capsuleId, totalTurns, capsule: structuredClone(capsule),
+      turnsPlayed: 0, stage: 'opening', status: 'pending', boonHint: capsule.boonIdea,
+      requiresRelationship: capsule.requiresRelationship, confirmedRelationship: '', playerResponded: false,
+    };
+  }
+}
+
+function generate({ startLayer, startCol, startType, layers, width, endings, includeHidden, seed, replan, coopSlots = [] }) {
   integerIn(width, 5, 7, 'width');
   const random = randomSource(seed);
   if (endings === 0) endings = pick([2, 3, 4], random);
@@ -160,14 +188,15 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
     connect(node, endpoints[zone]);
     if (backup.has(zone)) connect(node, endpoints[backup.get(zone)]);
   }
+  placeCoopSlots(nodes, coopSlots, layers - 1, random);
   return { nodes, edges, currentNodeId: root.id, endingNodeIds: endpoints.map(n => n.id), maxPerLayer: width };
 }
 
-export function generateChapterSkeleton({ layers, width = 5, endings = 0, includeHidden = false, seed }) {
+export function generateChapterSkeleton({ layers, width = 5, endings = 0, includeHidden = false, seed, coopSlots = [] }) {
   integerIn(layers, 4, 20, 'layers');
   return generate({
     startLayer: 0, startCol: Math.floor((width - 1) / 2), startType: 'story',
-    layers, width, endings, includeHidden, seed, replan: false,
+    layers, width, endings, includeHidden, seed, replan: false, coopSlots,
   });
 }
 

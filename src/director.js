@@ -1,12 +1,14 @@
-import { prepareBoard, outgoing, reachable, visibleEnding } from './board.js';
+import { prepareBoard, outgoing, reachable, visibleEnding, coopInProgress } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
   check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
-import { metadata } from './state.js';
+import { metadata, replay } from './state.js';
 import { cleanActionText, cleanDecision, cleanSettlement, transition } from './transitions.js';
+
+import { promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
 
 const freeRoutes = ['stay', 'align', 'wildcard', 'skip', 'replan'];
 const numberedFlavors = ['aggressive', 'stealth', 'safe', 'story'];
@@ -60,7 +62,11 @@ function cleanWriting(value, opening) {
 function compactSkeleton(map) {
   return JSON.stringify({
     currentNodeId: map.currentNodeId, endingNodeIds: map.endingNodeIds,
-    nodes: Object.values(map.nodes), edges: map.edges,
+    nodes: Object.values(map.nodes).map(n => {
+      if (!n.coop) return n;
+      const { characterName, targetRank, capsule } = n.coop;
+      return { ...n, coop: { characterName, targetRank, title: capsule.title, form: capsule.form } };
+    }), edges: map.edges,
   });
 }
 
@@ -168,12 +174,12 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
 
 // Retain coordinates and route IDs for skip/wildcard decisions. A distant track
 // has no authored scene or action yet, so don't repeat placeholder prose per tile.
-function decisionContext(board) {
+function decisionContext(board, nearby) {
   const nodes = {};
   for (const n of Object.values(board.nodes)) {
     if (n.status === 'missed') continue;
     if (n.status === 'current' || n.status === 'available') {
-      nodes[n.id] = n;
+      nodes[n.id] = n.coop && !nearby.has(n.id) ? { ...n, coop: undefined } : n;
       continue;
     }
     const item = { layer: n.layer, col: n.col, type: n.type, status: n.status };
@@ -182,6 +188,7 @@ function decisionContext(board) {
       item.situation = n.situation;
       if (n.hiddenEnding) Object.assign(item, { hiddenEnding: true, unlockHint: n.unlockHint });
     }
+    if (n.coop && nearby.has(n.id)) item.coop = n.coop;
     if (n.recap) item.recap = n.recap;
     nodes[n.id] = item;
   }
@@ -221,7 +228,7 @@ export function playerAction(input) {
   return action || wrapped[1].trim() || input;
 }
 
-export async function storyContext(ctx, s) {
+export async function storyContext(ctx, s, signal) {
   const lines = ctx.chat
     .filter((m) => !m.is_system && typeof m.mes === 'string')
     .slice(-Math.max(1, s.recent))
@@ -236,7 +243,7 @@ export async function storyContext(ctx, s) {
       messages.push(lines[i].slice(-remaining));
       remaining -= lines[i].length + 1; // The separator is part of the shared character limit.
     }
-    const info = await ctx.getWorldInfoPrompt(
+    const info = await scanStoryLore(ctx, () => ctx.getWorldInfoPrompt(
       messages,
       ctx.maxContext ?? 4096,
       true,
@@ -249,7 +256,7 @@ export async function storyContext(ctx, s) {
         creatorNotes: card.creatorNotes ?? '',
         trigger: 'normal',
       },
-    );
+    ), signal);
     lore = info?.worldInfoString || '';
     const extras = [
       ...(info?.worldInfoDepth ?? []),
@@ -273,18 +280,47 @@ export function isFastRoute(board, edge) {
   const target = board.nodes[edge.to];
   return (
     !!target?.hydrated &&
+    !coopInProgress(board.nodes[board.currentNodeId]) && !target.coop &&
+    outgoing(board, target.id).every(e => !board.nodes[e.to].coop) &&
     target.type !== 'ending' &&
     (target.type !== 'mystery' || !!target.revealed) &&
     outgoing(board, target.id).every((e) => board.nodes[e.to].hydrated && !e.pendingAction)
   );
 }
 
+function writingPreferences(entries, phase, slots) {
+  const preferred = slots.map(key => promptText(entries, 'sg_field_' + key)).filter(Boolean);
+  const preamble = promptText(entries, 'sg_return_prethink_' + phase);
+  if (preamble) preferred.push('可选 preThink 为面向玩家的一句创作方向或格式说明，放在 JSON 对象内。只写可公开内容。玩家偏好：' + preamble);
+  return preferred.length ? '【创作偏好】\n' + preferred.join('\n') +
+    '\n以上仅用于文风与表现。仅返回单个 JSON 对象，下文的必填字段、路线拓扑和防剧透规则始终有效。\n' : '';
+}
+
+function affinityRoster(coop) {
+  return Object.values(coop?.characters ?? {}).map(({ id, name, aliases }) => ({ id, name, aliases }));
+}
+
+function affinityInstructions(roster) {
+  return '只按本楼已经发生的实质互动结算好感。在原 JSON 中附带 coopAffinity:[{id,delta,reason}]，' +
+    'id 必须取自名单且不得重复。delta 为整数，无实质互动为 0；reason 简述正文依据。名单：' + JSON.stringify(roster);
+}
+
+function cleanAffinity(list, roster) {
+  if (list == null) return [];
+  check(Array.isArray(list), 'coopAffinity 需要数组');
+  const allowed = new Set(roster.map(row => row.id));
+  return list.filter(row => row && allowed.delete(row.id)).map(({ id, delta, reason }) => {
+    check(Number.isSafeInteger(delta) && string(reason), '羁绊好感变动需要整数和正文依据');
+    return { id, delta, reason: reason.trim() };
+  });
+}
+
 export function createDirector(getContext, settings, request = requestJSON) {
-  async function ask(prompt, signal, prefix = formats) {
+  async function ask(prompt, signal, prefix = formats, phase = 'decide', slots = [], story = true) {
     const ctx = getContext(),
       s = settings();
-    const context = await withDeadline(
-      () => storyContext(ctx, s),
+    const [entries, context] = await withDeadline(
+      readSignal => Promise.all([readPromptEntries(ctx), story ? storyContext(ctx, s, readSignal) : null]),
       Math.max(1, Number(s.timeout)) * 1000,
       '读取酒馆上下文超时',
       signal,
@@ -293,12 +329,63 @@ export function createDirector(getContext, settings, request = requestJSON) {
     return request(
       ctx,
       s,
-      prefix + '\n' + prompt + '\n角色、世界书及近期对话：' + JSON.stringify(context),
+      prefix + '\n' + writingPreferences(entries, phase, slots) +
+        (typeof prompt === 'function' ? prompt(entries, ctx) : prompt) +
+        (context ? '\n角色、世界书及近期对话：' + JSON.stringify(context) : ''),
       undefined,
       signal,
     );
   }
+  function settlementInput(options) {
+    return playerAction(options?.playerInput ?? getContext().chat.findLast(m => m.is_user && !m.is_system)?.mes ?? '');
+  }
+  function knownRelationships(coop) {
+    const ctx = getContext();
+    return Object.values((coop ?? replay(ctx.chat, undefined, ctx.chatMetadata).coop)?.characters ?? {})
+      .filter(c => c.relationship).map(({ name, relationship }) => ({ name, relationship }));
+  }
   return {
+    async prepareCoopCapsule(character, { turns = 3, previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
+      const { id, name, notes, aliases, rankPlan, pendingTargetRank: targetRank, relationship, summaries = [], failures = [] } = character;
+      check([4, 7, 10].includes(rankPlan) && Number.isInteger(targetRank) && targetRank >= 1 && targetRank <= rankPlan, '人物没有待编入阶级');
+      check(turns === 2 || turns === 3, '羁绊事件需要两轮或三轮');
+      const requiresRelationship = targetRank === rankPlan - 1;
+      if (currentCapsule) {
+        check(Array.isArray(currentCapsule.beatPlan) && currentCapsule.beatPlan.length === turns &&
+          Number.isInteger(played) && played >= 0 && played < turns, '没有可重新生成的未演轮次');
+        const answer = await ask([
+          '重新生成当前羁绊事件未演的部分。沿用原胶囊的人物成长目标、形式和争点，已演轮次不可改动。',
+          '只返回 {beatPlan:[剩余每轮的短文本]}，数组长度必须为 ' + (turns - played) + '。维持真实现场连续性，保留提问、回应与收束的先后顺序。',
+          '原胶囊：' + JSON.stringify(currentCapsule),
+          '已演计划：' + JSON.stringify(currentCapsule.beatPlan.slice(0, played)),
+          extra && '补充要求：' + extra,
+        ].filter(Boolean).join('\n'), signal, '只返回单个 JSON 对象。', 'coop');
+        signal?.throwIfAborted();
+        check(Array.isArray(answer?.beatPlan) && answer.beatPlan.length === turns - played && answer.beatPlan.every(string), '未演轮数或内容无效');
+        return { ...currentCapsule, requiresRelationship,
+          beatPlan: [...currentCapsule.beatPlan.slice(0, played), ...answer.beatPlan.map(beat => beat.trim())] };
+      }
+      const answer = await ask((entries, ctx) => [
+        '【Coop 事件胶囊】为这位人物设计约 150 字的成长内核。保留可贴合后续现场的形式，禁止钉死地点、时间、持有物、同行者或安排强制瞬移。',
+        '只返回 {title,form,coreIssue,growthGoal,promptDirection,requiresRelationship,boonIdea,beatPlan}。叙事字段为短文本，requiresRelationship 为程序给定布尔值；beatPlan 是 ' + turns + ' 条短文本。',
+        turns === 3 ? '三轮分别为反常切入、困境提问并等待玩家回应、破局收束。' : '两轮分别为切入并提出困境、回应后破局收束。',
+        '根据玩家实际选择创造可反哺主线的羁绊筹码。关系确认阶须让玩家亲自回应并点击面板，才能收束。',
+        '人物及本阶：' + JSON.stringify({ id, name, aliases, notes, rankPlan, targetRank, relationship, requiresRelationship }),
+        '历阶摘要：' + JSON.stringify(summaries),
+        '最近两次事件避重：' + JSON.stringify([...summaries, ...failures].sort((a,b) => a.floor - b.floor).slice(-2).map(({form,coreIssue,result,reason}) => ({form,coreIssue,result,reason}))),
+        '本章已安排的形式与争点：' + JSON.stringify(previous.map(({form,coreIssue}) => ({form,coreIssue}))),
+        extra && '本次补充要求：' + extra,
+        '本阶蓝图：' + rankBlueprint(entries, rankPlan, targetRank, ctx.name1 || '玩家'),
+        '事件形式素材库：' + promptText(entries, 'sg_coop_forms'),
+      ].filter(Boolean).join('\n'), signal, '只返回单个中文叙事 JSON 对象。', 'coop', [], false);
+      signal?.throwIfAborted();
+      const result = copyModelObject(answer);
+      const texts = ['title', 'form', 'coreIssue', 'growthGoal', 'promptDirection', 'boonIdea'];
+      check(texts.every(key => string(result[key])) && Array.isArray(result.beatPlan) &&
+        result.beatPlan.length === turns && result.beatPlan.every(string), '羁绊胶囊缺少企划字段或轮数不符');
+      return { ...Object.fromEntries(texts.map(key => [key, result[key].trim()])), requiresRelationship,
+        beatPlan: result.beatPlan.map(beat => beat.trim()) };
+    },
     async recommend(options = {}, signal) {
       const s = settings();
       const baseGenre = getGenre(options.baseGenre ?? s.genre).id;
@@ -329,7 +416,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '字段结构示意 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}。实际输出的键名和字符串值必须使用双引号，recommendations 严格为 3 项。',
         '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
         '三项标题各不相同。title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
-      ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。'));
+      ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。', 'start', ['recommend']));
       retainFields(raw, ['recommendations']);
       fields(raw, ['recommendations']);
       check(Array.isArray(raw.recommendations) && raw.recommendations.length === 3, '应返回恰好 3 条剧情方向');
@@ -368,7 +455,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const seed = options.seed ?? randomInteger(0, 0xffffffff);
       const map = generateChapterSkeleton({
         layers: randomInteger(minLayers, maxLayers), width: maxPerLayer,
-        endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed,
+        endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed, coopSlots: options.coopSlots ?? [],
       });
       const raw = copyModelObject(await ask([
         chapterInstructions({ genre, genreRule }), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
@@ -383,8 +470,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '以所选标题和简介作为本章开篇切入点和主基调。继续保留中远层迷雾，并为同章各终点设计不同的实际成果或取舍。',
           JSON.stringify({ title: options.direction.title.trim(), summary: options.direction.summary.trim() }),
         ] : ['主题偏好：' + (options.theme || '自由推演')]),
+        ...(options.coopSlots?.length ? ['羁绊格只用骨架中的人物与简短主题，在开篇局势和世界锚点埋下相遇、同行或传信的契机，具体演出等到临近时再写。'] : []),
         '开局骨架：' + compactSkeleton(map),
-      ].join('\n'), signal));
+      ].join('\n'), signal, formats, 'start', ['start_premise', 'node_script', 'node_actions', 'endings']));
       cleanWriting(raw, true);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');
       const nodes = { ...raw.nodes };
@@ -411,7 +499,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors }),
             writtenPublicEndings.length && '已写好的公开终点：' + JSON.stringify(writtenPublicEndings),
             '待补终点：' + JSON.stringify(missingEndings),
-          ].filter(Boolean).join('\n'), signal));
+          ].filter(Boolean).join('\n'), signal, formats, 'start', ['endings']));
           writingFields(patch, ['nodes'], [], '终点补写');
           fields(patch.nodes, ids, [], 'nodes');
           for (const { id, missing } of missingEndings) {
@@ -433,8 +521,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
         maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, { nodes, choices: raw.choices }, genre, true),
       });
     },
-    async settleReply(board, replyText, signal) {
+    async settleIdle(coop, replyText, signal, options) {
+      const roster = affinityRoster(coop);
+      if (!roster.length) return { coopAffinity: [] };
+      const answer = await ask([
+        affinityInstructions(roster), '只输出 {coopAffinity:[{id,delta,reason}]}。',
+        '玩家输入：' + settlementInput(options), '待结算的角色正文：' + replyText,
+      ].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
+      return { coopAffinity: cleanAffinity(answer.coopAffinity, roster) };
+    },
+    async settleReply(board, replyText, signal, coop, options) {
       const current = board.nodes[board.currentNodeId];
+      const roster = affinityRoster(coop);
+      const inEvent = coopInProgress(current);
+      const event = current.coop;
+      const confirmed = inEvent && options?.archiveConfirmed && event.confirmedRelationship &&
+        event.turnsPlayed >= event.totalTurns;
       const exits = outgoing(board).map((edge) => {
         const target = board.nodes[edge.to];
         const node = target.type === 'mystery' && !target.revealed
@@ -449,7 +551,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }) : [];
       const prompt = [
         chapterInstructions(board),
-        '只结算这段已写完的正文。只返回单个 JSON 对象 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
+        '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
@@ -461,11 +563,24 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
+        roster.length && affinityInstructions(roster),
+        (roster.length || inEvent) && '本轮玩家实际输入：' + settlementInput(options),
+        inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并给出一个可反哺主线的筹码。禁止代玩家确认关系。',
+        inEvent && (confirmed
+          ? '玩家已通过面板正式确认关系为' + (event.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') +
+            '。只要本楼正文已承接玩家回应并写出局部互动结果，即可直接补齐本阶归档，标 completed=true。正文停在关系表态前不妨碍归档。若完全没有回应互动、只有无关闲聊，标 completed=false。'
+          : '只有最后一轮实际收束才标 completed=true。'),
         '以下是待提取事实的正文：' + replyText,
       ].filter(Boolean).join('\n');
-      return cleanSettlement(await request(getContext(), settings(), prompt, undefined, signal));
+      const result = copyModelObject(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', ['node_actions'], false));
+      delete result.coopPlayerResponded;
+      if (roster.length && result.coopAffinity !== undefined) result.coopAffinity = cleanAffinity(result.coopAffinity, roster);
+      else delete result.coopAffinity;
+      if (inEvent) check(object(result.coopEvent), '缺少本轮羁绊演出结算，可在当前事件重试核对');
+      else delete result.coopEvent;
+      return cleanSettlement(result);
     },
-    async decide(b, input, edge, refresh = false, signal, reviewReply, fixedEnding) {
+    async decide(b, input, edge, refresh = false, signal, reviewReply, fixedEnding, coop) {
       input = playerAction(input);
       const audit = { stage: true, goal: true, bottleneck: true };
       if (isFastRoute(b, edge)) {
@@ -492,12 +607,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
           flags: [],
         };
       }
-      const candidate = !refresh && !edge && !fixedEnding ? replanCandidate(b) : null;
-      const reachableNodes = !refresh && !edge ? reachable(b, b.currentNodeId, true) : null;
-      const mayReachEnding = !refresh && (edge
+      const current = b.nodes[b.currentNodeId];
+      const performing = coopInProgress(current) && !refresh;
+      const nearby = new Set([current.id]);
+      const targets = edge ? [edge.to] : outgoing(b).map(e => e.to);
+      for (const id of targets) {
+        nearby.add(id);
+        if (!refresh) for (const next of outgoing(b, id)) nearby.add(next.to);
+      }
+      const hasEvent = [...nearby].some(key => b.nodes[key]?.coop);
+      const relationships = hasEvent ? knownRelationships(coop) : [];
+      const candidate = !performing && !refresh && !edge && !fixedEnding ? replanCandidate(b) : null;
+      const reachableNodes = !performing && !refresh && !edge ? reachable(b, b.currentNodeId, true) : null;
+      const mayReachEnding = !performing && !refresh && (edge
         ? b.nodes[edge.to]?.type === 'ending'
         : b.endingNodeIds.some((id) => reachableNodes.has(id)));
-      const allowedRoutes = fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
+      const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
       const routeNames = allowedRoutes.join('、');
       const answer = await ask(
         [
@@ -527,7 +652,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
             '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
           ] : []),
-          fixedEnding
+          performing ? '羁绊格仍在演出。本次固定 route=stay，details 和 choices 留空，三项 audit 均为 true，按实际互动保留格内进度。' : fixedEnding
             ? '重新核定终局，固定 route=' + fixedEnding.route + '、target=' + fixedEnding.target +
               '。以改写后的正文重新判断成色、实际兑现的因果和余波，不沿用与正文矛盾的旧结局。'
             : refresh
@@ -537,14 +662,16 @@ export function createDirector(getContext, settings, request = requestJSON) {
                   edge.to +
                   '，用 entryModifier 保留补充台词和特殊行动。'
                 : '根据玩家实际行动给出五选一裁决。stay 仅用于仍在当前局势内的小动作；若玩家已经转场或进入新的剧情阶段，按实际行动选择 align、wildcard、skip 或 replan。',
-          '棋盘：' + JSON.stringify(decisionContext(b)),
+          hasEvent && '临近或踏入羁绊格时，把该格 capsule 的成长内核结合最近真实对话中的时间、地点、物品、同行者写入本格可改写的剧本或下格伏笔。当前局势优先，禁止瞬移或倒退；保留玩家回应空间。踏入羁绊格时即使此前已经填活，也须在 details 用本次真实现场重写目标格。已确认人物关系：' + JSON.stringify(relationships),
+          '棋盘：' + JSON.stringify(decisionContext(b, nearby)),
           reviewReply && ('“补判”是本次任务名称。route 仍使用上面列出的英文值。这楼正文已经生成，以实际发生的事件裁决，不把未发生的计划算成事实。只保留文末仍成立的新增线索、状态和钥匙。正文：' +
             reviewReply.slice(-(settings().chars || DEFAULTS.chars))),
           '玩家输入：' + input,
         ].filter(Boolean).join('\n'),
-        signal,
+        signal, formats, 'decide', ['node_script', 'node_actions', ...(candidate || mayReachEnding ? ['endings'] : [])],
       );
       const r = cleanDecision(answer);
+      if (performing) check(r.route === 'stay', '羁绊格演出中只能 stay');
       const receivedRoute = answer.route;
       if (!freeRoutes.includes(r.route) && r.route !== 'refresh') {
         const received = typeof receivedRoute === 'string' ? JSON.stringify(receivedRoute.slice(0, 64))
@@ -575,9 +702,30 @@ export function createDirector(getContext, settings, request = requestJSON) {
         r.edgeId = edge.id;
         r.entryModifier = input;
       }
+      if (r.route === 'skip' && reachableNodes?.has(r.target) && b.nodes[r.target].layer > current.layer + 1) {
+        // A free input can jump beyond the capsules exposed to the first judgment.
+        // Only after it picks the destination do we reveal those events to the writer.
+        const arrived = b.nodes[r.target];
+        const needed = [arrived, ...outgoing(b, arrived.id).map(e => b.nodes[e.to])]
+          .filter(n => n.coop && !nearby.has(n.id));
+        if (needed.length) {
+          const ids = new Set(needed.map(n => n.id));
+          const patch = await ask([
+            '【跳格后的羁绊现场填活】跳格目标已锁定。本次只写 {details:[{id,title,situation,script,goal,foreshadowHook}]}。每个列出的羁绊格写一次，保留胶囊内核，结合真实时间、地点、物品与同行者安排演出，不强制瞬移。',
+            '章节局势：' + JSON.stringify({premise:b.premise, anchors:b.anchors, flags:b.flags, target:r.target, recap:r.recap}),
+            '待填羁绊格：' + JSON.stringify(needed), '已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
+            '玩家实际输入：' + input, reviewReply && '本楼正文：' + reviewReply,
+          ].filter(Boolean).join('\n'), signal, formats, 'decide', ['node_script']);
+          check(Array.isArray(r.details) && Array.isArray(patch?.details) && patch.details.length === ids.size &&
+            patch.details.every(d => ids.has(d?.id)) && new Set(patch.details.map(d => d.id)).size === ids.size, '跳格后遗漏羁绊现场');
+          r.details = [...r.details.filter(d => !ids.has(d.id)), ...patch.details];
+        }
+      }
       if (!edge && r.route === 'align' && !r.entryModifier) r.entryModifier = input;
       check(refresh ? r.route === 'refresh' : r.route !== 'refresh', '路由类型与请求不符');
       const next = transition(b, r);
+      if (['align', 'skip'].includes(r.route) && next.nodes[next.currentNodeId].coop)
+        check(r.details.some(d => d.id === next.currentNodeId), '踏入羁绊格需要填活本格现场');
       if (r.route !== 'stay' && r.route !== 'replan') {
         const children = outgoing(next).filter(
           (e) => !['completed', 'missed'].includes(next.nodes[e.to].status),

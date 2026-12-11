@@ -1,11 +1,14 @@
 import { DEFAULTS, GENRES, check, normalizeLayers } from './src/types.js';
 import { createDirector } from './src/director.js';
-import { createEngine } from './src/interceptor.js';
+import { createEngine, hasCompletedReply } from './src/interceptor.js';
 import { append, cacheSettlement, metadata, operationId, replay, resettlementReply, rollbackOperation, writeMetadata } from './src/state.js';
-import { settleText } from './src/settlement.js';
+import { settleText, withPlayerResponse } from './src/settlement.js';
 import { buildPrompt } from './src/prompt.js';
 import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
+import { applyAffinity, applyCoopAction, exportCoop, importCoop } from './src/coop-model.js';
+import { getPromptWorldbookStatus, syncPromptWorldbook } from './src/prompt-worldbook.js';
+import { applyCoopControl } from './src/transitions.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
 import { renderSettings } from './src/ui-settings.js';
@@ -16,7 +19,7 @@ import { el, notice, judgeError } from './src/dom.js';
 
 // saveChatConditional in SillyTavern may resolve even when the server refused
 // the write. Check the original chat and swipe, including after navigation.
-async function saveManual(ctx, index, swipe, id) {
+async function saveManual(ctx, index, swipe, id, rosterLocation) {
   const character = ctx.characters?.[ctx.characterId];
   const group = ctx.groupId != null && ctx.groupId !== '';
   const target = group ? { id: ctx.chatId } : character && {
@@ -45,6 +48,11 @@ async function saveManual(ctx, index, swipe, id) {
   const first = file[0];
   const hasHeader = first && (first.chat_metadata !== undefined ||
     (first.mes === undefined && (first.user_name !== undefined || first.character_name !== undefined)));
+  if (rosterLocation) {
+    const savedRoster = rosterLocation === 'header' ? first?.chat_metadata : file[hasHeader ? 1 : 0];
+    check(savedRoster?.storyGridCoopOps?.some(op => op.id === id), '存档未写入本次角色维护操作');
+    return;
+  }
   const message = file[index + (hasHeader ? 1 : 0)];
   const record = metadata({ ...message, swipe_id: swipe });
   check(record.ops?.some(op => op.id === id), '存档未写入本次棋盘操作');
@@ -65,7 +73,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };
   const settings = () => hostSettings.storyGrid;
-  const state = () => replay(context().chat);
+  const state = () => {
+    const { chat, chatMetadata } = context();
+    return replay(chat, undefined, chatMetadata);
+  };
   const save = () => context().saveChat();
   const inject = (text) =>
     context().setExtensionPrompt('story_grid_director', text, 1, 0, false, 0);
@@ -73,8 +84,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   // Save verification can outlive navigation. Only a new turn in the same
   // chat needs to wait for this write to commit or roll back.
   const savingChats = new Map();
+  const saveDiagnostics = new WeakMap();
   let map,
     manualRequest = null,
+    capsuleController = null,
     retryFeedback = null,
     resettleFeedback = null,
     recommendRequest = null,
@@ -90,6 +103,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     inject,
     save,
     onError: judgeError,
+    persistSettlement: persistRecord,
     onStale: message => notice(canResettle(context().chat, state())
       ? '本楼结算等待更新。可点击「按当前正文重新结算」、恢复原文或手动开启新副本。'
       : message),
@@ -100,6 +114,64 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       map.signal(route);
     },
   });
+  async function persistRecord(ctx, anchor, index, op, user, turn, settlement) {
+    const last = settlement ?? op;
+    const { chatId } = ctx, swipe = anchor.swipe_id, previousTurn = metadata(anchor).turn;
+    check(!savingChats.has(chatId), '请等待本轮保存完成');
+    // Mirror independent roster edits outside swipe-bound message metadata.
+    const rosterStore = Number.isInteger(op.rosterAt) ? (ctx.chatMetadata ?? ctx.chat[0]) : null;
+    const hadRoster = rosterStore && Object.hasOwn(rosterStore, 'storyGridCoopOps');
+    const rosterLocation = rosterStore && (ctx.chatMetadata ? 'header' : 'firstMessage');
+    let release, undoCache, unverified = false;
+    savingChats.set(chatId, new Promise(resolve => { release = resolve; }));
+    try {
+      if (rosterStore) rosterStore.storyGridCoopOps = [...(rosterStore.storyGridCoopOps ?? []), op];
+      append(anchor, op);
+      if (turn) writeMetadata(anchor, { turn });
+      if (settlement) append(anchor, settlement);
+      if (user && last.kind === 'settle') undoCache = cacheSettlement(user, last);
+      await saveManual(ctx, index, swipe, last.id, rosterLocation);
+    } catch (error) {
+      unverified = Boolean(error?.unverified);
+      saveDiagnostics.set(ctx.chat, {
+        floor: index + 1, operation: last.kind, rolledBack: !unverified, message: error.message,
+      });
+      if (!unverified) {
+        if (rosterStore?.storyGridCoopOps?.some(row => row.id === op.id)) {
+          rosterStore.storyGridCoopOps = rosterStore.storyGridCoopOps.filter(row => row.id !== op.id);
+          if (!hadRoster && !rosterStore.storyGridCoopOps.length) delete rosterStore.storyGridCoopOps;
+        }
+        undoCache?.();
+        if (settlement) rollbackOperation(anchor, swipe, settlement.id);
+        rollbackOperation(anchor, swipe, op.id, previousTurn);
+      }
+      throw error;
+    } finally {
+      savingChats.delete(chatId);
+      release(!unverified);
+    }
+  }
+  function owner(ctx) {
+    return JSON.stringify([ctx.groupId ?? null, ctx.characters?.[ctx.characterId]?.avatar ?? null, ctx.chatId]);
+  }
+  async function coopAction(action) {
+    if (action.type === 'abort') { capsuleController?.abort(); return; }
+    if (action.type === 'refreshBook') return syncPromptWorldbook(context());
+    if (action.type === 'settings') {
+      const s = settings(), v = action.values;
+      if ([2,3].includes(v.coopTurns)) s.coopTurns = v.coopTurns;
+      for (const key of ['coopAutoSelect','coopIdleSettlement'])
+        if (typeof v[key] === 'boolean') s[key] = v[key];
+      context().saveSettingsDebounced();
+      render();
+      return;
+    }
+    if (action.type === 'export') {
+      check(context().chatId, '请先打开聊天');
+      return exportCoop(state().coop, owner(context()));
+    }
+    return manual('coop', action);
+  }
   function report(error) {
     notice(error?.message || String(error));
   }
@@ -175,6 +247,16 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (recommendRequest === controller) recommendRequest = null;
     }
   }
+  function canRepairIdle(chat, snapshot) {
+    const reply = chat.at(-1), stale = snapshot.idleStale;
+    if (!stale || stale.index !== chat.length - 1 || stale.base !== snapshot.revision ||
+        reply.is_user || reply.is_system || !reply.mes?.trim() || ['...', '…'].includes(reply.mes.trim())) return false;
+    const ops = metadata(reply).ops ?? [];
+    const index = ops.findIndex(op => op.kind === 'coopIdle' && op.base === stale.base);
+    return index >= 0 && ops.slice(index).every(op =>
+      (op.kind === 'coopIdle' && op.base === stale.base) || op.kind === 'coopCache' ||
+      (op.kind === 'coop' && !op.control));
+  }
   function canResettle(chat, snapshot) {
     return typeof director.settleReply === 'function' && resettlementReply(chat, snapshot);
   }
@@ -185,6 +267,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const feedback = resettleFeedback?.chatId === chatId && resettleFeedback?.reply === reply &&
       resettleFeedback?.swipe === reply?.swipe_id && resettleFeedback?.text === reply?.mes
       ? resettleFeedback : null;
+    if (canRepairIdle(chat, snapshot)) {
+      return { pending: !!manualRequest, action: () => manual('coopIdle').catch(report) };
+    }
     if (!feedback?.pending && !canResettle(chat, snapshot)) return null;
     return {
       action: () => resettleHere(reply),
@@ -203,11 +288,18 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       { board, revision, canUndo, staleSettlement } = snapshot;
     const resettle = kind === 'resettle';
     check(anchor && chatId, '请先打开含有消息的角色聊天');
-    check(resettle ? canResettle(initial.chat, snapshot) : kind === 'start' || !staleSettlement,
+    check(resettle ? canResettle(initial.chat, snapshot) : kind === 'start' || !staleSettlement ||
+      (kind === 'coopIdle' && canRepairIdle(initial.chat,snapshot)),
       '结算等待更新，请恢复原文或手动开启新副本');
-    if (resettle) check(!engine.settlingReply(anchor), '请等待本轮结算结束');
+    if (resettle || kind === 'coop') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
     const retry = kind === 'retryTurn';
-    const user = (resettle || retry) && initial.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system);
+    const archive = kind === 'coop' && options.type === 'archive';
+    const event = board?.nodes[board.currentNodeId]?.coop;
+    const archiveConfirmed = archive && event?.turnsPlayed >= event?.totalTurns;
+    const repairCoop = archive && revision &&
+      metadata(anchor).turn?.op?.id === revision;
+    const usesInput = resettle || retry || archive || kind === 'coopIdle';
+    const user = usesInput && initial.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system);
     const turn = metadata(anchor).turn ?? metadata(user).receipt;
     const userText = user?.mes;
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
@@ -230,7 +322,120 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     manualRequest = controller;
     try {
       const op = { id: operationId(), base: revision, kind };
-      if (kind === 'start') op.board = await director.start(options, controller.signal);
+      if (kind === 'start') {
+        const ids = options?.coopIds ?? [];
+        check(Array.isArray(ids) && new Set(ids).size === ids.length &&
+          ids.every(id => snapshot.coop.pendingQueue.includes(id)), '所选角色已不在待编入队列');
+        const coopSlots = [];
+        for (const [index, id] of ids.entries()) {
+          const character = snapshot.coop.characters[id], targetRank = character.pendingTargetRank;
+          let capsule = state().coop.capsules[id];
+          if (!capsule || capsule.targetRank !== targetRank) {
+            options.progress?.('正在准备' + character.name + '的羁绊事件（' + (index + 1) + '/' + ids.length + '）…');
+            capsuleController = controller;
+            render();
+            const result = await director.prepareCoopCapsule(character, {
+              turns: settings().coopTurns, previous: coopSlots.map(s => ({form:s.capsule.form,coreIssue:s.capsule.coreIssue})),
+            }, controller.signal);
+            const now = confirmCurrent();
+            capsule = { ...result, id: operationId(), characterId: id, targetRank };
+            const action = { type: 'cache', id, capsule };
+            applyCoopAction(state().coop, action);
+            saving = true;
+            try {
+              await persistRecord(now, anchor, now.chat.length - 1, {kind:'coopCache',id:operationId(),base:revision,action});
+            } finally {
+              saving = false;
+            }
+            confirmCurrent();
+          }
+          coopSlots.push({characterId:id,characterName:character.name,targetRank,capsuleId:capsule.id,
+            totalTurns:capsule.beatPlan.length,capsule: {
+              title:capsule.title, form:capsule.form, coreIssue:capsule.coreIssue, growthGoal:capsule.growthGoal,
+              promptDirection:capsule.promptDirection, requiresRelationship:capsule.requiresRelationship,
+              boonIdea:capsule.boonIdea, beatPlan:capsule.beatPlan,
+            }});
+        }
+        if (capsuleController === controller) { capsuleController = null; render(); }
+        options?.progress?.('正在生成本章棋盘…');
+        op.board = await director.start(coopSlots.length ? {...options,coopSlots} : options, controller.signal);
+      }
+      if (kind === 'coopIdle') {
+        check(board?.status !== 'active' && !anchor.is_user && !anchor.is_system &&
+          typeof replyText === 'string' && !['', '...', '…'].includes(replyText.trim()) &&
+          Object.keys(snapshot.coop.characters).length, '没有可结算的章间正文');
+        op.text = replyText;
+        const result = await director.settleIdle(snapshot.coop, replyText, controller.signal, { playerInput: userText ?? '' });
+        op.affinity = result.coopAffinity;
+        check(Array.isArray(op.affinity), '缺少好感结算');
+        applyAffinity(snapshot.coop, op.affinity, initial.chat.length);
+      }
+      if (repairCoop) {
+        const node = board?.nodes[board.currentNodeId];
+        check(node?.coop?.status === 'active' && node.coop.characterId === options.id &&
+          hasCompletedReply(initial, anchor, initial.chat.length - 1) && user?.mes === turn.input,
+          '需要当前演出的完整玩家输入及正文');
+        const resolved = await settleText({ chat: initial.chat, chatMetadata: initial.chatMetadata,
+          archiveConfirmed, index: initial.chat.length - 1,
+          user, board, base: revision, text: replyText, director, signal: controller.signal, current: confirmCurrent });
+        Object.assign(op, { kind: 'settle', text: replyText, ...resolved });
+      } else if (kind === 'coop') {
+        const action = { ...options };
+        if (['confirm','fail','regenerate','archive'].includes(action.type)) {
+          const node = board?.nodes[board.currentNodeId], event = node?.coop;
+          check(event?.status === 'active' && event.characterId === action.id, '请选择当前演出中的羁绊格');
+          const control = { nodeId: node.id, action: action.type };
+          if (action.type === 'confirm') control.relationship = action.relationship;
+          if (action.type === 'fail') {
+            check(typeof action.reason === 'string' && action.reason.trim(), '请填写本格实际发生的失败后果');
+            control.reason = action.reason.trim();
+          }
+          if (action.type === 'regenerate') {
+            capsuleController = controller;
+            render();
+            const revised = await director.prepareCoopCapsule(snapshot.coop.characters[action.id], {
+              turns:event.totalTurns, previous:[], extra: action.extra ?? '', currentCapsule:event.capsule,
+              played:event.turnsPlayed,
+            }, controller.signal);
+            control.beatPlan = revised.beatPlan;
+          }
+          if (action.type === 'archive') {
+            check(!anchor.is_user && !anchor.is_system && replyText?.trim(), '需要当前楼完整正文');
+            check(turn?.input === undefined || turn.input === userText, '本轮玩家输入已改变，请恢复原输入后重试');
+            const result = await director.settleReply(board, replyText, controller.signal, snapshot.coop, {
+              archiveConfirmed, playerInput: userText ?? '',
+            });
+            check(result.coopEvent?.completed, '当前正文尚未满足升阶条件');
+            control.event = result.coopEvent;
+          }
+          applyCoopControl(board, control);
+          op.control = control;
+          op.text = replyText;
+        } else {
+          if (action.type === 'add') {
+            action.id = operationId();
+            action.createdAt = new Date().toISOString();
+          }
+          if (action.type === 'import') action.data = importCoop(action.text, owner(initial));
+          check(['add','edit','delete','correct','import'].includes(action.type), '未知羁绊操作');
+          const updated = applyCoopAction(snapshot.coop, action);
+          if (action.type === 'edit') {
+            // An old save may have created this character only on the outgoing swipe.
+            const { name, aliases, notes, rankPlan, initialAffinity, createdAt } = updated.characters[action.id];
+            Object.assign(action, { name, aliases, notes, rankPlan, initialAffinity, createdAt });
+          }
+          delete action.text;
+          op.action = action;
+          op.rosterAt = initial.chat.length - 1;
+          op.rosterPrevious = replay(initial.chat, op.rosterAt - 1, initial.chatMetadata).revision;
+          // Existing alternate replies earned their outcomes before this edit.
+          const otherTails = (anchor.swipe_info ?? []).flatMap((info, i) => {
+            const last = i !== swipe && info?.extra?.storyGridMap?.ops?.at(-1);
+            return last?.id ? [last.id] : [];
+          });
+          if (otherTails.length) op.rosterAfter = otherTails;
+        }
+      }
       if (kind === 'refresh') {
         op.kind = 'turn';
         op.decision = await director.decide(
@@ -250,9 +455,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             now.chatId === chatId &&
             now.chat.at(-1) === anchor &&
             latest.revision === revision &&
-            (resettle ? canResettle(now.chat, latest) : kind === 'start' || !latest.staleSettlement) &&
+            (resettle ? canResettle(now.chat, latest) : kind === 'start' || !latest.staleSettlement ||
+              (kind === 'coopIdle' && canRepairIdle(now.chat,latest))) &&
             anchor.swipe_id === swipe &&
-            (!(retry || resettle) || (anchor.mes === replyText && user?.mes === userText &&
+            (!(kind === 'coop' || kind === 'coopIdle') || anchor.mes === replyText) &&
+            (!usesInput || (anchor.mes === replyText && user?.mes === userText &&
               user === now.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system))),
           '聊天或棋盘已改变，本次结果已放弃',
         );
@@ -266,9 +473,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         confirmCurrent();
         const next = transition(board, op.decision);
         prompt = buildPrompt(next, settings());
-        if (settings().postTurn && director.settleReply) {
+        if ((settings().postTurn || next.nodes[next.currentNodeId]?.coop?.status === 'active') && director.settleReply) {
           options?.progress?.('正在按本楼正文结算与更新路线…');
-          const result = await director.settleReply(next, replyText, controller.signal);
+          const raw = await director.settleReply(next, replyText, controller.signal, snapshot.coop, { playerInput: userText });
+          const result = withPlayerResponse(raw, next, user, op);
+          applyAffinity(snapshot.coop, result.coopAffinity, initial.chat.length);
           settleBoard(next, result);
           settlement = { kind: 'settle', id: operationId(), base: op.id, text: replyText, result };
         } else op.reviewText = replyText;
@@ -276,44 +485,35 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (resettle) {
         options?.progress?.('正在按当前正文重新结算…');
         const resolved = await settleText({
-          chat: initial.chat, index: initial.chat.length - 1, user, board, base: revision, text: replyText,
+          chat: initial.chat, chatMetadata: initial.chatMetadata, index: initial.chat.length - 1, user, board, base: revision, text: replyText,
           director, signal: controller.signal, current: confirmCurrent, recheck: true,
         });
+        applyAffinity(snapshot.coop, resolved.result.coopAffinity, initial.chat.length);
         Object.assign(op, { kind: 'settle', text: replyText, ...resolved });
       }
       const now = confirmCurrent();
       if (retry) options?.progress?.('正在保存补判结果…');
-      const last = settlement ?? op;
-      let release, undoCache, unverified = false;
-      savingChats.set(chatId, new Promise(resolve => { release = resolve; }));
       saving = true;
+      const cacheUser = user && turn?.input === userText && (retry || turn.op?.id === revision) ? user : null;
       try {
-        append(anchor, op);
-        if (retry) writeMetadata(anchor, { turn: { ...skipped, op, prompt } });
-        if (settlement) append(anchor, settlement);
-        if (last.kind === 'settle' && user && turn?.input === userText && (retry || turn.op?.id === revision))
-          undoCache = cacheSettlement(user, last);
-        await saveManual(now, now.chat.length - 1, swipe, last.id);
+        await persistRecord(now, anchor, now.chat.length - 1, op, cacheUser,
+          retry ? { ...skipped, op, prompt } : null, settlement);
       } catch (error) {
-        unverified = Boolean(error?.unverified);
-        if (!unverified) {
-          undoCache?.();
-          if (settlement) rollbackOperation(anchor, swipe, settlement.id);
-          rollbackOperation(anchor, swipe, op.id, skipped);
-        }
         if (context().chatId === chatId) render();
         throw error;
-      } finally {
-        savingChats.delete(chatId);
-        release(!unverified);
       }
       if (manualRequest === controller && context().chatId === chatId) {
         if (!generating) engine.reset();
         render();
+        if (archive) {
+          const current = state().board;
+          return { archived: current?.nodes[current.currentNodeId]?.coop?.status === 'completed' };
+        }
       }
     } finally {
       signal?.removeEventListener('abort', abort);
       if (manualRequest === controller) manualRequest = null;
+      if (capsuleController === controller) { capsuleController = null; render(); }
     }
   }
   map = createMap({
@@ -322,6 +522,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     settlementStatus,
     actions: {
       choose,
+      coop: coopAction,
+      coopBusy: () => !!capsuleController,
+      coopSaving: () => savingChats.has(context().chatId),
+      lastSaveError: () => saveDiagnostics.get(context().chat),
+      chatKey: () => context().chatId,
+      bookStatus: getPromptWorldbookStatus,
       start: (o, signal) => manual('start', o, signal),
       undo: () => manual('undo').catch(report),
       recommend: typeof director.recommend === 'function' ? recommend : undefined,
@@ -332,9 +538,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         save: () => {
           context().saveSettingsDebounced();
           if (!settings().enabled) resetHost();
-          if (!settings().postTurn) engine.cancelSettlement();
+          const { board } = state();
+          if (!settings().postTurn && board?.nodes[board.currentNodeId]?.coop?.status !== 'active') engine.cancelSettlement();
           render();
         },
+        bookStatus: getPromptWorldbookStatus,
+        refreshBook: () => coopAction({type:'refreshBook'}),
         profiles: () => hostSettings.connectionManager?.profiles ?? [],
         chatPresets: () => chatPresetList(context()),
         loadModels,
@@ -418,6 +627,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       settings().enabled && !staleSettlement ? board : null,
       {
         choose,
+        coop: coopAction,
+        openCoopEvent: () => map.open('coop', 'event'),
         actionMode: settings().actionMode,
         refresh: () => manual('refresh').catch(report),
         retryTurn: board?.status === 'active' && turn?.op === null && turn.base === revision && idx === chat.length - 1 &&
@@ -495,7 +706,20 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       recommendRevision++;
     }
     try {
+      const observed = context(), reply = observed.chat[Number(i)], chatId = observed.chatId;
       await engine.received(Number(i), type);
+      const c = context();
+      if (c.chatId !== chatId || c.chat[Number(i)] !== reply) return;
+      if (settings().enabled && settings().coopIdleSettlement && director.settleIdle &&
+          !['quiet','dryRun','impersonate'].includes(type) && c.chat.length === Number(i) + 1 &&
+          reply && !reply.is_user && !reply.is_system && typeof reply.mes === 'string' &&
+          !['', '...', '…'].includes(reply.mes.trim()) && !metadata(reply).turn &&
+          !(metadata(reply).ops ?? []).some(o => o.kind !== 'coopIdle' || o.text === reply.mes) &&
+          !manualRequest && !savingChats.has(c.chatId) && hasCompletedReply(c, reply, Number(i))) {
+        const snapshot = state();
+        if (snapshot.board?.status !== 'active' && (!snapshot.staleSettlement || canRepairIdle(c.chat,snapshot)) &&
+            Object.keys(snapshot.coop.characters).length) await manual('coopIdle');
+      }
     } catch (e) {
       report(e);
     }
@@ -544,6 +768,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     entry();
     schedule();
   });
+  void syncPromptWorldbook(ctx).catch(report);
   entry();
   schedule();
   return { map, engine, render, manual, choose };
