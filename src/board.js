@@ -98,6 +98,8 @@ export function edgeSchema(e) {
   if ('locked' in e) check(typeof e.locked === 'boolean', '锁定状态无效');
   if ('opportunityCost' in e) check(string(e.opportunityCost), '路线代价无效');
 }
+// A past unlock is permanent even when the item is no longer in the story.
+export const activeFlags = board => board.flags.filter(flag => !flag.resolved);
 export const outgoing = (b, from = b.currentNodeId) => b.edges.filter((e) => e.from === from);
 // Existing committed moves may have relied on the former ID-only rule. Never
 // use that exception for new judgments, route previews or unvisited endings.

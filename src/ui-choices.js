@@ -1,24 +1,60 @@
 import { getFlavorMeta, getNodeMeta, getOutcomeMeta, inertModelText } from './types.js';
-import { routes } from './board.js';
+import { routes, activeFlags } from './board.js';
 import { el, button, notice, replyDetails } from './dom.js';
 import { archiveButton, relationshipBar, stageNames } from './ui-coop.js';
 
-export function chapterCarryOver(board) {
-  if (board?.status !== 'completed') return null;
+function brief(text, limit) {
+  const chars = Array.from(text.trim());
+  return chars.length <= limit ? chars.join('') : chars.slice(0, limit - 1).join('') + '…';
+}
+
+const factKey = text => text.replace(/\s+/g, '').replace(/[。；;]+$/, '');
+
+function highlights(flags, limit, seen) {
+  const result = [];
+  for (const flag of flags) {
+    const text = brief(flag.text, 100);
+    const key = factKey(text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(text);
+    if (result.length === limit) break;
+  }
+  return result;
+}
+
+// A chapter recap may show local accomplishments that should not follow the player.
+function chapterSummary(board, inherit) {
   const ending = board.nodes[board.currentNodeId];
   const outcome = board.outcome;
+  const active = activeFlags(board);
+  const byId = new Map(active.map(f => [f.id, f]));
+  const picked = board.carryFlagIds?.map(id => byId.get(id)).filter(Boolean);
+  const summary = brief(outcome?.summary || ending.situation, 150);
+  const aftermath = brief(outcome?.aftermath ?? '', 120);
+  const seen = new Set(inherit ? [factKey(summary), factKey(aftermath)] : []);
+  const rows = inherit
+    ? picked ?? active.filter(f => f.kind !== 'hidden_key')
+    : [...(picked ?? []), ...active];
+  function select(cost, limit) {
+    const group = rows.filter(f => (f.kind === 'cost') === cost);
+    // Old saves have no curated selection. Prefer later records when space runs out.
+    if (!picked && group.length > limit) return highlights(group.reverse(), limit, seen).reverse();
+    return highlights(group, limit, seen);
+  }
   return {
-    chapterTitle: board.title,
-    endingTitle: ending.title,
+    chapterTitle: brief(board.title, 60),
+    endingTitle: brief(ending.title, 60),
     tone: outcome?.tone ?? '',
     toneLabel: getOutcomeMeta(outcome?.tone)?.[1] ?? '',
-    summary: outcome?.summary || ending.situation,
-    aftermath: outcome?.aftermath ?? '',
-    unresolvedCosts: board.flags.filter((flag) => flag.kind === 'cost').map((flag) => flag.text),
-    keyStates: board.flags
-      .filter((flag) => ['state', 'clue', 'hidden_key'].includes(flag.kind))
-      .map((flag) => flag.text),
+    summary, aftermath,
+    unresolvedCosts: select(true, 3),
+    keyStates: select(false, 5),
   };
+}
+
+export function chapterCarryOver(board) {
+  return board?.status === 'completed' ? chapterSummary(board, true) : null;
 }
 
 export function outcomeBadge(tone) {
@@ -41,8 +77,24 @@ function endingGroup(title, items, note) {
   return group;
 }
 
+function endingHistory(board) {
+  const history = el('details', 'ending-history');
+  history.append(el('summary', null, '查看完整结算记录（' + board.flags.length + ' 条标记）'));
+  const ending = board.nodes[board.currentNodeId], outcome = board.outcome;
+  history.append(el('h4', null, board.title + ' · ' + ending.title),
+    el('p', null, outcome?.summary || ending.situation));
+  if (outcome?.payoffs?.length) history.append(endingGroup('终局兑现的因果', outcome.payoffs));
+  if (outcome?.aftermath) history.append(el('p', null, outcome.aftermath));
+  const names = { state: '状态', clue: '线索', hidden_key: '钥匙', cost: '代价' };
+  for (const flag of board.flags) {
+    const label = (flag.resolved ? '已解决 · ' : '') + names[flag.kind];
+    history.append(el('p', null, label + ' · ' + flag.text));
+  }
+  return history;
+}
+
 function endingReport(board, start) {
-  const { endingTitle, tone, summary, aftermath, unresolvedCosts, keyStates } = chapterCarryOver(board);
+  const { endingTitle, tone, summary, aftermath, unresolvedCosts, keyStates } = chapterSummary(board, false);
   const report = el('section', 'ending-report');
   const heading = el('header', 'outcome-head');
   heading.append(el('strong', null, '👑 本章结局结算'));
@@ -52,14 +104,14 @@ function endingReport(board, start) {
 
   const groups = el('div', 'ending-groups');
   const payoffs = board.outcome?.payoffs;
-  if (payoffs?.length) groups.append(endingGroup('终局兑现的因果', payoffs));
+  if (payoffs?.length) groups.append(endingGroup('终局兑现的因果', payoffs.map(text => brief(text, 100))));
   if (keyStates.length) groups.append(endingGroup('本章收获', keyStates));
   groups.append(endingGroup(
     '未解代价与下章余波',
     unresolvedCosts,
     aftermath || (unresolvedCosts.length ? '' : '本章未留明显隐患'),
   ));
-  report.append(groups, button('开启下一章新副本', start));
+  report.append(groups, button('开启下一章新副本', start), endingHistory(board));
   return report;
 }
 

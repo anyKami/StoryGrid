@@ -42,7 +42,8 @@ const affinityFields = ['id', 'delta', 'reason'];
 const eventRequired = ['progressed', 'completed'];
 const eventOptional = ['summary', 'boon'];
 const archiveFields = ['choice', 'result', 'change', 'openHooks', 'resolvedHooks'];
-const settlementFields = [...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
+const flagLists = ['resolvedFlagIds', 'carryFlagIds'];
+const settlementFields = ['remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
 const auditFields = ['stage', 'goal', 'bottleneck'];
 const detailFields = ['id', 'script', 'goal', 'foreshadowHook'];
 const choiceFields = ['id', 'actionTitle', 'actionPrompt'];
@@ -391,7 +392,14 @@ export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices', ...coopSettlementFields]);
+  fields(r, ['flags', 'recap'], ['details', 'choices', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
+  if (typeof r.remainingAftermath !== 'string') delete r.remainingAftermath;
+  for (const key of flagLists) {
+    if (!(key in r)) continue;
+    const list = r[key];
+    if (Array.isArray(list) && list.every(id)) r[key] = [...new Set(list)];
+    else delete r[key];
+  }
   if (r.coopAffinity !== undefined) {
     check(Array.isArray(r.coopAffinity), '羁绊好感变动应为列表');
     for (const change of r.coopAffinity) {
@@ -420,7 +428,22 @@ export function settleBoard(before, result) {
   const b = structuredClone(before);
   const current = b.nodes[b.currentNodeId];
   applyUpdates(b, current, r, false);
+  // Archive old facts in place. An explicit update under the same ID reopens it.
+  if (r.resolvedFlagIds?.length) {
+    const resolved = new Set(r.resolvedFlagIds);
+    for (const flag of b.flags) if (resolved.has(flag.id)) flag.resolved = true;
+  }
   mergeFlags(b, r.flags);
+  if (b.status === 'completed' && b.outcome && r.remainingAftermath !== undefined) {
+    if (r.remainingAftermath.trim()) b.outcome.aftermath = r.remainingAftermath.trim();
+    else delete b.outcome.aftermath;
+  }
+  if (b.status === 'completed' && r.carryFlagIds) {
+    const known = new Set(b.flags.map(f => f.id));
+    const ids = r.carryFlagIds.filter(key => known.has(key));
+    // An explicit empty list means nothing carries over. Unknown IDs alone are not that decision.
+    if (ids.length || !r.carryFlagIds.length) b.carryFlagIds = ids;
+  }
   current.recap = r.recap;
   settleCoop(b, current, r);
   return b;

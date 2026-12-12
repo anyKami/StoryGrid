@@ -1018,3 +1018,15 @@
   }
   .sg-route-card .sg-route-go strong { padding-right: 0; }
 }
+
+.sg-ending-history {
+  margin-top: 12px;
+  border-top: 1px solid var(--sg-line);
+  padding-top: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.sg-ending-history > summary {
+  cursor: pointer;
+  font-weight: 600;
+}

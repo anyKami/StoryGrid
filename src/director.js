@@ -1,4 +1,4 @@
-import { prepareBoard, outgoing, routes, reachable, visibleEnding, coopInProgress } from './board.js';
+import { activeFlags, prepareBoard, outgoing, routes, reachable, visibleEnding, coopInProgress } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
@@ -274,7 +274,7 @@ function decisionContext(board, nearby) {
       return { id, from, to, flavor, conditionFlag };
     });
   return {
-    title: board.title, premise: board.premise, anchors: board.anchors, flags: board.flags,
+    title: board.title, premise: board.premise, anchors: board.anchors, flags: activeFlags(board),
     currentNodeId: board.currentNodeId, maxPerLayer: board.maxPerLayer,
     endingNodeIds: board.endingNodeIds.filter((id) => Object.hasOwn(nodes, id)), nodes, edges,
   };
@@ -794,6 +794,11 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + scores + '}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
+        '旧事项已明确结清、用尽、失效或线索已回收且无后续作用时，用 resolvedFlagIds 返回对应的旧标记 id 数组，不再写进 flags。未提及不等于解决。仍有影响的变化用原 id 更新，勿另起重复标记。',
+        board.status === 'completed' && '结章时另给 carryFlagIds 数组，从仍有效的旧标记和本楼新增 flags 中按重要性选出下章仍会影响人物或局势的 id，最多 5 项收获和 3 项未解代价。无遗留给 []。不选已兑现的因果、仅用于本章开锁的钥匙或重复描述。',
+        board.status === 'completed' && board.outcome?.aftermath &&
+          '结局预判余波（以实际正文为准）：' + JSON.stringify(board.outcome.aftermath) +
+          '。若已全部解决，返回 remainingAftermath:""；如有变化，仅写仍存在的余波。未改变时省略。',
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
         board.status === 'active' && exits.length &&
           '即使发前裁决为 stay，也要用正文结束时的实际位置、目标和阻碍核对现有行动。若玩家已完成旧行动（包括正文确认此前已完成），或已发生的事件改变局势、使旧行动失效，必须用 choices 改写受影响的可用出口。放弃重复已完成的步骤，从正文结尾的局势出发，仍通向同一个下格。',
@@ -802,7 +807,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           updateInstructions + '原样使用 exits 中的 edge.id。仍有具体代价时写新代价，旧代价已不适用且没有新代价时写 opportunityCost:null。',
         '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}]。不能移动、创建新边或改写历史。',
-        '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
+        '当前局势：' + JSON.stringify({ current, exits, flags: activeFlags(board), ...(hiddenTargets.length && { hiddenTargets }) }),
         instructions && instructions(roster, entries),
         (roster.length || inEvent) && '本轮玩家实际输入：' + input,
         inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并用非空 boon 记录一项已成立的羁绊成果。禁止代玩家确认关系。',
@@ -898,8 +903,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
           ...(mayReachEnding ? [
             '进入终点格必须额外返回 outcome:{tone,summary,payoffs,aftermath?}，其它情形不写 outcome。终点舞台保持原设定。',
-            '综合现有 flags 中的正面筹码、未解代价、本次实际损失和所选边的 opportunityCost 评定成色：complete（筹码得以兑现、几乎未留硬伤）、bittersweet（带着代价收束）、turbulent（严重代价或隐患在现场引发波折）。summary 写本次收束的具体落点。',
-            'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患。',
+            '综合现有 flags 中的正面筹码、未解代价、本次实际损失和所选边的 opportunityCost 评定成色：complete（筹码得以兑现、几乎未留硬伤）、bittersweet（带着代价收束）、turbulent（严重代价或隐患在现场引发波折）。summary 写本次收束的具体落点，建议 80–150 字，避免逐项复述标记。',
+            'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写它如何反噬或迫使主角付账；若有关键线索、状态或钥匙，写明它如何发挥决定作用。可用 aftermath 留下下章余波或未解隐患，限仍有影响的事实。',
             '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
           ] : []),
           performing ? '羁绊格仍在演出。本次固定 route=stay，details 和 choices 留空，三项 audit 均为 true，按实际互动保留格内进度。' : fixedEnding
@@ -967,7 +972,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           const ids = new Set(needed.map(n => n.id));
           const patch = await ask([
             '【跳格后的羁绊现场填活】跳格目标已锁定。本次只写 {details:[{id,title,situation,script,goal,foreshadowHook}]}。每个列出的羁绊格写一次，保留胶囊内核，结合真实时间、地点、物品与同行者安排演出，不强制瞬移。',
-            '章节局势：' + JSON.stringify({premise:b.premise, anchors:b.anchors, flags:b.flags, target:r.target, recap:r.recap}),
+            '章节局势：' + JSON.stringify({premise:b.premise, anchors:b.anchors, flags:activeFlags(b), target:r.target, recap:r.recap}),
             '待填羁绊格：' + JSON.stringify(needed), '已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
             '玩家实际输入：' + input, reviewReply && '本楼正文：' + reviewReply,
           ].filter(Boolean).join('\n'), signal, formats, 'decide', ['node_script']);

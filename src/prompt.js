@@ -2,7 +2,7 @@ import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, re
 import { coopBeatGuidance } from './coop-prompts.js';
 import { promptText } from './prompt-worldbook.js';
 import { proseGuidance } from './narrative.js';
-import { coopInProgress, routes, visibleEnding } from './board.js';
+import { activeFlags, coopInProgress, routes, visibleEnding } from './board.js';
 
 // Older receipts stored model output and player instructions as one unescaped
 // string. Preserve name substitutions on replay without enabling recorded commands.
@@ -22,8 +22,7 @@ function coopGuidance(n, preferences) {
   });
 }
 
-// Select complete evidence for prose only. The board, receipts and judge still
-// retain the full text. Array order is insertion order, not an update timestamp.
+// Array order is insertion order, not an update timestamp.
 function historyForProse(board, node, outcome) {
   const focus = [node.title, node.recap, node.goal, node.situation, node.script, node.entryModifier,
     node.coop?.characterName, outcome?.summary, ...(outcome?.payoffs ?? [])].filter(Boolean).join('\n');
@@ -38,8 +37,9 @@ function historyForProse(board, node, outcome) {
     }
     return hits.size;
   }
+  const active = activeFlags(board);
   function select(cost, budget, limit) {
-    const rows = board.flags.filter(f => (f.kind === 'cost') === cost);
+    const rows = active.filter(f => (f.kind === 'cost') === cost);
     const unique = new Map();
     for (const [index, flag] of rows.entries()) {
       const text = flag.text.trim();

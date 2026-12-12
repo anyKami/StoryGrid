@@ -386,7 +386,8 @@ export function createEngine({
         const critical = reachesCoopThreshold(coop, op.result.coopAffinity) ||
           archived || op.revisedDecision?.outcome;
         const verify = shouldVerifySave(settings().saveVerification, critical,
-          requiredForEvent || op.result.flags?.length || op.result.choices?.length ||
+          requiredForEvent || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
+          op.result.carryFlagIds || op.result.choices?.length ||
           op.result.details?.length || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
         phase = 'save';

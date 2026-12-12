@@ -243,7 +243,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const badge = outcomeBadge(previous.tone);
       preview.append(el('span', null, previous.chapterTitle + ' · ' + previous.endingTitle));
       if (badge) preview.append(badge);
-      preview.append(el('span', null, previous.unresolvedCosts.length + ' 项未解代价'));
+      preview.append(el('span', null, '将继承 ' + previous.keyStates.length + ' 项收获、' + previous.unresolvedCosts.length + ' 项未解代价'));
       panel.append(inherit.wrap, preview);
       body.append(panel);
     }
@@ -348,7 +348,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const baseGenre = current?.genre ?? s.genre;
       const baseGenreRule = current?.genre === 'custom' ? current.genreRule ?? '' : s.customGenreRule ?? '';
       const carryOver = selectedCarryOver(current);
-      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, Boolean(carryOver), current?.id]);
+      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, carryOver, current?.id]);
       return { key, options: { baseGenre, baseGenreRule, ...(carryOver && { carryOver }) } };
     }
 
@@ -771,7 +771,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         el(
           'p',
           null,
-          { cost: '代价', clue: '线索', hidden_key: '钥匙', state: '状态' }[f.kind] +
+          (f.resolved ? '已解决 · ' : '') + { cost: '代价', clue: '线索', hidden_key: '钥匙', state: '状态' }[f.kind] +
             ' · ' +
             f.text,
         ),
