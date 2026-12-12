@@ -40,7 +40,7 @@ test('胶囊逐人生成且同章避重，开局失败重试使用已保存胶�
   const calls=[];
   let attempts=0;
   const h=setup(t,{
-    prepareCoopCapsule: async (c, opts)=>{calls.push({name:c.name,previous:opts.previous});return capsule(c.name);},
+    prepareCoopCapsule: async (c, opts)=>{assert.equal(opts.chapterIntent, '渡口\n等船'); calls.push({name:c.name,previous:opts.previous});return capsule(c.name);},
     start:async opts=>{
       if (++attempts===1) throw Error('开局失败');
       assert.deepEqual(opts.coopSlots.map(s=>s.characterName),['阿晴','老师']);
@@ -49,7 +49,7 @@ test('胶囊逐人生成且同章避重，开局失败重试使用已保存胶�
   });
   const ids=[await h.add('阿晴'),await h.add('老师')];
   const progress = [];
-  await assert.rejects(h.app.manual('start',{coopIds:ids, progress: text => progress.push(text)}),/开局失败/);
+  await assert.rejects(h.app.manual('start',{coopIds:ids, direction:{title:'渡口', summary:'等船'}, theme:'不应使用', progress: text => progress.push(text)}),/开局失败/);
   assert.deepEqual(progress, ['正在准备阿晴的羁绊事件（1/2）…', '正在准备老师的羁绊事件（2/2）…', '正在生成本章棋盘…']);
   assert.equal(Object.keys(h.state().coop.capsules).length,2);
   await h.app.manual('start',{coopIds:ids});

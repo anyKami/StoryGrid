@@ -195,7 +195,7 @@ test('历阶摘要可切角色、修正与查看失败和互动；同聊天导�
   assert.ok(byText('已保存摘要修正'));
   assert.equal(snapshot.coop.characters.b.summaries[0].summary, '补记了渡河者');
   byText('Coop 设置').click();
-  assert.ok(byText('在酒馆世界书面板打开同名世界书，修改并启用对应条目即可覆盖内置默认；关闭条目不会污染主聊天。'));
+  assert.ok(byText('在同名世界书中编辑并启用条目即可覆盖默认。关闭或留空时用内置写法。蓝图保留 ## Rank N 标题，只读当前阶。preThink 可选，用于一句可公开的创作方向。'));
   assert.ok(byText('世界书已就绪') && byText('运行状态与诊断'));
   const turns = field('新事件默认轮数');
   turns.value = '2';
@@ -441,7 +441,7 @@ test('活跃羁绊格路线栏定位事件、显示下一轮与阶段，确认�
     coop: async action => { calls.push(action); return { archived }; }, openCoopEvent: () => map.open('coop', 'event'),
   });
   renderBar();
-  assert.ok(byText('💎 菲碧 · Rank 3 · 第 2/3 轮 · 困境与提问'));
+  assert.ok(byText('💎 菲碧 · Rank 3 · 第 2/3 轮 · 等待回应'));
   const live = byText('打开当前事件面板').parentNode;
   assert.equal(live.className, 'sg-coop-line');
   assert.equal(byText('可直接输入你的回应，继续当前格的演出。').parentNode, live);
@@ -458,7 +458,7 @@ test('活跃羁绊格路线栏定位事件、显示下一轮与阶段，确认�
   assert.equal(byText('按本楼归档'), undefined);
   Object.assign(n.coop, { turnsPlayed: 3, stage: 'resolution', playerResponded: true });
   renderBar();
-  assert.ok(byText('💎 菲碧 · Rank 3 · 第 3/3 轮 · 破局收束'));
+  assert.ok(byText('💎 菲碧 · Rank 3 · 第 3/3 轮 · 承接结果'));
   const line = byText('按本楼归档').parentNode;
   assert.equal(line.className, 'sg-coop-line');
   assert.equal(byText('打开当前事件面板').parentNode, line);

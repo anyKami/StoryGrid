@@ -31,7 +31,6 @@ export function judgeGuidance(settings, phase, slots) {
   return [
     '叙事偏好（' + NARRATIVE_MODES[mode] + '，只用于 JSON 内剧情文本，遵守任务字段与玩家自定义要求）：' + emphasis[mode],
     scenes && '每格突出一个主要事件或矛盾，围绕人物处境、事件变化、关系张力和玩家抉择。设施或魔法提供行动条件，简明写用途、障碍与风险。避免连续多格重复检查、分析、校准、解机关。探索要带来发现、互动、立场变化、意外或有意义的选择。保留关键物品、设定和必要因果。',
-    actions && '行动像玩家自然输入。actionPrompt 用第一人称口语和简称，通常 30–70 个汉字，复杂行动可适当放宽。突出意图、关键做法、合作对象和必要取舍，避免逐步工程操作和冗长方位修饰。用目的、态度、风险、人物关系和实际后果区分路线。opportunityCost 直说可能失去什么、引起什么麻烦或影响谁。',
     actions && (phase === 'settle' || phase === 'decide') && '若任务要求 recap，简述最新处境、变化与未决问题。flags 每项只记一项新事实或变化，保留关键因果，不重复历史和操作过程。',
   ].filter(Boolean).join('\n') + '\n';
 }

@@ -2603,3 +2603,18 @@ test('存档核对模式默认智能，三档可选择并保存',t=>{
   }
   assert.deepEqual(saved,['strict','light','smart']);
 });
+
+test('补判读正文偏好时切换 Swipe，不结算也不写入原楼', async t => {
+  const { app, ctx, reply } = setupRetry(t, '等等。', '你在港口等待。', {
+    decide: async () => verdict('stay'),
+    settleReply: assert.fail,
+  });
+  ctx.loadWorldInfo = async () => {
+    reply.swipe_id = 1;
+    return { entries: {} };
+  };
+  await assert.rejects(app.manual('retryTurn'), /聊天或棋盘已改变/);
+  assert.equal(replay(ctx.chat).revision, 'start');
+  reply.swipe_id = 0;
+  assert.equal(metadata(reply).turn.op, null);
+});

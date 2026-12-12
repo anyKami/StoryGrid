@@ -31,7 +31,7 @@ test('胶囊只读该角色、本阶蓝图和同章避重，关系阶由本地�
   assert.equal(result.requiresRelationship, true);
   const prompt = m.calls[0];
   for (const text of ['自定义献礼','旅行者 借灯','会修航灯','一同做饭','挑食','公开企划一句话']) assert.ok(prompt.includes(text), text);
-  for (const text of ['东侧木栅栏','相邻阶私文','开局专用文风']) assert.ok(!prompt.includes(text), text);
+  for (const text of ['相邻阶私文','开局专用文风']) assert.ok(!prompt.includes(text), text);
   m.reply = () => ({ ...capsule, requiresRelationship: true });
   assert.equal((await m.director.prepareCoopCapsule({ ...character, rankPlan: 7 })).requiresRelationship, false);
   const controller = new AbortController(); controller.abort();
@@ -127,7 +127,7 @@ test('同一楼后请求结算名单内好感，格外拒绝模型冒充真实�
 });
 
 test('已确认的关系路线按本楼回应与局部结果补档，无关闲聊仍可不完成', async () => {
-  const m = model();
+  const m = model([enabled('sg_coop_boon', '一份默契')]);
   const b = prepareBoard(fixture());
   const current = b.nodes[b.currentNodeId];
   current.type = 'coop';
@@ -142,6 +142,7 @@ test('已确认的关系路线按本楼回应与局部结果补档，无关闲�
     assert.equal(settled.coopEvent.completed, false);
     const prompt = m.calls.at(-1);
     assert.ok(prompt.includes('玩家已通过面板正式确认关系为' + name));
+    assert.match(prompt, /一份默契/);
     assert.match(prompt, /局部互动结果.*completed=true/);
     assert.match(prompt, /无关闲聊.*completed=false/);
     assert.match(prompt, /我愿意与你一同守夜/);
@@ -249,4 +250,69 @@ test('全员锁定时漏字段保留缺失状态，明确空数组仍正常记�
     assert.deepEqual((await m.director.settleIdle(coop,'值夜')).coopAffinity,data.coopAffinity);
   }
   assert.equal(m.calls.length,4);
+});
+
+test('编写企划时独立套用通则、自主性和历史偏好，事件形式可以自创', async () => {
+  const m = model([enabled('sg_coop_general','通则样本'), enabled('sg_coop_agency','人物样本'),
+    enabled('sg_coop_history','承接样本')]);
+  m.reply = () => ({ ...capsule, form: '交换梦境' });
+  assert.equal((await m.director.prepareCoopCapsule(character)).form, '交换梦境');
+  for (const term of ['通则样本','人物样本','承接样本']) assert.equal(m.calls[0].split(term).length, 2);
+});
+
+test('新企划承接已选方向和最近前情，只使用目标卡，遵守来源开关', async () => {
+  const m = model();
+  m.ctx.name2 = character.name;
+  m.ctx.getCharacterCardFields = () => ({ description: '守夜人后裔', personality: '不喜欠情', scenario: '隐藏背景' });
+  m.ctx.getWorldInfoPrompt = assert.fail;
+  m.reply = () => capsule;
+  for (const scene of ['久别重逢', '刚刚决裂']) {
+    m.ctx.chat = [{mes: scene}, {is_system: true, mes:'私有消息'}];
+    await m.director.prepareCoopCapsule(character, { chapterIntent: '在钟声前离港' });
+    for (const word of [scene, '守夜人后裔', '不喜欠情', '在钟声前离港']) assert.ok(m.calls.at(-1).includes(word),word);
+    assert.doesNotMatch(m.calls.at(-1), /隐藏背景|私有消息/);
+  }
+  m.ctx.groupId = '群聊';
+  await m.director.prepareCoopCapsule(character);
+  assert.doesNotMatch(m.calls.at(-1), /守夜人后裔/);
+  delete m.ctx.groupId;
+  const quiet = createDirector(() => m.ctx, () => ({ ...DEFAULTS, character:false, recent:0 }),
+    async (_,__,prompt) => { assert.doesNotMatch(prompt, /刚刚决裂|守夜人后裔/); return capsule; });
+  await quiet.prepareCoopCapsule(character);
+});
+
+test('企划和未演重写共用节奏，既有计划和玩家决定权不受自定义规则影响', async () => {
+  const m = model([enabled('sg_coop_pacing','顺着琴声'),enabled('sg_coop_boon','可用的暗号')]);
+  m.reply = () => capsule;
+  const first = await m.director.prepareCoopCapsule(character);
+  assert.match(m.calls[0], /可用的暗号/);
+  m.reply = () => ({ beatPlan:['放下琴弓','听完余音'] });
+  const revised = await m.director.prepareCoopCapsule(character,{currentCapsule:first,played:1});
+  assert.deepEqual(revised.beatPlan, [first.beatPlan[0],'放下琴弓','听完余音']);
+  for (const prompt of m.calls) {
+    assert.match(prompt, /顺着琴声/);
+    assert.match(prompt, /留出回应/);
+    assert.doesNotMatch(prompt, /困境提问|保留提问、回应|反常切入/);
+  }
+});
+
+test('首判和补判共用同一好感口径，新结算可切换，跳过评分不带口径', async () => {
+  const entry = enabled('sg_coop_affinity','慢热甲');
+  const m = model([entry]), board = prepareBoard(fixture()), coop = {characters:{phoebe:character}};
+  const row = {id:'phoebe',delta:2,reason:'听懂暗号'};
+  m.reply = () => {
+    entry.content = '快速乙';
+    return {recap:'会意', flags:[], coopAffinity:[{ ...row, delta:m.calls.length === 1 ? 9 : 2 }]};
+  };
+  const settled = await m.director.settleReply(board, '点头。', undefined, coop);
+  assert.deepEqual(settled.coopAffinity,[row]);
+  assert.equal(m.calls.length,2);
+  for (const prompt of m.calls) {
+    assert.match(prompt,/慢热甲/);
+    assert.doesNotMatch(prompt,/快速乙|日常关心/);
+  }
+  await m.director.settleIdle(coop,'点头。');
+  assert.match(m.calls.at(-1), /快速乙/);
+  await m.director.settleReply(board,'点头。',undefined,coop,{skipAffinity:true});
+  assert.doesNotMatch(m.calls.at(-1),/快速乙|慢热甲/);
 });

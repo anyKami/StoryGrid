@@ -7,7 +7,7 @@ import { PROMPT_BOOK, promptHash, promptText, rankBlueprint, readPromptEntries, 
 
 const row = (key, content) => ({ comment: '自定义 [' + key + ']', content, disable: false });
 
-test('专属书安装 13 条独立规则，默认关闭且不可触发；再次同步无写入', async () => {
+test('专属书安装 20 条独立规则，默认关闭且不可触发；再次同步无写入', async () => {
   let book, writes = 0;
   const ctx = {
     loadWorldInfo: async name => { assert.equal(name, PROMPT_BOOK); return book; },
@@ -15,7 +15,7 @@ test('专属书安装 13 条独立规则，默认关闭且不可触发；再次�
   };
   assert.equal((await syncPromptWorldbook(ctx)).synced, true);
   const entries = Object.values(book.entries);
-  assert.equal(entries.length, 13);
+  assert.equal(entries.length, 20);
   for (const e of entries) {
     assert.equal(e.disable, true);
     assert.equal(e.constant, false);
@@ -24,9 +24,14 @@ test('专属书安装 13 条独立规则，默认关闭且不可触发；再次�
   }
   assert.ok(entries.every(e => !e.content.includes('[mvu_update]')));
   assert.equal(entries.filter(e => !e.content).length, 4);
-  const forms = promptText(entries, 'sg_coop_forms').split('\n');
-  assert.equal(forms.length, 6);
-  for (const line of forms) assert.equal(line.split('：')[1].split('、').length, 6);
+  assert.match(promptText(entries, 'sg_coop_forms'), /自创/);
+  for (const plan of [4, 7, 10]) {
+    for (let rank = 1; rank <= plan; rank++) {
+      const part = rankBlueprint(entries, plan, rank);
+      assert.ok(part.includes('好感门槛'));
+      assert.equal(part.includes('面板确认'), rank === plan - 1);
+    }
+  }
   await syncPromptWorldbook(ctx);
   assert.equal(writes, 1);
 });
@@ -40,7 +45,7 @@ test('升级仅覆盖仍匹配出厂哈希的正文，保留已编辑正文、�
   await syncPromptWorldbook(ctx);
   assert.equal(book.title, '保留元数据');
   assert.deepEqual(book.entries[0], custom);
-  assert.equal(Object.values(book.entries).length, 14);
+  assert.equal(Object.values(book.entries).length, 21);
   assert.equal(book.entries[2].content, promptText([], 'sg_field_start_premise'));
   assert.equal(book.entries[2].sgPromptDefaultHash, promptHash(book.entries[2].content));
   assert.equal(book.entries[2].disable, false);
@@ -190,8 +195,39 @@ test('上下文缺少部分或全部方法时从宿主世界书模块读取、�
   const ctx = { loadWorldInfo(name) { assert.equal(this, ctx); return host.loadWorldInfo(name); } };
   assert.equal((await syncPromptWorldbook(ctx, load)).synced, true);
   assert.equal(lists, 1);
-  assert.equal((await readPromptEntries({}, load)).length, 13);
+  assert.equal((await readPromptEntries({}, load)).length, 20);
   assert.equal(loads, 2);
-  assert.equal((await readPromptEntries(ctx, load)).length, 13);
+  assert.equal((await readPromptEntries(ctx, load)).length, 20);
   assert.equal(loads, 2);
+});
+
+test('手动维护且没有默认哈希的蓝图在同步后仍只覆盖有效小节', async () => {
+  const content = '说明\n## Rank 1\n保留旧友身份\n## Rank 2\n';
+  let book = { entries: { 0: { uid: 0, ...row('sg_coop_rank_4', content) } } };
+  const ctx = { loadWorldInfo: async () => book, saveWorldInfo: async (_, data) => { book = data; } };
+  await syncPromptWorldbook(ctx);
+  const entries = await readPromptEntries(ctx);
+  assert.equal(entries[0].content, content);
+  assert.equal(rankBlueprint(entries, 4, 1), '保留旧友身份');
+  assert.equal(rankBlueprint(entries, 4, 2), rankBlueprint([], 4, 2));
+});
+
+test('正文偏好读取可中止，超时退回内置值', async () => {
+  const { readProsePreferences } = await import('../src/prompt-worldbook.js');
+  const ctx = { loadWorldInfo: () => new Promise(() => {}) };
+  const controller = new AbortController();
+  const pending = readProsePreferences(ctx, DEFAULTS, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, {name:'AbortError'});
+  const prefs = await readProsePreferences(ctx, { ...DEFAULTS, timeout:0.01 });
+  assert.equal(prefs.pacing, promptText([], 'sg_coop_pacing'));
+});
+
+test('格式错误的下一阶不能混入上一阶，其他手改小节照常生效', () => {
+  for (const bad of ['### Rank 2', '##Rank 2', '  ## Rank 2', '### 第二阶']) {
+    const entries = [row('sg_coop_rank_4', ['## Rank 1','甲',bad,'乙','## Rank 3','丙'].join('\n'))];
+    assert.equal(rankBlueprint(entries, 4, 1), '甲');
+    assert.equal(rankBlueprint(entries, 4, 2), rankBlueprint([], 4, 2));
+    assert.equal(rankBlueprint(entries, 4, 3), '丙');
+  }
 });

@@ -200,7 +200,7 @@ test('原生世界书写入失败或未落盘不报成功，重试核对服务�
   assert.equal((await syncPromptWorldbook(ctx, load)).synced, false);
   assert.equal(cache.size, 0);
   assert.equal((await syncPromptWorldbook(ctx, load)).synced, true);
-  assert.equal(Object.keys(cache.get(PROMPT_BOOK).entries).length, 13);
+  assert.equal(Object.keys(cache.get(PROMPT_BOOK).entries).length, 20);
   cache.get(PROMPT_BOOK).entries[0].content = 'local-change';
   assert.equal((await syncPromptWorldbook(ctx, load)).synced, false);
   assert.equal(writes, 3);

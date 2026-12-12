@@ -1,5 +1,6 @@
 import { append, beforeTurn, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, stripIllustrations, usableReply, tailAllowsSettlement, writeMetadata } from './state.js';
 import { playerAction, samePlayerAction } from './director.js';
+import { readProsePreferences } from './prompt-worldbook.js';
 import { buildPrompt, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
@@ -305,7 +306,9 @@ export function createEngine({
         try {
           const decision = await director.decide(board, input, edge, false, signal);
           const next = transition(board, decision);
-          prompt = buildPrompt(next, settings());
+          const preferences = await readProsePreferences(ctx, settings(), signal);
+          if (!current()) return;
+          prompt = buildPrompt(next, settings(), preferences);
           op = { kind: 'turn', id: uid(), base: revision, decision };
           break;
         } catch (error) {

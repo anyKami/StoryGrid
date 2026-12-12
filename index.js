@@ -7,7 +7,7 @@ import { buildPrompt } from './src/prompt.js';
 import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
 import { applyAffinity, applyCoopAction, exportCoop, importCoop, reachesCoopThreshold } from './src/coop-model.js';
-import { getPromptWorldbookStatus, syncPromptWorldbook } from './src/prompt-worldbook.js';
+import { getPromptWorldbookStatus, syncPromptWorldbook, readProsePreferences } from './src/prompt-worldbook.js';
 import { applyCoopControl } from './src/transitions.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
@@ -523,6 +523,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         check(Array.isArray(ids) && new Set(ids).size === ids.length &&
           ids.every(id => snapshot.coop.pendingQueue.includes(id)), '所选角色已不在待编入队列');
         const coopSlots = [];
+        const chapterIntent = options?.direction?.title && options.direction.summary
+          ? [options.direction.title, options.direction.summary].join('\n') : options?.theme ?? '';
         for (const [index, id] of ids.entries()) {
           const character = snapshot.coop.characters[id], targetRank = character.pendingTargetRank;
           let capsule = state().coop.capsules[id];
@@ -531,7 +533,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             capsuleController = controller;
             render();
             const result = await director.prepareCoopCapsule(character, {
-              turns: settings().coopTurns, previous: coopSlots.map(s => ({form:s.capsule.form,coreIssue:s.capsule.coreIssue})),
+              chapterIntent, turns: settings().coopTurns, previous: coopSlots.map(s => ({form:s.capsule.form,coreIssue:s.capsule.coreIssue})),
             }, controller.signal);
             const now = confirmCurrent();
             capsule = { ...result, id: operationId(), characterId: id, targetRank };
@@ -669,7 +671,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         op.decision = await director.decide(board, skipped.input, null, false, controller.signal, replyText);
         confirmCurrent();
         const next = transition(board, op.decision);
-        prompt = buildPrompt(next, settings());
+        const preferences = await readProsePreferences(initial, settings(), controller.signal);
+        confirmCurrent();
+        prompt = buildPrompt(next, settings(), preferences);
         if ((settings().postTurn || next.nodes[next.currentNodeId]?.coop?.status === 'active') && director.settleReply) {
           options?.progress?.('正在按本楼正文结算与更新路线…');
           const raw = await director.settleReply(next, replyText, controller.signal, snapshot.coop, { playerInput: userText });

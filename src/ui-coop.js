@@ -3,7 +3,7 @@ import { el, button, notice } from './dom.js';
 import { field, promptBookPanel } from './ui-settings.js';
 
 const tabs = [['roles', '管理角色'], ['event', '当前事件'], ['history', '历阶摘要'], ['settings', 'Coop 设置']];
-export const stageNames = { opening: '切入', question: '困境与提问', resolution: '破局收束', completed: '已归档', failed: '失败归档', missed: '已错失' };
+export const stageNames = { opening: '切入', question: '等待回应', resolution: '承接结果', completed: '已归档', failed: '失败归档', missed: '已错失' };
 export const relationshipNames = { friend: '挚友/伙伴', lover: '恋人' };
 const splitList = value => value.split(/[、,，\n]+/u).map(s => s.trim()).filter(Boolean);
 

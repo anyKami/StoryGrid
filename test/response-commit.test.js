@@ -98,3 +98,41 @@ test('失败的半段正文通过续写补完后，原发前裁决首次提交�
   assert.equal(metadata(reply).ops.filter(op => op.kind === 'turn').length, 1);
   assert.equal(settlements, 1);
 });
+
+test('读取正文偏好时切换聊天，不得写回原楼或注入新聊天', async () => {
+  const user = { is_user:true, mes:'上楼' };
+  const ctx = { chatId:'old', chat:[{mes:'开场'}, user] };
+  append(ctx.chat[0], {kind:'start', id:'start', board:fixture()});
+  let injected = '', reads = 0;
+  ctx.loadWorldInfo = async () => {
+    reads++;
+    ctx.chatId = 'new';
+    return {entries:{}};
+  };
+  const engine = createEngine({
+    context: () => ctx, settings: () => DEFAULTS, director: {decide:async () => advance()},
+    inject: value => { injected = value; }, save: async () => {}, changed() {}, uid: () => 'move',
+  });
+  await engine.intercept('normal');
+  assert.equal(reads, 1);
+  assert.equal(injected, '');
+  assert.equal(metadata(user).receipt, undefined);
+});
+
+test('新正文读取启用的连续叙事偏好，旧回执原样重用', async () => {
+  const user = { is_user:true, mes:'上楼' };
+  const ctx = { chatId:'dock', chat:[{mes:'开场'}, user] };
+  append(ctx.chat[0], {kind:'start', id:'start', board:fixture()});
+  let injected = '', reads = 0;
+  ctx.loadWorldInfo = async () => ({entries:[{comment:'[sg_prose_continuity]', disable:false, content:'用环境声转场'+ ++reads}]});
+  const engine = createEngine({
+    context: () => ctx, settings: () => DEFAULTS, director: {decide:async () => advance()},
+    inject: value => { injected = value; }, save: async () => {}, changed() {}, uid: () => 'move',
+  });
+  await engine.intercept('normal');
+  const first = injected;
+  assert.match(first, /用环境声转场1/);
+  await engine.intercept('normal');
+  assert.equal(injected, first);
+  assert.equal(reads, 1);
+});

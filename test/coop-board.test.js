@@ -92,6 +92,11 @@ test('2、3 轮演出由楼后结算推进，提前报完成不会升阶，关�
       const prompt = buildPrompt(b);
       assert.ok(prompt.includes('第 ' + (turn + 1) + '/' + total + ' 轮'));
       assert.ok(prompt.includes(b.nodes.watch.coop.capsule.beatPlan[turn]));
+      assert.doesNotMatch(prompt, /反常细节切入|明确向玩家提问|展开此前铺垫的困境|破局与局部结果/);
+      const custom = buildPrompt(b, {}, {pacing:'用动作停笔', boon:'归还信物'});
+      assert.match(custom, /用动作停笔/);
+      assert.doesNotMatch(custom, /归还信物|协力点亮信标/);
+      if (turn === total - 2) assert.match(custom, /留出回应/);
       b = step(b, { coopEvent: success(), coopPlayerResponded: true });
       assert.equal(b.nodes.watch.coop.playerResponded, false);
       assert.equal(b.nodes.watch.coop.status, 'active');
@@ -99,7 +104,8 @@ test('2、3 轮演出由楼后结算推进，提前报完成不会升阶，关�
     }
     assert.match(buildPrompt(b), /停在关系选择面前/);
     assert.throws(() => control(b, 'confirm', { relationship: 'lover' }), /真实回应/);
-    assert.match(buildPrompt(b), /局部结果与主线可用的具体帮助/);
+    assert.match(buildPrompt(b, {}, {boon:'归还信物'}), /归还信物/);
+    assert.doesNotMatch(buildPrompt(b), /主线可用的具体帮助/);
     b = step(b, { coopEvent: success(), coopPlayerResponded: true });
     assert.equal(b.nodes.watch.coop.status, 'active');
     assert.throws(() => control(b, 'archive', { event: success() }), /关系确认/);

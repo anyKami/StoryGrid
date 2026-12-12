@@ -283,3 +283,12 @@ test('全员锁定时异常好感不发补判，也不将非法类型记作空�
     assert.equal(m.calls.length, 1);
   }
 });
+
+test('自定义评分仍遵守单次增量边界', async () => {
+  const {inspectScores} = await import('../src/model-output.js');
+  for (const [delta, ok] of [[-16,false],[-15,true],[0,true],[8,true],[9,false]]) {
+    const {scores, disputed} = inspectScores([{id:'a',delta,reason:'示例'}],[{id:'a'}]);
+    assert.equal(scores.has('a'),ok);
+    assert.equal(disputed.has('a'),!ok);
+  }
+});

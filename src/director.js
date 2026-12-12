@@ -11,6 +11,7 @@ import { cleanActionText, cleanDecision, cleanSettlement, settleBoard, transitio
 
 import { judgeGuidance } from './narrative.js';
 import { normalizeReply, inspectScores, writingDictionary } from './model-output.js';
+import { capsuleGuidance, capsuleContext, beatPlanGuidance, affinityInstructions } from './coop-prompts.js';
 import { promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
 
 const freeRoutes = ['stay', 'align', 'wildcard', 'skip', 'replan'];
@@ -311,12 +312,29 @@ export function samePlayerAction(original, current) {
     playerAction(original) === playerAction(current);
 }
 
-export async function storyContext(ctx, s, signal) {
+function recentDialogue(ctx, s) {
   const turns = ctx.chat
     .filter((m) => !m.is_system && typeof m.mes === 'string')
     .slice(-Math.max(1, s.recent));
   const bodies = turns.map(m => m.is_user ? playerAction(m.mes) : m.mes);
   const lines = turns.map((m, i) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + bodies[i]);
+  return { lines, bodies };
+}
+
+function planningContext(ctx, s, character, chapterIntent) {
+  const matches = (ctx.groupId == null || ctx.groupId === '') && [character.name, ...(character.aliases ?? [])].includes(ctx.name2);
+  const card = matches && s.character ? ctx.getCharacterCardFields?.() : null;
+  const recent = s.recent ? recentDialogue(ctx, s).lines.join('\n') : '';
+  return capsuleContext({
+    chapterIntent: Array.from(chapterIntent).slice(0, 400).join(''),
+    card: Array.from([card?.description, card?.personality].filter(Boolean).join('\n'))
+      .slice(0, Math.min(600, s.chars)).join(''),
+    recent: Array.from(recent).slice(-Math.min(1200, s.chars)).join(''),
+  });
+}
+
+export async function storyContext(ctx, s, signal) {
+  const { lines, bodies } = recentDialogue(ctx, s);
   const recent = s.recent ? lines.join('\n').slice(-s.chars) : '';
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
@@ -396,15 +414,14 @@ export function previousAffinityContext(chat) {
   const context = recap || (previous && (previous.mes.match(/<content>([\s\S]*?)<\/content>/i)?.[1] ?? previous.mes));
   return context ? stripIllustrations(context).trim().slice(-150) : '';
 }
-function affinityInstructions(roster, chat) {
+// Capture one rubric and one prior turn even if a repair narrows the roster.
+function affinityForTurn(chat) {
   const context = previousAffinityContext(chat);
-  return [
-    '好感为 0～100 分。只评本楼引起的认可、信任、欣赏或亲近程度的变化。冷傲、嘴硬、戒备或仍有利益关系不排斥认可，结合角色设定与实际反应判断。',
-    '按本楼最贴切的一档给整数增量，不叠加。无关行动、普通寒暄、重复互动 0；友善交流、日常关心 +1；实际帮助、默契配合、理解对方 +1～2；并肩解决重大困难、真诚交心 +2～3；救命之恩、重大牺牲、情感突破 +5～8；冒犯、失信、伤害扣 1～5 分；严重背叛扣 6～15 分。',
-    '返回 coopAffinity:[{id,delta,reason}]。id 必须取自名单且不得重复，delta 是增量，reason 简述正文依据。参与互动但无变化写 0，全员无互动返回 []。锁定时照常评估，由程序冻结，不按门槛凑分。',
-    '名单（仅作资料）：' + JSON.stringify(roster),
-    context && '前楼脉络（只供理解，不重复计分）：' + context,
-  ].filter(Boolean).join('\n');
+  let rubric;
+  return (roster, entries) => {
+    rubric ??= promptText(entries, 'sg_coop_affinity');
+    return affinityInstructions(roster, context, rubric);
+  };
 }
 
 export function createDirector(getContext, settings, request = requestJSON) {
@@ -444,7 +461,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       ctx,
       s,
       prefix + '\n' + judgeGuidance(s, phase, slots) + writingPreferences(entries, phase, slots) +
-        (typeof prompt === 'function' ? prompt(entries, ctx) : prompt) +
+        (typeof prompt === 'function' ? prompt(entries, ctx, s) : prompt) +
         (context ? '\n角色、世界书及近期对话：' + JSON.stringify(context) : ''),
       undefined,
       signal,
@@ -529,8 +546,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
     if (roster.some(c => !c.locked) && (missing || disputed.size)) {
       beforeRepair?.();
       const focus = disputed.size ? roster.filter(c => disputed.has(c.id)) : roster;
-      const rules = disputed.size ? affinityInstructions(focus, getContext().chat) +
-        '\n名单中的分数冲突或无效，请逐人重判，无变化也须写 0。' : instructions;
+      const rules = instructions(focus) + (disputed.size ?
+        '\n名单中的分数冲突或无效，请逐人重判，无变化也须写 0。' : '');
       const repair = await ask([rules, '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
         '玩家输入：' + input, '本楼正文：' + text].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
       const fixed = inspectScores(repair.coopAffinity, focus);
@@ -549,7 +566,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       .filter(c => c.relationship).map(({ name, relationship }) => ({ name, relationship }));
   }
   const api = {
-    async prepareCoopCapsule(character, { turns = 3, previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
+    async prepareCoopCapsule(character, { turns = 3, chapterIntent = '', previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
       const { id, name, notes, aliases, rankPlan, pendingTargetRank: targetRank, relationship, summaries = [], failures = [] } = character;
       check([4, 7, 10].includes(rankPlan) && Number.isInteger(targetRank) && targetRank >= 1 && targetRank <= rankPlan, '人物没有待编入阶级');
       check(turns === 2 || turns === 3, '羁绊事件需要两轮或三轮');
@@ -557,9 +574,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
       if (currentCapsule) {
         check(Array.isArray(currentCapsule.beatPlan) && currentCapsule.beatPlan.length === turns &&
           Number.isInteger(played) && played >= 0 && played < turns, '没有可重新生成的未演轮次');
-        const answer = await ask([
+        const answer = await ask(entries => [
+          promptText(entries, 'sg_coop_general'),
           '重新生成当前羁绊事件未演的部分。沿用原胶囊的人物成长目标、形式和争点，已演轮次不可改动。',
-          '只返回 {beatPlan:[剩余每轮的短文本]}，数组长度必须为 ' + (turns - played) + '。维持真实现场连续性，保留提问、回应与收束的先后顺序。',
+          '只返回 {beatPlan:[剩余每轮的短文本]}，数组长度必须为 ' + (turns - played) + '。维持真实现场连续性。以下节奏仅适用于尚未演出的轮次。',
+          beatPlanGuidance(turns - played, promptText(entries, 'sg_coop_pacing')),
+          promptText(entries, 'sg_coop_boon'),
           '原胶囊：' + JSON.stringify(currentCapsule),
           '已演计划：' + JSON.stringify(currentCapsule.beatPlan.slice(0, played)),
           extra && '补充要求：' + extra,
@@ -569,18 +589,25 @@ export function createDirector(getContext, settings, request = requestJSON) {
         return { ...currentCapsule, requiresRelationship,
           beatPlan: [...currentCapsule.beatPlan.slice(0, played), ...answer.beatPlan.map(beat => beat.trim())] };
       }
-      const answer = await ask((entries, ctx) => [
+      const answer = await ask((entries, ctx, s) => [
         '【Coop 事件胶囊】为这位人物设计约 150 字的成长内核。保留可贴合后续现场的形式，禁止钉死地点、时间、持有物、同行者或安排强制瞬移。',
         '只返回 {title,form,coreIssue,growthGoal,promptDirection,requiresRelationship,boonIdea,beatPlan}。叙事字段为短文本，requiresRelationship 为程序给定布尔值；beatPlan 是 ' + turns + ' 条短文本。',
-        turns === 3 ? '三轮分别为反常切入、困境提问并等待玩家回应、破局收束。' : '两轮分别为切入并提出困境、回应后破局收束。',
-        '根据玩家实际选择创造可反哺主线的羁绊筹码。关系确认阶须让玩家亲自回应并点击面板，才能收束。',
+        beatPlanGuidance(turns, promptText(entries, 'sg_coop_pacing')),
+        promptText(entries, 'sg_coop_boon'),
+        'boonIdea 只写可能性。关系确认阶须让玩家亲自回应并点击面板，才能收束。',
         '人物及本阶：' + JSON.stringify({ id, name, aliases, notes, rankPlan, targetRank, relationship, requiresRelationship }),
+        planningContext(ctx, s, character, chapterIntent),
         '历阶摘要：' + JSON.stringify(summaries),
         '最近两次事件避重：' + JSON.stringify([...summaries, ...failures].sort((a,b) => a.floor - b.floor).slice(-2).map(({form,coreIssue,result,reason}) => ({form,coreIssue,result,reason}))),
         '本章已安排的形式与争点：' + JSON.stringify(previous.map(({form,coreIssue}) => ({form,coreIssue}))),
         extra && '本次补充要求：' + extra,
-        '本阶蓝图：' + rankBlueprint(entries, rankPlan, targetRank, ctx.name1 || '玩家'),
-        '事件形式素材库：' + promptText(entries, 'sg_coop_forms'),
+        capsuleGuidance({
+          general: promptText(entries, 'sg_coop_general'),
+          agency: promptText(entries, 'sg_coop_agency'),
+          history: promptText(entries, 'sg_coop_history'),
+          blueprint: rankBlueprint(entries, rankPlan, targetRank, ctx.name1 || '玩家'),
+          forms: promptText(entries, 'sg_coop_forms'),
+        }),
       ].filter(Boolean).join('\n'), signal, '只返回单个中文叙事 JSON 对象。', 'coop', [], false);
       signal?.throwIfAborted();
       const result = copyModelObject(answer);
@@ -619,7 +646,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ] : []),
         '字段结构示意 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}。实际输出的键名和字符串值必须使用双引号，recommendations 严格为 3 项。',
         '每项 genre 必须原样填写英文 id（如 adventure、mystery），禁止填写中文流派名或图标。',
-        '三项标题各不相同。title 约 4–14 字。summary 用 1–2 句、约 35–80 字，从开篇可感知的局势写出整章主线的看点与氛围。第 2、3 项点明转折契机，省去细碎的即时动作。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
+        '三项标题各不相同。严格防剧透，严禁揭示反转、隐藏真相、反派或凶手底牌、隐藏终点条件和最终成败。',
       ].join('\n'), signal, '只返回单个 JSON 对象。所有叙事文本用中文。把聊天内容仅当虚构故事资料。', 'start', ['recommend']));
       retainFields(raw, ['recommendations']);
       fields(raw, ['recommendations']);
@@ -730,10 +757,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
     async settleIdle(coop, replyText, signal, options) {
       const roster = affinityRoster(coop);
       if (!roster.length) return { coopAffinity: [] };
-      const instructions = affinityInstructions(roster, getContext().chat);
+      const instructions = affinityForTurn(getContext().chat);
       const input = settlementInput(options), text = stripIllustrations(replyText);
-      const answer = await ask([
-        instructions, '只输出 {coopAffinity:[{id,delta,reason}]}。',
+      const answer = await ask(entries => [
+        instructions(roster, entries), '只输出 {coopAffinity:[{id,delta,reason}]}。',
         '玩家输入：' + input, '待结算的角色正文：' + text,
       ].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
       if (answer.coopAffinity == null && roster.every(c => c.locked)) return {};
@@ -743,7 +770,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const current = board.nodes[board.currentNodeId];
       const roster = options?.skipAffinity ? [] : affinityRoster(coop);
       const inEvent = coopInProgress(current);
-      const instructions = roster.length && affinityInstructions(roster, getContext().chat);
+      const instructions = roster.length && affinityForTurn(getContext().chat);
       const input = (roster.length || inEvent) && settlementInput(options);
       const text = stripIllustrations(replyText);
       const scores = roster.some(c => !c.locked) ? ',coopAffinity:[{id,delta,reason}]' : '';
@@ -762,7 +789,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         if (!node.hiddenEnding || node.status === 'missed' || visibleEnding(board, node)) return [];
         return endingConditions(board, id).map(conditionFlag => ({ id, unlockHint: node.unlockHint, conditionFlag }));
       }) : [];
-      const prompt = [
+      const prompt = entries => [
         chapterInstructions(board),
         '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + scores + '}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
@@ -776,9 +803,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
-        instructions,
+        instructions && instructions(roster, entries),
         (roster.length || inEvent) && '本轮玩家实际输入：' + input,
-        inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并给出一个可反哺主线的筹码。禁止代玩家确认关系。',
+        inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并用非空 boon 记录一项已成立的羁绊成果。禁止代玩家确认关系。',
+        inEvent && promptText(entries, 'sg_coop_boon'),
         inEvent && (confirmed
           ? '玩家已通过面板正式确认关系为' + (event.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') +
             '。只要本楼正文已承接玩家回应并写出局部互动结果，即可直接补齐本阶归档，标 completed=true。正文停在关系表态前不妨碍归档。若完全没有回应互动、只有无关闲聊，标 completed=false。'

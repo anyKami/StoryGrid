@@ -1,37 +1,10 @@
+import { withDeadline } from './llm.js';
 import { resolveHostModule } from './main-request.js';
 import { COOP_THRESHOLDS } from './coop-model.js';
+import { promptSpecs as specs } from './prompt-defaults.js';
 
 export const PROMPT_BOOK = '剧情棋盘（StoryGrid）';
 
-const forms = {
-  生活合作: ['合伙经营', '同做一餐', '手艺修缮', '分工打理', '互换职责', '教学互换'],
-  探索调查: ['双人踏勘', '物件溯源', '比对证词', '假设实验', '现场重构', '协同脱困'],
-  共同创造: ['联合作品', '活动筹备', '资源合用', '友好竞赛', '履行旧约', '完成长期工程的一步'],
-  社交责任: ['社交引荐', '共同接待', '局部谈判', '第三方调停', '分配功劳', '承担公共事务'],
-  信任边界: ['坦诚分歧', '双向托付', '主动照顾', '道歉与补偿', '合理拒绝', '检验旧约'],
-  轻松纪念: ['节庆游玩', '低风险乌龙', '分享兴趣', '纪念共同经历', '庆祝小胜利', '试行未来安排'],
-};
-
-const goals = {
-  4: ['依靠彼此的专长完成眼前的一件事，建立可继续的联系。', '通过实际分歧协商各自的边界。', '共同承担责任，向玩家表达关系期待。', '沿用已确认的关系，兑现一路积累的约定。'],
-  7: ['建立具体的私人联系。', '在日常分工中认识彼此。', '从具体取舍理解角色的价值标准。', '在责任与资源的约束下协商代价。', '让角色发挥已经学会的能力，承担行动后果。', '承接共同经历，明确希望建立的关系。', '让双方确认的未来安排得到一次实际履行。'],
-  10: ['从共同需要建立联系。', '在日常小事中发现彼此偏好。', '协调分工完成任务。', '从当下的选择认识人物来由。', '就一次有后果的方法分歧协商边界。', '为真实存在的责任拟定可行安排。', '让角色在重要行动中主动担当。', '面对既成结果并调整生活。', '在积累的信任之上明确定义关系。', '把确认的关系落实为能持续的共同实践。'],
-};
-
-const specs = [
-  ['sg_coop_forms', 'Coop · 事件形式素材库', Object.entries(forms)
-    .map(([category, items]) => category + '：' + items.join('、')).join('\n')],
-  ...[4, 7, 10].map(count => ['sg_coop_rank_' + count, 'Coop · ' + count + ' 阶蓝图', goals[count].map((goal, i) =>
-    '## Rank ' + (i + 1) + '\n好感门槛 ' + COOP_THRESHOLDS[count][i] + '。' + goal +
-    (i + 1 === count - 1 ? '留出玩家回应，等待面板确认伙伴或恋人。' : '')).join('\n\n')]),
-  ['sg_field_start_premise', '字段写法 · 章节开篇', '从正在发生的一件事切入开篇，写出可观察的局势和眼前的阻碍。'],
-  ['sg_field_node_script', '字段写法 · 格内剧本', '写明谁在做什么、遇到了什么变化，为玩家留出能回应的停笔处。'],
-  ['sg_field_node_actions', '字段写法 · 行动选项', '行动要能从眼前执行，交代具体对象和做法，据信息和风险区分每条路。'],
-  ['sg_field_endings', '字段写法 · 终局与代价', '用已经发生的选择和代价兑现终点的具体得失。'],
-  ['sg_field_recommend', '字段写法 · 开局三方向', '每个方向写一项足以支撑整章的具体目标和矛盾。'],
-  ...Object.entries({ start: '开局与推荐', decide: '判路与填活', settle: '楼后结算', coop: 'Coop 事件' })
-    .map(([task, name]) => ['sg_return_prethink_' + task, '返回前置内容 · preThink（' + name + '）', '']),
-];
 const defaults = new Map(specs.map(([key,, content]) => [key, content]));
 const entryKey = entry => String(entry?.comment ?? entry?.name ?? '').match(/\[(sg_[a-z0-9_]+)\]/i)?.[1]?.toLowerCase();
 
@@ -202,12 +175,26 @@ export function promptText(entries, key) {
   return entry?.content.trim() ?? defaults.get(key) ?? '';
 }
 
+export async function readProsePreferences(ctx, settings, signal) {
+  const entries = await withDeadline(() => readPromptEntries(ctx), settings.timeout * 1000,
+    '读取正文偏好超时', signal).catch(() => {
+    signal?.throwIfAborted();
+    return [];
+  });
+  return {
+    continuity: promptText(entries, 'sg_prose_continuity'),
+    pacing: promptText(entries, 'sg_coop_pacing'),
+    boon: promptText(entries, 'sg_coop_boon'),
+  };
+}
+
 function rankSection(source, rank) {
   const lines = source.split(/\r?\n/);
   const section = [];
   let matches = 0, inside = false;
   for (const line of lines) {
-    if (/^#{1,2}(?:\s|$)/.test(line)) {
+    // A mistyped Rank heading still ends the preceding section.
+    if (/^#{1,2}(?:\s|$)|^\s*#+\s*(?:Rank\s*\d|第[^\s]+阶)/i.test(line)) {
       const number = /^##[ \t]+Rank[ \t]+(\d+)[ \t]*#*[ \t]*$/i.exec(line)?.[1];
       inside = Number(number) === rank;
       if (inside) matches++;

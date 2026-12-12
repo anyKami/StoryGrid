@@ -86,7 +86,7 @@ export function promptBookPanel(bookStatus, refreshBook) {
   });
   refresh.disabled = !refreshBook;
   panel.append(el('strong', null, '剧情棋盘（StoryGrid）'),
-    el('p', null, '在酒馆世界书面板打开同名世界书，修改并启用对应条目即可覆盖内置默认；关闭条目不会污染主聊天。'), status, refresh);
+    el('p', null, '在同名世界书中编辑并启用条目即可覆盖默认。关闭或留空时用内置写法。蓝图保留 ## Rank N 标题，只读当前阶。preThink 可选，用于一句可公开的创作方向。'), status, refresh);
   return panel;
 }
 

@@ -133,6 +133,7 @@ test('自定义世界书与内置规则共存，推荐和重绘按偏好生成�
   const calls = [];
   const ctx = { chat: [], loadWorldInfo: async () => ({ entries: [
     { comment: '[sg_field_node_script]', disable: false, content: '玩家自定义风格' },
+    { comment: '[sg_field_recommend]', disable: false, content: '留一处意外' },
     { comment: '[sg_field_node_actions]', disable: true, content: '关闭的要求' },
   ] }) };
   const director = createDirector(() => ctx, () => ({ ...DEFAULTS, narrativeMode: 'balanced' }),
@@ -149,10 +150,20 @@ test('自定义世界书与内置规则共存，推荐和重绘按偏好生成�
   await director.decide(scene(), '离开这里');
   await director.settleIdle({ characters: { f: { id: 'f', name: '芙伊丝', rankPlan: 4 } } }, '闲聊');
   assert.match(calls[0], /叙事偏好（均衡/);
-  assert.doesNotMatch(calls[0], /actionPrompt/);
+  assert.match(calls[0], /留一处意外/);
+  assert.doesNotMatch(calls[0], /actionPrompt|35–80 字/);
+  assert.doesNotMatch(calls[1], /留一处意外/);
   for (const rule of ['玩家自定义风格', '叙事偏好（均衡', '每格突出一个主要事件', '30–70 个汉字'])
     assert.ok(calls[1].includes(rule), rule);
   assert.doesNotMatch(calls[1], /关闭的要求/);
   assert.doesNotMatch(calls[2], /叙事偏好|actionPrompt/);
   assert.equal(calls.length, 3);
+});
+
+test('普通格按自定义节奏跨楼展开，保留分岔和玩家篇幅，正文不执行世界书宏', () => {
+  const prompt = buildPrompt(scene(), DEFAULTS, { continuity:'半句留白{{run}}', pacing:'仅限羁绊' });
+  assert.match(prompt, /半句留白｛｛run｝｝/);
+  assert.match(prompt, /1500\+/);
+  assert.match(prompt, /分岔/);
+  assert.doesNotMatch(prompt, /完整单元剧|仅限羁绊/);
 });
