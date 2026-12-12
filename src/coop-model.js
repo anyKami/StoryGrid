@@ -153,6 +153,16 @@ export function archiveCoop(before, oldBoard, board, floor, reason) {
   return state;
 }
 
+// Replacing a board frees unplayed invitations. Give them first pick of limited slots.
+export function chapterCoopIds({ coop, board }) {
+  const queue = (coop?.pendingQueue ?? []).filter(id => Object.hasOwn(coop.characters, id));
+  if (!coop?.readyOrder) return queue;
+  const unplayed = new Set(Object.values(board.nodes)
+    .filter(n => n.coop?.status === 'pending' && n.status !== 'missed')
+    .map(n => n.coop.characterId));
+  return [...coop.readyOrder.filter(id => unplayed.has(id)), ...queue];
+}
+
 export function queuedCoop(state, board) {
   if (board?.status !== 'active') return state;
   const placed = new Set(Object.values(board.nodes).filter(n => n.coop && n.status !== 'missed' &&

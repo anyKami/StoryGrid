@@ -1,5 +1,6 @@
 import { getGenre, getNodeMeta, inertModelText, LAYER_RANGES, normalizeLayers } from './types.js';
 import { routes, visibleEnding } from './board.js';
+import { chapterCoopIds } from './coop-model.js';
 import { generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice, replyDetails } from './dom.js';
@@ -17,11 +18,8 @@ function nodeStatus(b, n) {
   return n.hiddenEnding && !visibleEnding(b, n) ? '未解锁' : states[n.status];
 }
 
-function queuedCharacters(coop) {
-  return (coop?.pendingQueue ?? []).filter(id => Object.hasOwn(coop.characters, id));
-}
-
-function queueSignature(coop, ids = queuedCharacters(coop)) {
+function queueSignature(snapshot, ids = chapterCoopIds(snapshot)) {
+  const { coop } = snapshot;
   return JSON.stringify(ids.map(id => {
     const { name, pendingTargetRank } = coop.characters[id];
     return [id, name, pendingTargetRank];
@@ -267,7 +265,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const row = el('div', 'form-row');
     row.append(layers.wrap, width.wrap, ends.wrap);
 
-    const queue = queuedCharacters(roster);
+    const queue = chapterCoopIds(snapshot);
     let submitting = false;
     const picks = [];
     let pickerPanel;
@@ -554,7 +552,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     };
     const view = {
       body,
-      queueSignature: queueSignature(roster, queue),
+      queueSignature: queueSignature(snapshot, queue),
       checkProgress: checkRecommendationProgress,
       recommendationCancelled() {
         if (recommended && !submitting) showRecommendationError('剧情方向推荐已取消，请点击“重新推荐”。');
@@ -835,7 +833,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     // Failed submissions keep their form until the selectable characters change.
     const queueChanged = showingChapter && chapterView && !chapterRequest &&
-      chapterView.queueSignature !== queueSignature(snapshot.coop);
+      chapterView.queueSignature !== queueSignature(snapshot);
     if (queueChanged) {
       cancelRecommendation();
       chapterView = null;

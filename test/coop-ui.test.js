@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareBoard } from '../src/board.js';
-import { applyCoopAction, emptyCoop } from '../src/coop-model.js';
+import { applyCoopAction, emptyCoop, queuedCoop } from '../src/coop-model.js';
 import { notice } from '../src/dom.js';
 import { generateChapterSkeleton } from '../src/mapgen.js';
 import { DEFAULTS } from '../src/types.js';
@@ -213,6 +213,41 @@ test('历阶摘要可切角色、修正与查看失败和互动；同聊天导�
   assert.deepEqual(calls.at(-1), { type: 'refreshBook' });
   byText('设置').click();
   assert.ok(byText('专属提示词世界书') && byText('世界书已就绪'));
+});
+
+test('重开优先列出旧图未演邀约，允许取消，演出中不重复编入', async t => {
+  let ids;
+  const { map, add, byText, field, snapshot, settings } = setup(t, {
+    start: async options => { ids = options.coopIds; },
+  });
+  add('b', '凯特');
+  add('a', '菲碧');
+  const roster = snapshot.coop;
+  const node = place(snapshot.board, 'watch', { targetRank: 1, turnsPlayed: 0 });
+  snapshot.coop = queuedCoop(roster, snapshot.board);
+  assert.deepEqual(snapshot.coop.pendingQueue, ['b']);
+  map.start();
+  byText('生成棋盘').click();
+  assert.deepEqual(ids, ['a', 'b']);
+  await tick();
+  map.start();
+  const invite = field('菲碧 · Rank 1');
+  assert.ok(invite?.checked);
+  invite.checked = false;
+  change(invite);
+  byText('生成棋盘').click();
+  assert.deepEqual(ids, ['b']);
+  await tick();
+  settings.coopAutoSelect = false;
+  map.start();
+  assert.equal(field('菲碧 · Rank 1').checked, false);
+  settings.coopAutoSelect = true;
+  node.coop.status = 'active';
+  snapshot.board.currentNodeId = node.id;
+  snapshot.coop = queuedCoop(roster, snapshot.board);
+  map.start();
+  assert.equal(field('菲碧 · Rank 1'), undefined);
+  assert.ok(field('凯特 · Rank 1').checked);
 });
 
 test('开局支持多选和取消，切到 Coop 保留后台推演、可返回进度或中断', async t => {

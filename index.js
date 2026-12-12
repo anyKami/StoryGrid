@@ -6,7 +6,7 @@ import { settleText, settlementKey, withPlayerResponse } from './src/settlement.
 import { buildPrompt } from './src/prompt.js';
 import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
-import { applyAffinity, applyCoopAction, exportCoop, importCoop, reachesCoopThreshold } from './src/coop-model.js';
+import { applyAffinity, applyCoopAction, chapterCoopIds, exportCoop, importCoop, reachesCoopThreshold } from './src/coop-model.js';
 import { getPromptWorldbookStatus, syncPromptWorldbook, readProsePreferences } from './src/prompt-worldbook.js';
 import { applyCoopControl } from './src/transitions.js';
 import { createMap } from './src/ui-map.js';
@@ -520,8 +520,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       const op = { id: operationId(), base: revision, kind };
       if (kind === 'start') {
         const ids = options?.coopIds ?? [];
+        const available = chapterCoopIds(snapshot);
         check(Array.isArray(ids) && new Set(ids).size === ids.length &&
-          ids.every(id => snapshot.coop.pendingQueue.includes(id)), '所选角色已不在待编入队列');
+          ids.every(id => available.includes(id)), '所选角色已不在待编入队列');
         const coopSlots = [];
         const chapterIntent = options?.direction?.title && options.direction.summary
           ? [options.direction.title, options.direction.summary].join('\n') : options?.theme ?? '';

@@ -106,7 +106,13 @@ test('实际操作回放串起编入、失败重试、绕路和完成，升阶�
   const settle=(reply,body)=>append(reply,{kind:'settle',id:'set'+h.ctx.chat.length,base:h.state().revision,text:reply.mes,result:body});
   await start();
   assert.deepEqual(h.state().coop.pendingQueue,[]);
+  const first = h.state();
+  await start();
+  assert.equal(h.state().board.nodes.watch.coop.capsuleId, first.board.nodes.watch.coop.capsuleId);
+  assert.deepEqual(h.state().coop, first.coop);
+  assert.equal(metadata(h.ctx.chat[0]).ops.filter(op => op.kind === 'coopCache').length, 1);
   floor(advance());
+  await assert.rejects(start(), /所选角色/);
   await h.app.manual('coop',{type:'fail',id,reason:'同伴离场'});
   assert.equal(h.state().coop.characters[id].failures.length,1);
   assert.deepEqual(h.state().coop.pendingQueue,[id]);
@@ -120,6 +126,7 @@ test('实际操作回放串起编入、失败重试、绕路和完成，升阶�
   let c=h.state().coop.characters[id];
   assert.equal(c.rank,1);assert.equal(c.locked,false);assert.equal(c.summaries[0].result,'重新通航');
   assert.equal(h.state().board.flags.filter(f=>f.id.startsWith('coop_boon_')).length,1);
+  await assert.rejects(start(), /所选角色/);
   h.ctx.chat.pop();
   c=h.state().coop.characters[id];
   assert.equal(c.rank,0);assert.equal(c.locked,true);assert.deepEqual(c.summaries,[]);
