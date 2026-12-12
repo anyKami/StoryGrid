@@ -97,15 +97,19 @@ export function fillRoute(edge, edit, { textarea, send, select, close, chatKey }
   if (edit) textarea.focus();
   else send.click();
 }
-export function settlementNotice({ action, pending, feedback }) {
-  const message = pending ? '正在按当前完整正文重新结算本楼线索与路线…'
-    : feedback?.message ?? '本楼正文已变更，结算尚未更新。';
+export function settlementNotice({ action, pending, feedback, missing, idle }) {
+  const message = idle ? (pending ? '正在结算章间好感…' : feedback?.message ?? '本楼章间正文已变更，好感结算尚未更新。') : pending
+    ? (missing ? '正在按本楼正文结算好感、线索与路线…' : '正在按当前完整正文重新结算本楼线索与路线…')
+    : feedback?.message ?? (missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
   const status = el('div', 'route-status');
   status.setAttribute('role', !pending && feedback?.failed ? 'alert' : 'status');
   if (pending && !feedback?.pending) {
     status.textContent = message;
   } else {
-    const label = pending ? '重新结算中…' : feedback?.failed ? '重试重新结算' : '按当前正文重新结算';
+    const labels = idle ? ['补结算章间好感', '重试章间好感结算', '结算中…'] : missing ? ['补结算本楼', '重试补结算', '补结算中…']
+      : ['按当前正文重新结算', '重试重新结算', '重新结算中…'];
+    const retrying = feedback?.failed && (missing || !feedback.automatic);
+    const label = labels[pending ? 2 : retrying ? 1 : 0];
     const retry = button(label, action);
     retry.disabled = pending;
     status.append(el('span', null, message), retry);
@@ -119,10 +123,12 @@ export function renderChoices(anchor, b, actions) {
   const bar = el('section', 'route-bar');
   if (actions.settlementStatus) {
     bar.append(settlementNotice(actions.settlementStatus));
-    anchor.after(bar);
-    return;
+    if (!actions.settlementStatus.missing || !b) {
+      anchor.after(bar);
+      return;
+    }
   }
-  if (actions.settling) {
+  if (actions.settling && !actions.settlementStatus) {
     const pending = el('div', 'route-status', '正在结算本楼线索与路线…');
     pending.setAttribute('role', 'status');
     bar.append(pending);
@@ -201,10 +207,9 @@ export function renderChoices(anchor, b, actions) {
       grid.append(card);
     }
     const foot = el('div', 'route-foot');
-    foot.append(
-      el('small', null, '也可以直接输入，自由行动。'),
-      button('↻ 重推下格路线', actions.refresh, 'text-button'),
-    );
+    foot.append(el('small', null, '也可以直接输入，自由行动。'));
+    if (!actions.settling && !actions.settlementStatus?.missing)
+      foot.append(button('↻ 重推下格路线', actions.refresh, 'text-button'));
     bar.append(el('strong', 'route-heading', '下一步行动'), grid, foot);
   }
   anchor.after(bar);

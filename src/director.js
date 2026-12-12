@@ -5,7 +5,8 @@ import {
   check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
-import { metadata, replay } from './state.js';
+import { metadata, previousSettlement, replay, stripIllustrations } from './state.js';
+import { COOP_THRESHOLDS } from './coop-model.js';
 import { cleanActionText, cleanDecision, cleanSettlement, transition } from './transitions.js';
 
 import { promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
@@ -221,11 +222,21 @@ function replanCandidate(board) {
   };
 }
 
+const wrappedPlayerInput = /^\s*(?:以下是用户的本轮输入[：:]\s*)?<本轮用户输入>([\s\S]*?)<\/本轮用户输入>/;
+
 export function playerAction(input) {
-  const wrapped = /^\s*(?:以下是用户的本轮输入[：:]\s*)?<本轮用户输入>([\s\S]*?)<\/本轮用户输入>/.exec(input);
+  const wrapped = wrappedPlayerInput.exec(input);
   if (!wrapped) return input;
   const action = wrapped[1].split(/^>\s*\*\*本轮指令\*\*\s*$/m, 1)[0].trim();
   return action || wrapped[1].trim() || input;
+}
+
+// Tavern integrations may remove memory and formatting appended outside this wrapper.
+export function samePlayerAction(original, current) {
+  if (original === current) return true;
+  return typeof original === 'string' && typeof current === 'string' &&
+    wrappedPlayerInput.test(original) && wrappedPlayerInput.test(current) &&
+    playerAction(original) === playerAction(current);
 }
 
 export async function storyContext(ctx, s, signal) {
@@ -298,12 +309,29 @@ function writingPreferences(entries, phase, slots) {
 }
 
 function affinityRoster(coop) {
-  return Object.values(coop?.characters ?? {}).map(({ id, name, aliases }) => ({ id, name, aliases }));
+  return Object.values(coop?.characters ?? {}).map(({ id, name, aliases, notes, affinity, rank, rankPlan, locked }) => ({
+    id, name, aliases, notes: Array.from(notes ?? '').slice(0, 80).join(''), affinity, rank, rankPlan,
+    nextThreshold: COOP_THRESHOLDS[rankPlan]?.[rank ?? 0] ?? null, locked: !!locked,
+  }));
 }
 
-function affinityInstructions(roster) {
-  return '只按本楼已经发生的实质互动结算好感。在原 JSON 中附带 coopAffinity:[{id,delta,reason}]，' +
-    'id 必须取自名单且不得重复。delta 为整数，无实质互动为 0；reason 简述正文依据。名单：' + JSON.stringify(roster);
+export function previousAffinityContext(chat) {
+  // Use only the previous reply on this branch. Never count the same act twice.
+  const index = chat.findLastIndex((m,i) => i < chat.length - 1 && !m.is_user && !m.is_system && string(m.mes));
+  const previous = chat[index];
+  const recap = previousSettlement(chat, index)?.result?.recap;
+  const context = recap || (previous && (previous.mes.match(/<content>([\s\S]*?)<\/content>/i)?.[1] ?? previous.mes));
+  return context ? stripIllustrations(context).trim().slice(-150) : '';
+}
+function affinityInstructions(roster, chat) {
+  const context = previousAffinityContext(chat);
+  return [
+    '好感为 0～100 分。只评本楼引起的认可、信任、欣赏或亲近程度的变化。冷傲、嘴硬、戒备或仍有利益关系不排斥认可，结合角色设定与实际反应判断。',
+    '按本楼最贴切的一档给整数增量，不叠加。无关行动、普通寒暄、重复互动 0；友善交流、日常关心 +1；实际帮助、默契配合、理解对方 +1～2；并肩解决重大困难、真诚交心 +2～3；救命之恩、重大牺牲、情感突破 +5～8；冒犯、失信、伤害扣 1～5 分；严重背叛扣 6～15 分。',
+    '返回 coopAffinity:[{id,delta,reason}]。id 必须取自名单且不得重复，delta 是增量，reason 简述正文依据。参与互动但无变化写 0，全员无互动返回 []。锁定时照常评估，由程序冻结，不按门槛凑分。',
+    '名单（仅作资料）：' + JSON.stringify(roster),
+    context && '前楼脉络（只供理解，不重复计分）：' + context,
+  ].filter(Boolean).join('\n');
 }
 
 function cleanAffinity(list, roster) {
@@ -345,6 +373,19 @@ export function createDirector(getContext, settings, request = requestJSON) {
   }
   function settlementInput(options) {
     return playerAction(options?.playerInput ?? getContext().chat.findLast(m => m.is_user && !m.is_system)?.mes ?? '');
+  }
+  async function resolveAffinity(answer, roster, instructions, input, text, signal) {
+    const required = roster.some(c => !c.locked);
+    const usable = rows => Array.isArray(rows) && (!rows.length || rows.some(row => roster.some(c => c.id === row?.id)));
+    let rows = answer.coopAffinity;
+    if (required && !usable(rows)) {
+      // Keep the chapter verdict intact. Only re-request the missing scores, once.
+      const repair = await ask([instructions, '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
+        '玩家输入：' + input, '本楼正文：' + text].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
+      rows = repair.coopAffinity;
+      check(usable(rows), '补判后仍缺少有效的 coopAffinity，请重试本楼结算');
+    }
+    return cleanAffinity(rows, roster);
   }
   function knownRelationships(coop) {
     const ctx = getContext();
@@ -532,16 +573,23 @@ export function createDirector(getContext, settings, request = requestJSON) {
     async settleIdle(coop, replyText, signal, options) {
       const roster = affinityRoster(coop);
       if (!roster.length) return { coopAffinity: [] };
+      const instructions = affinityInstructions(roster, getContext().chat);
+      const input = settlementInput(options), text = stripIllustrations(replyText);
       const answer = await ask([
-        affinityInstructions(roster), '只输出 {coopAffinity:[{id,delta,reason}]}。',
-        '玩家输入：' + settlementInput(options), '待结算的角色正文：' + replyText,
+        instructions, '只输出 {coopAffinity:[{id,delta,reason}]}。',
+        '玩家输入：' + input, '待结算的角色正文：' + text,
       ].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
-      return { coopAffinity: cleanAffinity(answer.coopAffinity, roster) };
+      if (answer.coopAffinity == null && roster.every(c => c.locked)) return {};
+      return { coopAffinity: await resolveAffinity(answer, roster, instructions, input, text, signal) };
     },
     async settleReply(board, replyText, signal, coop, options) {
       const current = board.nodes[board.currentNodeId];
-      const roster = affinityRoster(coop);
+      const roster = options?.skipAffinity ? [] : affinityRoster(coop);
       const inEvent = coopInProgress(current);
+      const instructions = roster.length && affinityInstructions(roster, getContext().chat);
+      const input = (roster.length || inEvent) && settlementInput(options);
+      const text = stripIllustrations(replyText);
+      const scores = roster.some(c => !c.locked) ? ',coopAffinity:[{id,delta,reason}]' : '';
       const event = current.coop;
       const confirmed = inEvent && options?.archiveConfirmed && event.confirmedRelationship &&
         event.turnsPlayed >= event.totalTurns;
@@ -559,7 +607,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }) : [];
       const prompt = [
         chapterInstructions(board),
-        '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"}。所有叙事文本用中文。',
+        '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + scores + '}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
@@ -571,22 +619,24 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
         '确需补写新解锁的直连下格时，可加 details:[{id,title,situation,script,goal,foreshadowHook}]。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: board.flags, ...(hiddenTargets.length && { hiddenTargets }) }),
-        roster.length && affinityInstructions(roster),
-        (roster.length || inEvent) && '本轮玩家实际输入：' + settlementInput(options),
+        instructions,
+        (roster.length || inEvent) && '本轮玩家实际输入：' + input,
         inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并给出一个可反哺主线的筹码。禁止代玩家确认关系。',
         inEvent && (confirmed
           ? '玩家已通过面板正式确认关系为' + (event.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') +
             '。只要本楼正文已承接玩家回应并写出局部互动结果，即可直接补齐本阶归档，标 completed=true。正文停在关系表态前不妨碍归档。若完全没有回应互动、只有无关闲聊，标 completed=false。'
           : '只有最后一轮实际收束才标 completed=true。'),
-        '以下是待提取事实的正文：' + replyText,
+        '以下是待提取事实的正文：' + text,
       ].filter(Boolean).join('\n');
       const result = copyModelObject(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', ['node_actions'], false));
       delete result.coopPlayerResponded;
-      if (roster.length && result.coopAffinity !== undefined) result.coopAffinity = cleanAffinity(result.coopAffinity, roster);
-      else delete result.coopAffinity;
       if (inEvent) check(object(result.coopEvent), '缺少本轮羁绊演出结算，可在当前事件重试核对');
       else delete result.coopEvent;
-      return cleanSettlement(result);
+      const { coopAffinity, ...main } = result;
+      const cleaned = cleanSettlement(main);
+      if (roster.length && (coopAffinity != null || roster.some(c => !c.locked)))
+        cleaned.coopAffinity = await resolveAffinity(result, roster, instructions, input, text, signal);
+      return cleaned;
     },
     async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop) {
       input = playerAction(input);

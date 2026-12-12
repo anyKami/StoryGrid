@@ -247,7 +247,7 @@ function eventPage(body, coop, nodes, current, board, queue, actions, dispatch, 
 const summaryFields = [['choice', '玩家选择'], ['result', '局部结果'], ['change', '人物变化'],
   ['openThreads', '未解决伏笔'], ['resolvedThreads', '已回收伏笔']];
 
-function historyPage(body, characters, view, dispatch, refresh) {
+function historyPage(body, characters, view, dispatch, refresh, history = []) {
   if (!characters.length) {
     body.append(el('p', 'coop-muted', '添加剧情人物后可在此查看历阶摘要。'));
     return;
@@ -286,6 +286,26 @@ function historyPage(body, characters, view, dispatch, refresh) {
   const failures = card('失败事件 · 未升阶');
   for (const f of p.failures ?? []) failures.append(el('p', null, 'Rank ' + f.rank + ' · ' + f.reason));
   if (!p.failures?.length) failures.append(el('p', 'coop-muted', '暂无失败记录。'));
+  const detailsLog = fold('好感结算明细（最近 30 楼）');
+  const score = n => n > 0 ? '+' + n : String(n);
+  let hasDetails = false;
+  for (const { floor, entries, status } of history.slice().reverse()) {
+    const entry = entries.find(e => e.id === p.id);
+    if (!entry) continue;
+    const { delta, proposed, reason, frozen } = entry;
+    hasDetails = true;
+    let label;
+    if (status === 'disabled') label = '已关闭自动结算';
+    else if (status === 'missing') label = '未结算 · 未找到本楼结算记录';
+    else if (status === 'omitted') label = '好感漏判 · 缺少好感字段';
+    else if (frozen) label = '冻结 · 实际变化 0' + (proposed == null ? '' : '，建议 ' + score(proposed));
+    else if (proposed == null) label = '未列入本楼评分';
+    else if (proposed === 0) label = '已判 0 分';
+    else label = '实际变化 ' + score(delta) + (delta === proposed ? '' : '，建议 ' + score(proposed));
+    detailsLog.append(el('p', null, '第 ' + floor + ' 楼 · ' + label + (reason ? ' · ' + reason : '')));
+  }
+  if (!hasDetails) detailsLog.append(el('p', 'coop-muted', '暂无本角色的楼后结算记录。'));
+  body.append(detailsLog);
   const changes = card('好感变化记录（最近 30 次）');
   const logs = (p.affinityLog ?? []).slice(-30).reverse();
   const description = l => '第 ' + l.floor + ' 楼 · ' + (l.frozen ? '锁定，已跳过' : (l.delta > 0 ? '+' : '') + l.delta) +
@@ -388,7 +408,7 @@ function settingsPage(body, snapshot, settings, actions, dispatch) {
   const rollback = snapshot.staleSettlement, saveError = actions.lastSaveError?.();
   diagnostics.append(el('p', null, '保存状态 · ' + (actions.coopSaving?.() ? '正在保存' : '当前无待保存操作')),
     el('p', null, '角色 ' + characters.length + ' 人 · 锁定 ' + characters.filter(p => p.locked).length + ' 人'),
-    el('p', null, '回退记录 · ' + (rollback ? '第 ' + (rollback.index + 1) + ' 楼结算待更新' : '当前无待更新结算')));
+    el('p', null, '回退记录 · ' + (rollback ? '第 ' + (rollback.index + 1) + ' 楼结算待更新' : actions.missingSettlement?.() ? '本楼未结算，请先补结算' : '当前无待更新结算')));
   if (saveError) diagnostics.append(el('p', null, '最近保存异常 · 第 ' + saveError.floor + ' 楼 · ' +
     (saveError.confirmedMissing ? '已核对未写入' : saveError.rolledBack ? '已回滚' : '待刷新核对') + ' · ' + saveError.message));
   const raw = fold('原始 JSON');
@@ -442,6 +462,6 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
     rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures);
   }
   if (view.tab === 'event') eventPage(body, coop, nodes, current, board, queue, actions, dispatch, locate);
-  if (view.tab === 'history') historyPage(body, characters, view, dispatch, refresh);
+  if (view.tab === 'history') historyPage(body, characters, view, dispatch, refresh, snapshot.affinityHistory);
   if (view.tab === 'settings') settingsPage(body, snapshot, settings, actions, dispatch);
 }

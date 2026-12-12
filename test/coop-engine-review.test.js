@@ -58,11 +58,11 @@ function game({ event = false, postTurn = true, affinity = [] } = {}) {
   return { ctx, prefs, engine, verified, settled, turn, errors };
 }
 
-test('有名单的普通格仅在非零好感结算时强核对，其他结算照常缓存', async () => {
+test('普通格位移必须核对，无更新的零分结算照常缓存', async () => {
   for (const affinity of [[], [{ id:'phoebe', delta:0, reason:'无互动' }], [{ id:'phoebe', delta:-1, reason:'拒绝交接' }]]) {
     const g = game({ affinity });
     const reply = await g.turn('我去钟楼');
-    assert.deepEqual(g.verified, affinity[0]?.delta ? ['settle'] : []);
+    assert.deepEqual(g.verified, affinity[0]?.delta ? ['turn', 'settle'] : ['turn']);
     assert.deepEqual(metadata(reply).ops.map(op => op.kind), ['turn', 'settle']);
     assert.equal(metadata(g.ctx.chat[1]).postCache.text, reply.mes);
     assert.equal(g.settled[0].options.playerInput, '我去钟楼');

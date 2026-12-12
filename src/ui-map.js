@@ -122,7 +122,14 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       if (floatDrag?.id === e.pointerId) floatDrag = null;
     });
   }
-  document.defaultView?.addEventListener('resize', positionFloating);
+  function positionPill() {
+    if (!pill.style.top || pill.hidden) return;
+    pill.style.top = Math.max(8, Math.min(parseFloat(pill.style.top), innerHeight - pill.offsetHeight - 8)) + 'px';
+  }
+  document.defaultView?.addEventListener('resize', () => {
+    positionFloating();
+    positionPill();
+  });
 
   let tab = 'map',
     selected = null,
@@ -845,24 +852,26 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     if (undoButton) undoButton.disabled = !canUndo || Boolean(staleSettlement);
     alerts.replaceChildren();
-    const saveError = actions.lastSaveError?.();
+    const saveErrors = actions.saveErrors?.() ?? [actions.lastSaveError?.()].filter(Boolean);
     if (snapshot.replayWarning) {
       const warning = el('p', 'route-status', snapshot.replayWarning);
       warning.setAttribute('role', 'alert');
       alerts.append(warning);
     }
-    if (saveError) {
+    for (const saveError of saveErrors) {
       const detail = saveError.confirmedMissing
         ? '已核对服务器：本次操作未写入存档，请刷新聊天同步。'
         : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
-      const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + detail);
+      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间好感',coopCache:'羁绊计划',undo:'撤销'};
+      const label = !saveError.confirmedMissing && !saveError.rolledBack ? (operation[saveError.operation] ?? '棋盘') + ' · ' : '';
+      const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + label + detail);
       status.setAttribute('role', 'alert');
       if (!saveError.rolledBack && !saveError.confirmedMissing && actions.recheckSave) {
         const retry = button('重新核对保存', async () => {
           if (retry.disabled || actions.chatKey?.() !== chat) return;
           retry.disabled = true;
           try {
-            const checked = await actions.recheckSave();
+            const checked = await actions.recheckSave(saveError);
             if (actions.chatKey?.() === chat && checked) notice('已确认存档包含本次操作');
           } catch (error) {
             if (actions.chatKey?.() === chat) notice(error.message);
@@ -878,7 +887,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       alerts.append(warning);
     } else if (staleSettlement) {
       const warning = el('p', 'route-status',
-        `第 ${staleSettlement.index + 1} 条消息正文已改写，结算等待更新。依赖这次结算的后续棋盘进度暂不回放，原记录仍保留。恢复原文后可继续重放，或手动开启新副本。`);
+        staleSettlement.ambiguous
+          ? `第 ${staleSettlement.index + 1} 条消息有多份匹配的结算，无法确定分支。已暂停回放，请恢复原文及插图位置。`
+          : `第 ${staleSettlement.index + 1} 条消息正文已改写，结算等待更新。依赖这次结算的后续棋盘进度暂不回放，原记录仍保留。恢复原文后可继续重放，或手动开启新副本。`);
       warning.id = 'sg-settlement-warning';
       warning.setAttribute('role', 'status');
       alerts.append(warning);
@@ -897,6 +908,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
           : n
             ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
             : '🗺️ 剧情棋盘';
+    positionPill();
     floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
     overviewBody.replaceChildren();
     if (!floating.hidden) {

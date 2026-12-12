@@ -568,3 +568,16 @@ test('开局表单切换聊天时及时加入或移除新聊天的待编入者',
   map.render();
   assert.equal(byText('💎 本章编入的 Coop 羁绊格'), undefined);
 });
+
+test('好感明细区分缺结算、缺字段、明确零分、冻结和有效变化', t => {
+  const { map, snapshot, byText, add } = setup(t);
+  add('a','菲碧');
+  snapshot.affinityHistory = ['missing','omitted','settled','settled','settled','disabled'].map((status,i) => ({
+    floor:i+1, status, entries:[{id:'a', frozen:i===3, proposed:i===2 ? 0 : 2, delta:i===4 ? 2 : 0}],
+  }));
+  map.open('coop');
+  byText('历阶摘要').click();
+  for (const [i,label] of ['未结算 · 未找到本楼结算记录','好感漏判 · 缺少好感字段','已判 0 分',
+    '冻结 · 实际变化 0，建议 +2','实际变化 +2','已关闭自动结算'].entries())
+    assert.ok(byText('第 ' + (i+1) + ' 楼 · ' + label),label);
+});

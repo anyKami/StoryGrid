@@ -1,5 +1,5 @@
-import { append, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, tailAllowsSettlement, writeMetadata } from './state.js';
-import { playerAction } from './director.js';
+import { append, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, usableReply, tailAllowsSettlement, writeMetadata } from './state.js';
+import { playerAction, samePlayerAction } from './director.js';
 import { buildPrompt, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
@@ -7,8 +7,7 @@ import { settleText } from './settlement.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
 export function hasCompletedReply(ctx, reply, index) {
-  const text = typeof reply?.mes === 'string' ? reply.mes.trim() : '';
-  if (!text || text === '...' || text === '…') return false;
+  if (!usableReply(reply)) return false;
   // SillyTavern also emits MESSAGE_RECEIVED from its streaming error handler.
   const stream = ctx.streamingProcessor;
   return stream?.messageId !== index || !(stream.isStopped || stream.isFinished === false || stream.abortController?.signal?.aborted);
@@ -119,6 +118,10 @@ function relatedDraft(original, draft, destination) {
   return false;
 }
 
+export function sameRoute(edge, selected) {
+  return !!edge && ['id', 'to', 'actionTitle', 'actionPrompt', 'opportunityCost', 'flavor']
+    .every(key => edge[key] === selected[key]);
+}
 export function createEngine({
   context,
   chatKey = ctx => ctx.chatId,
@@ -133,6 +136,7 @@ export function createEngine({
   persistSettlement,
   persistOrdinary,
   onStale = () => {},
+  onRouteChanged = () => {},
   uid = operationId,
 }) {
   let selection = null,
@@ -177,7 +181,7 @@ export function createEngine({
     selection = {
       chatId: chatKey(ctx),
       base: revision,
-      edgeId: edge.id,
+      edge: { ...(board?.edges.find(e => e.id === edge.id) ?? edge) },
       actionPrompt: edge.actionPrompt,
       destination: board?.nodes[edge.to]?.title,
       locked: true,
@@ -186,7 +190,7 @@ export function createEngine({
   }
   function selectedEdge(board, revision) {
     return board && selection?.locked && selection.chatId === chatKey(context()) && selection.base === revision
-      ? (routes(board).find((e) => e.id === selection.edgeId) ?? null)
+      ? (routes(board).find(e => sameRoute(e, selection.edge)) ?? null)
       : null;
   }
   function updateDraft(text) {
@@ -209,8 +213,8 @@ export function createEngine({
     const selected = tail && !tail.is_user && metadata(tail).turn;
     const base = replayContext(ctx, i).revision;
     const entry =
-      (selected?.base === base && selected.input === user?.mes ? selected : null) ||
-      (receipt?.base === base && receipt.input === user?.mes ? receipt : null);
+      (selected?.base === base && samePlayerAction(selected.input, user?.mes) ? selected : null) ||
+      (receipt?.base === base && samePlayerAction(receipt.input, user?.mes) ? receipt : null);
     pending = entry ? { entry, user, chatId: chatKey(ctx) } : null;
     inject(readPromptSnapshot(entry));
   }
@@ -220,9 +224,10 @@ export function createEngine({
     const user = ctx.chat[lastUser(ctx.chat.slice(0, index))], info = metadata(reply);
     const commitTurn = !info.turn && !(info.ops?.length);
     const entry = info.turn ?? (commitTurn ? metadata(user).receipt : null);
-    if (!entry?.op || !user || entry.input !== user.mes) return null;
+    if (!entry?.op || !user || !samePlayerAction(entry.input, user.mes)) return null;
     if (!commitTurn && !tailAllowsSettlement(reply, entry.op.id)) return null;
     const state = replayContext(ctx);
+    if (state.staleSettlement?.ambiguous) return null;
     const ownsRevision = commitTurn ? state.revision === entry.base && !state.staleSettlement :
       info.ops.slice(info.ops.findIndex(op => op.id === entry.op.id)).some(op => op.id === state.revision);
     if (!ownsRevision || replayContext(ctx, index - 1).revision !== entry.base) return null;
@@ -250,7 +255,7 @@ export function createEngine({
       pending = null;
       selection = null;
       inject('');
-      onStale('第 ' + (staleSettlement.index + 1) + ' 条消息的正文已改写，棋盘结算等待更新。恢复原文可恢复原进度，也可手动开启新副本。');
+      onStale(staleSettlement.ambiguous ? '本楼存在多份匹配结算，请恢复原文及插图位置后继续。' : '第 ' + (staleSettlement.index + 1) + ' 条消息的正文已改写，棋盘结算等待更新。恢复原文可恢复原进度，也可手动开启新副本。');
       return;
     }
     if (type === 'regenerate' || type === 'swipe') {
@@ -269,12 +274,12 @@ export function createEngine({
     const chatId = chatKey(ctx),
       input = user.mes;
     const existing = metadata(user).receipt;
-    if (existing?.base === revision && existing.input === input) {
+    if (existing?.base === revision && samePlayerAction(existing.input, input)) {
       pending = { entry: existing, user, chatId };
       inject(readPromptSnapshot(existing));
       return;
     }
-    if (inflight?.user === user && inflight.base === revision && inflight.input === input)
+    if (inflight?.user === user && inflight.base === revision && samePlayerAction(inflight.input, input))
       return inflight.job;
     inflight?.controller.abort();
     const controller = new AbortController(),
@@ -284,7 +289,7 @@ export function createEngine({
       settings().enabled &&
       chatKey(context()) === chatId &&
       context().chat.at(-1) === user &&
-      user.mes === input &&
+      samePlayerAction(input, user.mes) &&
       replayContext(context()).revision === revision;
     updateDraft(playerAction(input));
     const edge = selectedEdge(board, revision);
@@ -319,7 +324,7 @@ export function createEngine({
       }
     }
     const job = judge();
-    inflight = { job, user, base: revision, input, controller };
+    inflight = { job, chatId, user, base: revision, input, controller };
     try {
       await job;
     } finally {
@@ -336,7 +341,7 @@ export function createEngine({
     const base = entry.op.id,
       text = reply.mes,
       swipe = reply.swipe_id ?? 0;
-    if (typeof text !== 'string' || !text.trim() || !followsRosterEdits(reply, revision, base)) return;
+    if (!usableReply(reply) || !followsRosterEdits(reply, revision, base)) return;
     const controller = new AbortController(),
       signal = controller.signal;
     const current = () => {
@@ -349,16 +354,17 @@ export function createEngine({
         c.chat.length === index + 1 &&
         c.chat[index] === reply &&
         (reply.swipe_id ?? 0) === swipe &&
-        reply.mes === text && user.mes === entry.input &&
+        sameSettlementText(reply.mes, text) && samePlayerAction(entry.input, user.mes) &&
         (!task.operations || operationIds(reply) === task.operations) &&
         replayContext(c).revision === revision
       );
     };
     if (!current()) return;
     cancelSettlement();
-    settlement = { controller, reply, swipe };
+    settlement = { controller, reply, swipe, current, user };
     changed();
     async function run() {
+      let phase = 'judge';
       try {
         if (await savedTurn === false) return;
         if (!current()) return;
@@ -371,10 +377,19 @@ export function createEngine({
         });
         if (!resolved || !current()) return;
         const op = { kind: 'settle', id: uid(), base, text, ...resolved };
-        const verify = requiredForEvent || op.result.coopAffinity?.some(row => row.delta !== 0);
+        const verify = requiredForEvent || op.result.flags?.length || op.result.choices?.length ||
+          op.result.details?.length || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0);
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
+        phase = 'save';
         await persist(context(), reply, index, op, user);
-        if (selection?.chatId === chatId && selection.base === base) selection.base = op.id;
+        if (selection?.chatId === chatId && selection.base === base && chatKey(context()) === chatId) {
+          const latest = replayContext(context());
+          selection.base = op.id;
+          if (selection.locked && !selectedEdge(latest.board, latest.revision)) {
+            selection = null;
+            onRouteChanged();
+          }
+        }
       } catch (error) {
         // A readback failure intentionally retains the new revision. current()
         // compares against the old revision and would suppress this warning.
@@ -382,7 +397,7 @@ export function createEngine({
           const c = context();
           if (chatKey(c) === chatId && c.chat[index] === reply && (reply.swipe_id ?? 0) === swipe)
             onPersistenceError(error);
-        } else if (current()) onSettlementError(error);
+        } else if (current()) onSettlementError(error, { phase, reply, swipe, text });
       } finally {
         if (settlement?.controller === controller) {
           settlement = null;
@@ -403,7 +418,7 @@ export function createEngine({
       continuation = null;
       if (!task || task.chatId !== chatKey(ctx) || task.reply !== reply || task.index !== index ||
         (reply.swipe_id ?? 0) !== task.swipe || task.operations !== operationIds(reply) ||
-        task.user !== ctx.chat[lastUser(ctx.chat.slice(0, index))] || task.entry.input !== task.user.mes ||
+        task.user !== ctx.chat[lastUser(ctx.chat.slice(0, index))] || !samePlayerAction(task.entry.input, task.user.mes) ||
         replayContext(ctx, index - 1).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
       if (task.commitTurn) {
         // A failed stream has a user receipt but no committed turn yet. Completing that
@@ -418,8 +433,11 @@ export function createEngine({
     }
     const task = pending;
     if (!reply || reply.is_user || reply.is_system || !task) return;
+    const delivery = task.delivery;
+    if (delivery && (delivery.reply !== reply || delivery.swipe !== reply.swipe_id ||
+        !sameSettlementText(delivery.text, reply.mes))) { pending = null; return; }
     const user = ctx.chat[lastUser(ctx.chat.slice(0, index))];
-    if (task.chatId !== chatKey(ctx) || task.user !== user || task.entry.input !== user?.mes) return;
+    if (task.chatId !== chatKey(ctx) || task.user !== user || !samePlayerAction(task.entry.input, user?.mes)) return;
     const entry = task.entry;
     const before = replayContext(ctx, index - 1);
     if (before.revision !== entry.base) return;
@@ -429,7 +447,10 @@ export function createEngine({
       return;
     }
     const destination = before.board?.nodes[entry.op?.decision.target];
-    const verify = activeEvent(before.board) || destination?.type === 'coop';
+    const decision = entry.op?.decision;
+    const verify = activeEvent(before.board) || destination?.type === 'coop' ||
+      (decision && (decision.route !== 'stay' || decision.flags?.length || decision.choices?.length || decision.details?.length));
+    if (entry.op && !settings().postTurn && !verify) entry.op = { ...entry.op, postDisabled: true };
     const persist = (verify && persistSettlement) || persistOrdinary;
     if (entry.op && persist) {
       const swipe = reply.swipe_id, body = reply.mes;
@@ -443,7 +464,7 @@ export function createEngine({
         return;
       }
       if (chatKey(context()) === task.chatId && context().chat[index] === reply &&
-          reply.swipe_id === swipe && reply.mes === body) {
+          reply.swipe_id === swipe && sameSettlementText(reply.mes, body)) {
         changed(entry.op.decision.route);
         beginSettlement(task, reply, index, Promise.resolve());
       }
@@ -478,6 +499,27 @@ export function createEngine({
       const { index, reply } = continuation;
       if (stream?.messageId !== index || !stream.isFinished || !hasCompletedReply(ctx, reply, index))
         continuation = null;
+    },
+    retainsEdit(index) {
+      const c = context(), edited = c.chat[index];
+      if (settlement && (edited === settlement.reply || edited === settlement.user))
+        return settlement.current();
+      if (continuation && continuation.chatId === chatKey(c) && edited === continuation.user &&
+          samePlayerAction(continuation.entry.input, edited.mes)) return true;
+      if (inflight && inflight.chatId === chatKey(c) && edited === inflight.user &&
+          edited === c.chat.at(-1) && samePlayerAction(inflight.input, edited.mes)) return true;
+      // An extension may format the newly inserted assistant message before
+      // MESSAGE_RECEIVED. Bind that pending delivery to this message and swipe.
+      if (pending && pending.chatId === chatKey(c) && index === c.chat.length - 1 &&
+          c.chat[index - 1] === pending.user && usableReply(edited) &&
+          !metadata(edited).ops?.length && samePlayerAction(pending.entry.input, pending.user.mes) &&
+          replayContext(c, index - 1).revision === pending.entry.base) {
+        pending.delivery ??= { reply: edited, swipe: edited.swipe_id, text: edited.mes };
+        const d = pending.delivery;
+        return d.reply === edited && d.swipe === edited.swipe_id && sameSettlementText(d.text, edited.mes);
+      }
+      return !!pending && pending.chatId === chatKey(c) && edited === pending.user &&
+        samePlayerAction(pending.entry.input, edited.mes);
     },
     settlingReply(reply) {
       const task = settlement ?? continuation;

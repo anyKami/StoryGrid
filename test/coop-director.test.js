@@ -154,3 +154,99 @@ test('已确认的关系路线按本楼回应与局部结果补档，无关闲�
   assert.match(m.calls.at(-1), /我会和你守夜/);
   assert.doesNotMatch(m.calls.at(-1), /我愿意接过这盏灯/);
 });
+
+test('主线与章间共用好感标尺、短设定、门槛和上一楼脉络，缺字段时只补判好感', async () => {
+  const m = model(), board = prepareBoard(fixture());
+  const coop = { characters: { phoebe: { ...character, notes:'冷傲' + '灯'.repeat(78) + '截断内容', rank:1, affinity:31, locked:false } } };
+  const row = { id:'phoebe', delta:2, reason:'愿意托付航灯' };
+  m.reply = () => m.calls.length === 1 ? { flags:[], recap:'接过航灯' } : { coopAffinity:[row] };
+  const result = await m.director.settleReply(board, '她说谢谢。', undefined, coop);
+  assert.equal(result.recap, '接过航灯');
+  assert.deepEqual(result.coopAffinity, [row]);
+  assert.equal(m.calls.length, 2);
+  assert.match(m.calls[0], /必填结构.*coopAffinity/);
+  assert.doesNotMatch(m.calls[1], /当前局势/);
+  await m.director.settleIdle(coop, '她说谢谢。');
+  for (const prompt of m.calls) {
+    for (const term of ['0～100','友善交流、日常关心 +1；','实际帮助、默契配合、理解对方 +1～2；','并肩解决重大困难、真诚交心 +2～3',
+      '救命之恩、重大牺牲、情感突破 +5～8','冷傲','戒备','"affinity":31','"nextThreshold":60','东侧木栅栏','不重复计分'])
+      assert.ok(prompt.includes(term),term);
+    assert.doesNotMatch(prompt,/截断内容/);
+  }
+});
+
+test('好感补判只重试一次，明确空数组有效，陌生 ID 不得冒充已判结果', async () => {
+  const m = model(), coop = { characters: { phoebe:character } };
+  m.reply = () => ({ flags:[], recap:'碰面', coopAffinity:[{id:'wrong',delta:1,reason:'错人'}] });
+  await assert.rejects(m.director.settleReply(prepareBoard(fixture()), '碰面', undefined, coop),/coopAffinity/);
+  assert.equal(m.calls.length,2);
+  m.reply = () => ({coopAffinity:[]});
+  assert.deepEqual(await m.director.settleIdle(coop,'独行'), {coopAffinity:[]});
+  assert.equal(m.calls.length,3);
+});
+
+test('前楼仅使用匹配正文的摘要，本楼图片标记不参与主线和章间打分', async () => {
+  const m = model(), coop = {characters:{phoebe:character}};
+  const previous = m.ctx.chat[0];
+  previous.extra = {storyGridMap:{ops:[
+    {kind:'settle',text:previous.mes,result:{recap:'曾帮忙提灯'}},
+    {kind:'settle',text:'另一版',result:{recap:'过期摘要'}},
+  ]}};
+  m.ctx.chat.push({mes:'道谢。\n[igs-img:1]'});
+  m.reply = () => ({flags:[],recap:'道谢',coopAffinity:[]});
+  await m.director.settleReply(prepareBoard(fixture()),m.ctx.chat.at(-1).mes,undefined,coop);
+  await m.director.settleIdle(coop,m.ctx.chat.at(-1).mes);
+  for (const prompt of m.calls) {
+    assert.match(prompt,/曾帮忙提灯/);
+    assert.doesNotMatch(prompt,/过期摘要|东侧木栅栏|igs-img/);
+  }
+});
+
+test('纯归档保留关系和玩家输入，不给未锁定同伴评分，也不补判或采纳多余好感', async () => {
+  const m = model(), board = prepareBoard(fixture());
+  Object.assign(board.nodes[board.currentNodeId], { type: 'coop', coop: {
+    ...slot, status: 'active', requiresRelationship: true, confirmedRelationship: 'lover', turnsPlayed: 3,
+  } });
+  const coop = { characters: {
+    phoebe: { ...character, locked: true },
+    kate: { id: 'kate', name: '凯特', locked: false, notes: '仅给好感裁判看的备注' },
+  } };
+  const options = { archiveConfirmed: true, skipAffinity: true, playerInput: '我愿意为你守灯。' };
+  for (const extra of [{}, { coopAffinity: '无效的多余字段' }]) {
+    m.reply = () => ({ flags: [], recap: '守灯', coopEvent: { progressed: true, completed: false }, ...extra });
+    const result = await m.director.settleReply(board, '我们约定守灯。', undefined, coop, options);
+    assert.ok(result.coopEvent.progressed);
+    assert.ok(!Object.hasOwn(result, 'coopAffinity'));
+    const prompt = m.calls.at(-1);
+    assert.match(prompt, /已通过面板正式确认关系为恋人/);
+    assert.match(prompt, /我愿意为你守灯/);
+    assert.doesNotMatch(prompt, /coopAffinity|凯特|仅给好感裁判看的备注|好感为 0～100/);
+  }
+  assert.equal(m.calls.length, 2);
+});
+
+test('羁绊主判缺少事件、摘要或事件结构错误时均不发起好感补判', async () => {
+  const b = prepareBoard(fixture());
+  Object.assign(b.nodes.dock, {type:'coop', coop:{...slot, status:'active', turnsPlayed:0}});
+  const coop = {characters:{phoebe:character}};
+  for (const row of [
+    {flags:[],recap:'到达'},
+    {flags:[],coopEvent:{progressed:false,completed:false}},
+    {flags:[],recap:'观察',coopEvent:{progressed:'no',completed:false}},
+  ]) {
+    const m = model();
+    m.reply = () => m.calls.length === 1 ? row : {coopAffinity:[]};
+    await assert.rejects(m.director.settleReply(b,'遇见菲碧',undefined,coop),/羁绊|recap|演出|布尔/);
+    assert.equal(m.calls.length,1);
+  }
+});
+
+test('全员锁定时漏字段保留缺失状态，明确空数组仍正常记录，均不发补判', async () => {
+  const m=model(), b=prepareBoard(fixture()), coop={characters:{phoebe:{...character,locked:true}}};
+  for (const data of [{},{coopAffinity:[]}]) {
+    m.reply=()=>({flags:[],recap:'值夜',...data});
+    assert.deepEqual((await m.director.settleReply(b,'值夜',undefined,coop)).coopAffinity,data.coopAffinity);
+    assert.deepEqual((await m.director.settleIdle(coop,'值夜')).coopAffinity,data.coopAffinity);
+  }
+  assert.equal(m.calls.length,4);
+});

@@ -142,3 +142,68 @@ test('好感结算写盘后回读断网，保留内存的同时明确提示待�
   assert.equal(g.state().coop.characters[g.id].affinity, 4);
   assert.match(document.querySelector('#sg-notice')?.textContent ?? '', /核对|无法确认/);
 });
+
+
+test('路线保存期间酒馆清理回忆附录，仍按玩家原行动正常结算', async t => {
+  const g = await game(t);
+  const action = '我回去接应看守。';
+  const wrapped = '以下是用户的本轮输入：\n<本轮用户输入>\n' + action + '\n</本轮用户输入>';
+  g.user.mes = wrapped + '\n<recall>\n较早的港口记忆\n</recall>';
+  let saves = 0;
+  g.ctx.saveChat = async () => {
+    if (++saves === 2) g.user.mes = wrapped;
+    return true;
+  };
+  await g.deliver('看守接过绳索，一起退回港口。');
+  assert.deepEqual(metadata(g.reply).ops.map(op => op.kind), ['turn', 'settle']);
+  assert.equal(g.calls(), 1);
+  assert.equal(g.state().coop.characters[g.id].affinity, 4);
+});
+
+test('等路线保存期间玩家确实改了行动，丢弃原回合的自动结算', async t => {
+  const g = await game(t);
+  let saves = 0;
+  const wrap = action => '<本轮用户输入>\n' + action + '\n</本轮用户输入>';
+  g.user.mes = wrap('我接应看守。');
+  g.ctx.saveChat = async () => {
+    if (++saves === 2) g.user.mes = wrap('我离开港口。');
+    return true;
+  };
+  await g.deliver('看守独自撤离。');
+  assert.deepEqual(metadata(g.reply).ops.map(op => op.kind), ['turn']);
+  assert.equal(g.calls(), 0);
+});
+
+test('插图移动不触发重复结算；兼容旧存档同楼多版评分和后续依赖',async t=>{
+  const h = await game(t);
+  const a='入井。\n\n托付航灯。', b='入井。\n[igs-img:1]\n\n托付航灯。';
+  await h.deliver(a);
+  const ops = metadata(h.reply).ops;
+  const original = ops.at(-1);
+  h.reply.mes = b;
+  assert.equal(h.state().revision,original.id);
+  assert.equal(h.state().coop.characters[h.id].affinity,4);
+  await h.deliver(b,'continue');
+  assert.equal(h.calls(),1);
+  const later=structuredClone(original);
+  later.id='later'; later.text=b; later.result.coopAffinity[0].delta=1;
+  ops.push(later);
+  assert.equal(h.state().revision,'later');
+  assert.equal(h.state().coop.characters[h.id].affinity,1);
+  h.reply.mes='[igs-img:2]\n'+a;
+  assert.ok(h.state().staleSettlement?.ambiguous);
+  assert.equal(h.state().revision,original.base);
+  const next = { mes:'守灯人带路。', extra:{ storyGridMap:{ ops:[
+    {kind:'turn',id:'follow',base:original.id,decision:verdict('stay')},
+  ]}}};
+  h.ctx.chat.push(next);
+  assert.equal(h.state().revision,'follow');
+  assert.equal(h.state().coop.characters[h.id].affinity,4);
+  assert.equal(h.state().staleSettlement,null);
+  assert.ok(replay(h.ctx.chat,2).staleSettlement?.ambiguous);
+  h.ctx.chat.pop();
+  h.reply.mes=a;
+  assert.equal(h.state().revision,original.id);
+  h.reply.mes='拒绝托付航灯。';
+  assert.ok(h.state().staleSettlement);
+});

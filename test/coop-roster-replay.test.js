@@ -216,3 +216,24 @@ test('旧消息的建档楼被替换时，新式编辑以持久化的静态字�
   assert.deepEqual(restored.affinityLog, []);
 });
 
+
+test('按分支回放好感明细，零分不挤占变化日志，缺字段不冒充零分', () => {
+  const chat = [{mes:'开场'}], journal={storyGridCoopOps:[]};
+  append(chat[0],{kind:'start',id:'start',base:null,board:fixture()});
+  record(chat,journal,'add',character);
+  let base = 'start';
+  for (const [i,rows] of [change(0,'招呼'),undefined,change(3,'援手'),change(2,'冻结期')].entries()) {
+    const m={mes:'航灯'+i};
+    chat.push(m);
+    append(m,turn('t'+i,base));
+    base='s'+i;
+    append(m,settle(base,'t'+i,m.mes,{coopAffinity:rows}));
+  }
+  const s = replay(chat,undefined,journal);
+  assert.deepEqual(s.affinityHistory.map(r=>r.status),['settled','omitted','settled','settled']);
+  assert.deepEqual(s.affinityHistory.map(r=>r.entries[0].delta),[0,0,2,0]);
+  assert.equal(s.affinityHistory.at(-1).entries[0].frozen,true);
+  assert.equal(s.coop.characters.phoebe.affinityLog.length,2);
+  chat.pop();
+  assert.equal(replay(chat,undefined,journal).affinityHistory.length,3);
+});

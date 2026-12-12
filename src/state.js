@@ -98,9 +98,20 @@ export function cacheSettlement(user, { id, base, text, result, revisedDecision,
   };
 }
 
+// IGS inserts or relocates standalone numbered image slots after generation.
+// Keep dialogue, character tags and all other text significant.
+export function stripIllustrations(text) {
+  return text.replace(/^[ \t]*\[igs-img:\d+\][ \t]*(?:\r?\n|$)|\[igs-img:\d+\]/gm, '');
+}
+export function usableReply(reply) {
+  if (!reply || reply.is_user || reply.is_system || typeof reply.mes !== 'string') return false;
+  const text = stripIllustrations(reply.mes).trim();
+  return !!text && text !== '...' && text !== '…';
+}
 export function sameSettlementText(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
-  const normalize = (text) => text.replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
+  if (left === right) return true;
+  const normalize = text => stripIllustrations(text).replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
   return normalize(left) === normalize(right);
 }
 // Editing a reply can rewind replay to an earlier valid revision. Even then,
@@ -128,10 +139,19 @@ export function resettlementReply(chat, { board, revision, staleSettlement }) {
   if (!board || !staleSettlement || staleSettlement.index !== chat.length - 1 ||
       staleSettlement.base !== revision) return null;
   const reply = chat.at(-1);
-  if (!reply || reply.is_user || reply.is_system || typeof reply.mes !== 'string') return null;
-  const text = reply.mes.trim();
-  if (!text || text === '...' || text === '…') return null;
+  if (!usableReply(reply) || staleSettlement.ambiguous) return null;
   return tailAllowsSettlement(reply, revision) ? reply : null;
+}
+
+export function unsettledReply(chat, { board, revision, staleSettlement }) {
+  if (!board || !revision || staleSettlement) return null;
+  const reply = chat.at(-1);
+  if (!usableReply(reply)) return null;
+  const ops = metadata(reply).ops ?? [];
+  const turn = ops.find(op => op.kind === 'turn' && op.id === revision);
+  if (!turn || turn.decision.route === 'refresh' || !tailAllowsSettlement(reply, turn.id) ||
+      ops.some(op => op.kind === 'settle' && op.base === turn.id)) return null;
+  return reply;
 }
 
 function updateRoster(board, coop, op) {
@@ -202,6 +222,34 @@ function rosterTimeline(chat, chatMetadata) {
   return floors;
 }
 
+// Only consult the selected swipes inside this replay. A durable roster edit
+// survives branch changes and therefore cannot identify the intended verdict.
+function chooseVersion(versions, op, chat, index, end) {
+  const peers = versions.filter(v => v.kind === op.kind && v.base === op.base);
+  const exact = peers.find(v => v.text === chat[index].mes);
+  if (exact) return exact;
+  const candidates = peers.filter(v => sameSettlementText(v.text, chat[index].mes));
+  if (candidates.length < 2) return candidates[0];
+  const used = new Set();
+  for (let i = index; i <= end; i++) {
+    for (const child of metadata(chat[i]).ops ?? []) {
+      if (child.kind === 'coopCache' || Number.isInteger(child.rosterAt)) continue;
+      if (child.control && !sameSettlementText(child.text, chat[i].mes)) continue;
+      if (candidates.some(v => v.id === child.base)) used.add(child.base);
+    }
+  }
+  return used.size === 1 ? candidates.find(v => used.has(v.id)) : null;
+}
+
+// The preceding recap used for scoring must follow the same branch as replay.
+export function previousSettlement(chat, index) {
+  const message = chat[index];
+  const versions = metadata(message).ops?.filter(o => o.kind === 'settle') ?? [];
+  const candidate = versions.findLast(o => o.text === message.mes) ??
+    versions.findLast(o => sameSettlementText(o.text, message.mes));
+  return candidate && chooseVersion(versions, candidate, chat, index, chat.length - 1);
+}
+
 // until is an inclusive message index. Receipts on user messages never advance the board.
 export function replay(chat, until = chat.length - 1, chatMetadata) {
   const roster = rosterTimeline(chat, chatMetadata);
@@ -209,8 +257,21 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
   const changedIdleAffinity = new Set(), releasedInvitations = new Set();
   let boardRevision = null, rosterRevision = null;
   let coop = emptyCoop(), idleStale = null;
-  let replayWarning = null;
-  function historyAffinity(rows, floor) {
+  let replayWarning = null, affinityHistory = [];
+  // Derived from this branch only. Zero and missing results do not evict actual changes.
+  function trackAffinity(floor, base, rows, next, disabled = false) {
+    const entries = Object.values(coop.characters).map(c => {
+      const row = rows?.find(r => r.id === c.id);
+      return { id: c.id, frozen: c.locked, proposed: row?.delta, reason: row?.reason,
+        delta: next ? next.characters[c.id].affinity - c.affinity : 0 };
+    });
+    if (!entries.length) return;
+    const status = disabled ? 'disabled' : !next ? 'missing' : rows == null ? 'omitted' : 'settled';
+    const record = { floor, base, entries, status };
+    const replace = base && affinityHistory.at(-1)?.base === base && affinityHistory.at(-1).floor === floor;
+    affinityHistory = [...(replace ? affinityHistory.slice(0,-1) : affinityHistory), record].slice(-30);
+  }
+  function historyAffinity(rows, floor, base) {
     // Only tolerate valid deltas orphaned by a missing historical profile.
     // Keep other participants, validate malformed rows normally and never
     // rewrite the source journal. Restoring the profile restores its entries.
@@ -220,7 +281,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
       replayWarning ??= '第 ' + floor + ' 楼有好感记录找不到对应角色。已保留原记录，请恢复原分支或核对角色档案。';
       return false;
     }) : rows;
-    return applyAffinity(coop, valid, floor);
+    const next = applyAffinity(coop, valid, floor);
+    trackAffinity(floor, base, valid, next);
+    return next;
   }
   let board = null,
     revision = null,
@@ -240,6 +303,16 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
         ops.splice(offset, 0, op);
       }
     }
+    // Older saves can contain different verdicts for different image placements.
+    // Prefer the exact historical revision so subsequent moves retain their base.
+    const versions = ops.filter(o => o.kind === 'settle' || o.kind === 'coopIdle');
+    const selected = new Map();
+    const matchesText = o => {
+      const key = o.kind + ':' + o.base;
+      if (!selected.has(key)) selected.set(key, chooseVersion(versions, o, chat, i, end));
+      return selected.get(key) === o;
+    };
+    const ambiguous = op => selected.get(op.kind + ':' + op.base) === null;
     let matchedReview, matchedIdle = false;
     for (const op of ops) {
       const matchesBase = op.base === revision || skippedIdle.has(op.base);
@@ -251,7 +324,11 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
       }
       if (op.kind === 'coopIdle') {
         if (!matchesBase || msg.is_user || msg.is_system || staleSettlement) continue;
-        if (!sameSettlementText(op.text, msg.mes)) {
+        if (!matchesText(op)) {
+          if (ambiguous(op)) {
+            staleSettlement = { index: i, base: revision, ambiguous: true };
+            continue;
+          }
           idleStale = { index: i, base: revision };
           skippedIdle.add(op.id);
           for (const row of op.affinity ?? []) changedIdleAffinity.add(row.id);
@@ -315,18 +392,19 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
         if (staleSettlement && !(op.kind === 'settle' && staleSettlement.index === i)) continue;
         if (op.kind === 'undo') {
           if (!moves.length) continue;
-          ({ board, lastReview, completedAt, coop } = moves.pop());
+          ({ board, lastReview, completedAt, coop, affinityHistory } = moves.pop());
         } else if (op.kind === 'turn') {
           // A correction belongs only to its exact body. Resolve it before the
           // move so restoring an old body and undoing a move remain reversible.
           const revised = ops.find(s => s.kind === 'settle' && s.base === op.id &&
-            s.revisedDecision && sameSettlementText(s.text, msg.mes));
+            s.revisedDecision && matchesText(s));
           const decision = revised?.revisedDecision ?? op.decision;
           const next = transition(board, decision, { fromHistory: true });
           if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
-            moves.push({ board, lastReview, completedAt, coop });
+            moves.push({ board, lastReview, completedAt, coop, affinityHistory });
           if (board.status !== 'completed' && next.status === 'completed') completedAt = i;
           if (decision.route !== 'refresh') {
+            trackAffinity(i + 1, op.id, undefined, undefined, op.postDisabled);
             lastReview = {
               route: decision.route,
               anchors: board.anchors,
@@ -341,15 +419,17 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
             else staleSettlement = { index: i, base: op.id };
           }
         } else if (op.kind === 'settle') {
-          if (!sameSettlementText(op.text, msg.mes)) {
-            if (matchedReview !== op.base) {
+          if (!matchesText(op)) {
+            if (ambiguous(op)) {
+              staleSettlement = { index: i, base: op.base, ambiguous: true };
+            } else if (matchedReview !== op.base) {
               staleSettlement = { index: i, base: op.base };
               if (op.base === boardRevision) revision = boardRevision;
             }
             continue;
           }
           const next = settleBoard(board, op.result);
-          coop = historyAffinity(op.result.coopAffinity, i + 1);
+          coop = historyAffinity(op.result.coopAffinity, i + 1, op.base);
           coop = archiveCoop(coop, board, next, i + 1);
           board = next;
           staleSettlement = null;
@@ -361,6 +441,6 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
     }
   }
   return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !!moves.length,
-    coop: queuedCoop(coop, board), idleStale: idleStale?.index === until ? idleStale : null };
+    affinityHistory, coop: queuedCoop(coop, board), idleStale: idleStale?.index === until ? idleStale : null };
 }
 export const foldBoardState = (chat, until, chatMetadata) => replay(chat, until, chatMetadata).board;

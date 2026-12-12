@@ -280,6 +280,15 @@ async function readOnlyLore(ctx, host, input, signal) {
   return { worldInfoString: result };
 }
 
+let warnedReadOnly = false;
+function warnReadOnly() {
+  if (warnedReadOnly) return;
+  warnedReadOnly = true;
+  const message = '当前酒馆缺少只读世界书接口，本次已跳过世界书匹配。';
+  if (globalThis.toastr?.warning) globalThis.toastr.warning(message);
+  else console.warn('[StoryGrid]', message);
+}
+
 export async function scanStoryLore(ctx, scan, signal, input, load = importModule) {
   const bus = ctx.eventSource, event = ctx.eventTypes?.WORLDINFO_ENTRIES_LOADED ?? ctx.event_types?.WORLDINFO_ENTRIES_LOADED;
   if (input?.native === false) {
@@ -288,10 +297,17 @@ export async function scanStoryLore(ctx, scan, signal, input, load = importModul
     try { host = await load(resolveHostModule('/scripts/world-info.js')); }
     catch {
       // A host with only the adapter API has no importable browser module.
-      if (ctx.getRequestHeaders && ctx.getWorldInfoNames) return { worldInfoString: '' };
+      signal?.throwIfAborted();
     }
-    if (host?.getWorldInfoPrompt === ctx.getWorldInfoPrompt)
-      return readOnlyLore(ctx, host, input, signal);
+    // A wrapped getWorldInfoPrompt need not share the module's function identity.
+    for (const source of [host, ctx]) {
+      if (typeof source?.getSortedEntries === 'function' && typeof source.getWorldInfoSettings === 'function')
+        return readOnlyLore(ctx, source, input, signal);
+    }
+    if (host || (ctx.getRequestHeaders && ctx.getWorldInfoNames)) {
+      warnReadOnly();
+      return { worldInfoString: '' };
+    }
   }
   // The default native scanner handles filters, regex, macros and recursion.
   const off = bus?.removeListener ?? bus?.off;

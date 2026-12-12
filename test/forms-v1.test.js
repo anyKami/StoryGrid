@@ -2473,3 +2473,72 @@ test('推演时禁用章节继承，失败后立即移除过时推荐并恢复�
   assert.ok(byText('聊天或棋盘已改变，请按当前进度重新推荐。'));
   assert.ok(byText('重新推荐'));
 });
+
+
+test('当前末楼已判路但缺少结算，地图和路线栏均可补结算且只落盘一次', async t => {
+  let calls = 0, finish;
+  const h = setupRetry(t, '接过铜钥匙', '船长把铜钥匙交给我。', {
+    decide: assert.fail,
+    settleReply: async (board, text, signal, coop, options) => {
+      calls++;
+      assert.equal(board.currentNodeId, 'inn');
+      assert.equal(options.playerInput, h.ctx.chat[1].mes);
+      return new Promise(resolve => { finish = resolve; });
+    },
+  });
+  t.after(() => clearTimeout(notice.timer));
+  const turn = { kind: 'turn', id: 'move', base: 'start', decision: verdict('skip', {
+    target: 'inn', recap: '抵达驿站。', details: ['inn', 'beacon', 'cove'].map(detail),
+  }) };
+  append(h.reply, turn);
+  writeMetadata(h.reply, { turn: { base: 'start', input: h.ctx.chat[1].mes, op: turn } });
+  h.app.map.open();
+  h.app.render();
+  const label = '补结算本楼';
+  const buttons = h.find(e => e.className === 'sg-route-bar');
+  const bottom = [...buttons.descendants()].find(e => e.textContent === label);
+  const warning = h.find(e => e.id === 'sg-settlement-warning');
+  const map = warning && [...warning.descendants()].find(e => e.textContent === label);
+  assert.ok(bottom && map);
+  bottom.click();
+  map.click();
+  assert.equal(calls, 1);
+  assert.ok(h.find(e => e.textContent === '补结算中…')?.disabled);
+  finish({ recap: '拿到铜钥匙', flags: [{ id: 'key', kind: 'hidden_key', text: '铜钥匙' }] });
+  await new Promise(setImmediate);
+  assert.deepEqual(metadata(h.reply).ops.map(op => op.kind), ['turn', 'settle']);
+  assert.equal(replay(h.ctx.chat).board.currentNodeId, 'inn');
+  assert.ok(replay(h.ctx.chat).board.flags.some(flag => flag.id === 'key'));
+  assert.equal(h.find(e => e.textContent === label), undefined);
+});
+
+
+for (const phase of ['judge', 'save']) {
+  test('自动结算失败后在补结算入口显示失败环节 · ' + phase, async t => {
+    let fail = true, requests = 0, saves = 0;
+    const h = setupRetry(t, '接过铜钥匙', '船长把铜钥匙交给我。', {
+      decide: async () => verdict('stay'),
+      settleReply: async () => {
+        requests++;
+        if (phase === 'judge' && fail) throw Error('模拟超时');
+        return { recap: '收到钥匙', flags: [] };
+      },
+    });
+    t.after(() => clearTimeout(notice.timer));
+    h.ctx.chat.pop();
+    h.ctx.saveChat = async () => ++saves !== 3 || phase !== 'save';
+    await globalThis.storyGridInterceptor(null, 0, null, 'normal');
+    h.ctx.chat.push(h.reply);
+    await h.events.received(2, 'normal');
+    await nextTick();
+    const status = h.find(e => e.className === 'sg-route-status' && e.role === 'alert');
+    assert.match(status.children[0].textContent, phase === 'judge'
+      ? /^结算请求或结果校验失败：模拟超时$/ : /^结算保存失败：棋盘保存失败$/);
+    assert.deepEqual(metadata(h.reply).ops.map(op => op.kind), ['turn']);
+    fail = false;
+    h.find(e => e.textContent === '重试补结算').click();
+    await nextTick();
+    assert.equal(requests, 2);
+    assert.deepEqual(metadata(h.reply).ops.map(op => op.kind), ['turn', 'settle']);
+  });
+}

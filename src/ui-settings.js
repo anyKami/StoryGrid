@@ -329,7 +329,7 @@ export function renderSettings(container, s, {
   add(chapter, 'character', '读取角色卡', 'checkbox');
   add(chapter, 'lore', '读取激活的世界书', 'checkbox');
   add(chapter, 'nativeLoreScan', '使用酒馆原生世界书扫描（高级）', 'checkbox');
-  chapter.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。'));
+  chapter.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。仅提供扫描接口且无法加载酒馆模块的适配器仍会调用适配器扫描。'));
   add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
   add(chapter, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
 }

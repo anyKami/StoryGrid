@@ -163,6 +163,13 @@ test('关闭原生扫描时只取轻量匹配项，开启原生时调用宿主',
   const withoutNames = await scanStoryLore(ctx, scan, undefined,
     { ...input, messages: ['港口：查看船票'], plainMessages: ['查看船票'] }, async () => host);
   assert.equal(withoutNames.worldInfoString, '常驻');
+  const wrapped = await scanStoryLore({ ...ctx, getWorldInfoPrompt: (...args) => scan(...args) },
+    scan, undefined, input, async () => host);
+  assert.match(wrapped.worldInfoString, /常驻/);
+  const adapter = await scanStoryLore({ ...ctx, ...host }, scan, undefined, input, async () => {
+    throw Error('module unavailable');
+  });
+  assert.equal(adapter.worldInfoString,wrapped.worldInfoString);
   assert.equal(scans, 0);
   await scanStoryLore(ctx, scan, undefined, { ...input, native: true }, async () => host);
   assert.equal(scans, 1);
