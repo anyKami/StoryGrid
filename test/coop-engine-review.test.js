@@ -10,7 +10,7 @@ const tick = () => new Promise(setImmediate);
 const capsule = { title:'航灯', form:'合作', coreIssue:'灯具损坏', growthGoal:'共同承担责任',
   promptDirection:'检查航灯', boonIdea:'通行许可', requiresRelationship:false, beatPlan:['检查航灯','交接钥匙'] };
 
-function game({ event = false, postTurn = true, affinity = [] } = {}) {
+function game({ event = false, postTurn = true, affinity = [], saveVerification = 'smart' } = {}) {
   const ctx = { chatId:'port', chat:[{ mes:'开场' }] };
   const add = { type:'add', id:'phoebe', name:'菲碧', rankPlan:4, initialAffinity:event ? 30 : 12, createdAt:'2026-12-09' };
   append(ctx.chat[0], { kind:'coop', id:'roster', base:null, action:add });
@@ -21,7 +21,7 @@ function game({ event = false, postTurn = true, affinity = [] } = {}) {
     Object.assign(board.nodes.watch, { type:'coop', coop:Object.values(map.nodes).find(n => n.coop).coop });
   }
   append(ctx.chat[0], { kind:'start', id:'chapter', board });
-  const prefs = { ...DEFAULTS, postTurn };
+  const prefs = { ...DEFAULTS, postTurn, saveVerification };
   const verified = [], settled = [], errors = [];
   let seq = 0;
   const engine = createEngine({
@@ -58,9 +58,9 @@ function game({ event = false, postTurn = true, affinity = [] } = {}) {
   return { ctx, prefs, engine, verified, settled, turn, errors };
 }
 
-test('普通格位移必须核对，无更新的零分结算照常缓存', async () => {
+test('严格模式核对普通位移和非零好感，零分结算照常缓存', async () => {
   for (const affinity of [[], [{ id:'phoebe', delta:0, reason:'无互动' }], [{ id:'phoebe', delta:-1, reason:'拒绝交接' }]]) {
-    const g = game({ affinity });
+    const g = game({ affinity, saveVerification:'strict' });
     const reply = await g.turn('我去钟楼');
     assert.deepEqual(g.verified, affinity[0]?.delta ? ['turn', 'settle'] : ['turn']);
     assert.deepEqual(metadata(reply).ops.map(op => op.kind), ['turn', 'settle']);
@@ -70,8 +70,8 @@ test('普通格位移必须核对，无更新的零分结算照常缓存', async
   }
 });
 
-test('关闭普通楼后结算，踏入与留在羁绊格仍强核对，续写等待期间持续报告结算中', async () => {
-  const g = game({ event:true, postTurn:false });
+test('严格模式关闭普通楼后结算，踏入与留在羁绊格仍强核对，续写等待期间持续报告结算中', async () => {
+  const g = game({ event:true, postTurn:false, saveVerification:'strict' });
   await g.turn('我去钟楼');
   const reply = await g.turn('我接过钥匙。');
   assert.deepEqual(g.verified, ['turn','settle','turn','settle']);

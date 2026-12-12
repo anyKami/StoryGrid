@@ -1,9 +1,11 @@
-import { append, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, usableReply, tailAllowsSettlement, writeMetadata } from './state.js';
+import { append, beforeTurn, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, stripIllustrations, usableReply, tailAllowsSettlement, writeMetadata } from './state.js';
 import { playerAction, samePlayerAction } from './director.js';
 import { buildPrompt, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
+import { reachesCoopThreshold } from './coop-model.js';
+import { shouldVerifySave } from './types.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
 export function hasCompletedReply(ctx, reply, index) {
@@ -119,7 +121,7 @@ function relatedDraft(original, draft, destination) {
 }
 
 export function sameRoute(edge, selected) {
-  return !!edge && ['id', 'to', 'actionTitle', 'actionPrompt', 'opportunityCost', 'flavor']
+  return !!edge && ['id', 'to', 'actionPrompt', 'opportunityCost', 'flavor']
     .every(key => edge[key] === selected[key]);
 }
 export function createEngine({
@@ -147,12 +149,12 @@ export function createEngine({
   const lastUser = (chat) => chat.findLastIndex((m) => m.is_user && !m.is_system);
   // Host mounts use a per-chat transaction for ordinary writes too. Keep the
   // standalone engine atomic without imposing readback on zero-delta turns.
-  async function saveLocal(_ctx, reply, _index, op, user, turn) {
+  async function saveLocal(ctx, reply, _index, op, user, turn) {
     const swipe = reply.swipe_id, previous = metadata(reply);
     if (op) append(reply, op);
     if (turn) writeMetadata(reply, { turn });
     const branchId = metadata(reply).branchId;
-    const undoCache = user && op?.kind === 'settle' ? cacheSettlement(user, op) : null;
+    const undoCache = user && op?.kind === 'settle' ? cacheSettlement(user, op, ctx.chat) : null;
     try {
       if (await save() === false) throw Error('棋盘保存失败');
     } catch (error) {
@@ -230,9 +232,9 @@ export function createEngine({
     if (state.staleSettlement?.ambiguous) return null;
     const ownsRevision = commitTurn ? state.revision === entry.base && !state.staleSettlement :
       info.ops.slice(info.ops.findIndex(op => op.id === entry.op.id)).some(op => op.id === state.revision);
-    if (!ownsRevision || replayContext(ctx, index - 1).revision !== entry.base) return null;
+    if (!ownsRevision || beforeTurn(ctx.chat, index, ctx.chatMetadata, entry.op).revision !== entry.base) return null;
     return { entry, user, chatId: chatKey(ctx), reply, index, swipe: reply.swipe_id ?? 0,
-      operations: operationIds(reply), commitTurn };
+      operations: operationIds(reply), commitTurn, original: reply.mes };
   }
   async function intercept(type = 'normal', dryRun = false) {
     if (dryRun || type === 'dryRun') return;
@@ -335,7 +337,7 @@ export function createEngine({
   function beginSettlement(task, reply, index, savedTurn) {
     const { user, entry, chatId } = task;
     if (!entry.op || !director.settleReply) return;
-    const { board, revision } = replayContext(context());
+    const { board, revision, coop } = replayContext(context());
     const requiredForEvent = activeEvent(board);
     if (!settings().postTurn && !requiredForEvent) return;
     const base = entry.op.id,
@@ -376,9 +378,13 @@ export function createEngine({
           recheck: Boolean(task.operations),
         });
         if (!resolved || !current()) return;
-        const op = { kind: 'settle', id: uid(), base, text, ...resolved };
-        const verify = requiredForEvent || op.result.flags?.length || op.result.choices?.length ||
-          op.result.details?.length || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0);
+        const { archived, record } = resolved;
+        const op = { kind: 'settle', id: uid(), base, text, ...record };
+        const critical = reachesCoopThreshold(coop, op.result.coopAffinity) ||
+          archived || op.revisedDecision?.outcome;
+        const verify = shouldVerifySave(settings().saveVerification, critical,
+          requiredForEvent || op.result.flags?.length || op.result.choices?.length ||
+          op.result.details?.length || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
         phase = 'save';
         await persist(context(), reply, index, op, user);
@@ -419,7 +425,7 @@ export function createEngine({
       if (!task || task.chatId !== chatKey(ctx) || task.reply !== reply || task.index !== index ||
         (reply.swipe_id ?? 0) !== task.swipe || task.operations !== operationIds(reply) ||
         task.user !== ctx.chat[lastUser(ctx.chat.slice(0, index))] || !samePlayerAction(task.entry.input, task.user.mes) ||
-        replayContext(ctx, index - 1).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
+        beforeTurn(ctx.chat, index, ctx.chatMetadata, task.entry.op).revision !== task.entry.base || !hasCompletedReply(ctx, reply, index)) return;
       if (task.commitTurn) {
         // A failed stream has a user receipt but no committed turn yet. Completing that
         // same reply is its first successful delivery, not a second move.
@@ -448,9 +454,11 @@ export function createEngine({
     }
     const destination = before.board?.nodes[entry.op?.decision.target];
     const decision = entry.op?.decision;
-    const verify = activeEvent(before.board) || destination?.type === 'coop' ||
-      (decision && (decision.route !== 'stay' || decision.flags?.length || decision.choices?.length || decision.details?.length));
-    if (entry.op && !settings().postTurn && !verify) entry.op = { ...entry.op, postDisabled: true };
+    const event = activeEvent(before.board) || destination?.type === 'coop';
+    const verify = shouldVerifySave(settings().saveVerification, destination?.type === 'ending',
+      event || (decision && (decision.route !== 'stay' || decision.flags?.length ||
+        decision.choices?.length || decision.details?.length)));
+    if (entry.op && !settings().postTurn && !event) entry.op = { ...entry.op, postDisabled: true };
     const persist = (verify && persistSettlement) || persistOrdinary;
     if (entry.op && persist) {
       const swipe = reply.swipe_id, body = reply.mes;
@@ -461,7 +469,8 @@ export function createEngine({
           onPersistenceError(error);
           changed();
         }
-        return;
+        // Failed verification leaves the turn committed in memory.
+        if (!error?.unverified) return;
       }
       if (chatKey(context()) === task.chatId && context().chat[index] === reply &&
           reply.swipe_id === swipe && sameSettlementText(reply.mes, body)) {
@@ -504,6 +513,12 @@ export function createEngine({
       const c = context(), edited = c.chat[index];
       if (settlement && (edited === settlement.reply || edited === settlement.user))
         return settlement.current();
+      // appendFinal checks the exact reply, swipe, input and operation chain again.
+      if (continuation && continuation.chatId === chatKey(c) && edited === continuation.reply &&
+          index === continuation.index && (edited.swipe_id ?? 0) === continuation.swipe &&
+          operationIds(edited) === continuation.operations && usableReply(edited) &&
+          (sameSettlementText(edited.mes, continuation.original) ||
+           stripIllustrations(edited.mes).trim().startsWith(stripIllustrations(continuation.original).trim()))) return true;
       if (continuation && continuation.chatId === chatKey(c) && edited === continuation.user &&
           samePlayerAction(continuation.entry.input, edited.mes)) return true;
       if (inflight && inflight.chatId === chatKey(c) && edited === inflight.user &&

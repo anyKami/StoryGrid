@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mainConnection } from './fixture.js';
-import { requestJSON, parseJSON, endpoint, testConnection } from '../src/llm.js';
+import { requestJSON, parseJSON, endpoint, testConnection, listModels } from '../src/llm.js';
 import { createDirector, storyContext } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
 import { DEFAULTS } from '../src/types.js';
@@ -112,6 +112,56 @@ test('单对象 JSON，主连接、Profile 与独立兼容端点', async () => {
     /401/,
   );
 });
+test('独立 API 的额外参数仅合并到测试连接和正式裁判请求，留空与旧配置一致', async t => {
+  const s = { ...DEFAULTS, mode: 'custom', chatPreset: '', model: 'mock', url: 'https://example.test/v1' };
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(url, 'https://example.test/v1/chat/completions');
+    bodies.push(JSON.parse(opts.body));
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '{"ok":true}' } }] }) };
+  });
+  const base = {
+    model: 'mock', temperature: s.temperature, stream: false, messages: [{ role: 'user', content: '任务' }],
+  };
+  assert.equal(s.customParams, '');
+  for (const customParams of [undefined, '', '   ', '{}']) {
+    await requestJSON({}, { ...s, customParams }, '任务');
+    assert.deepEqual(bodies.pop(), base);
+  }
+  const extra = { top_p: 0.9, reasoning_effort: 'low', enable_thinking: false, extra: { stop: ['结尾'], seed: 0 } };
+  s.customParams = JSON.stringify(extra);
+  s.tokens = 256;
+  await requestJSON({}, s, '任务');
+  assert.deepEqual(bodies.pop(), { ...base, max_tokens: 256, ...extra });
+  await testConnection({}, s);
+  const probe = bodies.pop();
+  assert.match(probe.messages[0].content, /"ok":true/);
+  assert.deepEqual(probe, { ...base, max_tokens: 256, ...extra, messages: probe.messages });
+});
+
+test('独立 API 拒绝非法参数和保留字段，主连接、Profile 与读取模型均不受影响', async () => {
+  const s = { ...DEFAULTS, mode: 'custom', chatPreset: '', model: 'm', url: 'https://example.test/v1' };
+  let sent = 0;
+  const fetcher = async () => { sent++; };
+  for (const customParams of ['{', '[]', 'null', 'false', '1', '"x"', '{"nested":{"__proto__":{}}}']) {
+    await assert.rejects(requestJSON({}, { ...s, customParams }, '任务', fetcher), /自定义请求参数/);
+  }
+  for (const key of ['model', 'messages', 'stream', 'temperature', 'max_tokens']) {
+    const customParams = JSON.stringify({ [key]: null });
+    await assert.rejects(requestJSON({}, { ...s, customParams }, '任务', fetcher), new RegExp(key));
+  }
+  assert.equal(sent, 0);
+  s.customParams = '{';
+  assert.deepEqual(await listModels(s, undefined, async (url, options) => {
+    assert.equal(url, 'https://example.test/v1/models');
+    assert.equal(options.body, undefined);
+    return { ok: true, json: async () => ({ data: [{ id: 'm' }] }) };
+  }), ['m']);
+  await requestJSON(mainConnection(() => '{}'), { ...s, mode: 'main' }, '任务');
+  await requestJSON({ ConnectionManagerRequestService: { sendRequest: async () => '{}' } },
+    { ...s, mode: 'profile', profile: 'p' }, '任务');
+});
+
 test('裁判三种连接只加入当前预设启用的文本，支持指定预设和关闭', async () => {
   const make = content => ({
     prompts: [

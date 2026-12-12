@@ -201,12 +201,23 @@ export function normalizeLayers(value) {
   const count = Number(value);
   return Number.isInteger(count) && count >= 4 && count <= 20 ? count : 'medium';
 }
+export const SAVE_VERIFICATION = {
+  smart: '智能核对（默认）',
+  strict: '严格核对',
+  light: '轻量模式',
+};
+
+export function shouldVerifySave(mode, critical, strict) {
+  return mode !== 'light' && Boolean(critical || (mode === 'strict' && strict));
+}
+
 export const DEFAULTS = {
   enabled: true,
   floatingMap: true,
   hideFloatingPill: false,
   actionMode: 'draft',
   postTurn: true,
+  saveVerification: 'smart',
   coopTurns: 3,
   coopAutoSelect: true,
   coopIdleSettlement: false,
@@ -216,6 +227,7 @@ export const DEFAULTS = {
   url: '',
   key: '',
   model: '',
+  customParams: '',
   temperature: 0.5,
   timeout: 60,
   tokens: 0,

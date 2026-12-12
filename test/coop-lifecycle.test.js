@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mount } from '../index.js';
-import { createDirector } from '../src/director.js';
+import { prepareBoard } from '../src/board.js';
+import { createDirector, storyContext } from '../src/director.js';
 import { DEFAULTS } from '../src/types.js';
 import { notice } from '../src/dom.js';
-import { metadata, replay, append, resettlementReply } from '../src/state.js';
+import { metadata, replay, append, resettlementReply, writeMetadata } from '../src/state.js';
 import { applyCoopAction, COOP_THRESHOLDS, emptyCoop, exportCoop } from '../src/coop-model.js';
 import { generateChapterSkeleton } from '../src/mapgen.js';
 import { installDOM } from './dom-fixture.js';
-import { advance, detail, fixture, verdict } from './fixture.js';
+import { advance, detail, endingOutcome, fixture, verdict, wild } from './fixture.js';
 
 const capsule = (name='共同修灯') => ({ title:name, form:name, coreIssue:'如何分工', growthGoal:'互相信任',
   promptDirection:'安排现场合作', requiresRelationship:false, boonIdea:'同行凭据', beatPlan:['询问安排','完成交接'] });
@@ -24,7 +25,7 @@ function setup(t, director) {
   const events={};
   const ctx={chatId:'qa',chat:[{mes:'开场'}],extensionSettings:{storyGrid:{coopTurns:2}},
     setExtensionPrompt(){}, saveSettingsDebounced(){},saveChat:async()=>true,
-    eventTypes:{MESSAGE_RECEIVED:'received',MESSAGE_EDITED:'edit',MESSAGE_SWIPED:'swipe',CHAT_CHANGED:'changed'},eventSource:{on:(name,fn)=>{events[name]=fn;}}};
+    eventTypes:{GENERATION_STOPPED:'stopped',MESSAGE_RECEIVED:'received',MESSAGE_EDITED:'edit',MESSAGE_SWIPED:'swipe',CHAT_CHANGED:'changed'},eventSource:{on:(name,fn)=>{events[name]=fn;}}};
   const app=mount({context:()=>ctx,director});
   t.after(()=>{clearTimeout(notice.timer);delete globalThis.requestAnimationFrame;delete globalThis.cancelAnimationFrame;delete globalThis.storyGridInterceptor;});
   const state=()=>replay(ctx.chat, undefined, ctx.chatMetadata);
@@ -375,7 +376,7 @@ test('历史章间正文改写后可维护角色并开局，当前闲聊结算�
   assert.equal(h.state().coop.characters[id].name, '老看守');
 });
 
-test('普通主线有名单时仅实际好感变化读回聊天，空列表及全零不读回', async t => {
+test('智能模式主线好感仅在新触及门槛时读回，空列表、冻结和日常增减不读回', async t => {
   let id, affinity, readbacks = 0;
   const h = setup(t, {
     start: async () => fixture(), decide: async () => verdict('stay'),
@@ -392,7 +393,10 @@ test('普通主线有名单时仅实际好感变化读回聊天，空列表及�
   id = await h.add('看守', 1);
   await h.app.manual('start');
   for (const [rows, expected] of [[[], 0], [[{ id, delta: 0, reason: '例行问候' }], 0],
-    [[{ id, delta: 2, reason: '协力点灯' }], 1]]) {
+    [[{ id, delta: 2, reason: '协力点灯' }], 0],
+    [[{ id, delta: -1, reason: '失约' }], 0],
+    [[{ id, delta: 28, reason: '达到门槛' }], 1],
+    [[{ id, delta: 1, reason: '已冻结' }], 0]]) {
     affinity = rows;
     readbacks = 0;
     h.ctx.chat.push({ is_user: true, mes: '继续聊天。' });
@@ -404,7 +408,8 @@ test('普通主线有名单时仅实际好感变化读回聊天，空列表及�
     assert.deepEqual(metadata(reply).ops.map(op => op.kind), ['turn', 'settle']);
     assert.equal(readbacks, expected);
   }
-  assert.equal(h.state().coop.characters[id].affinity, 3);
+  assert.equal(h.state().coop.characters[id].affinity, 30);
+  assert.equal(h.state().coop.characters[id].locked, true);
 });
 
 test('中止开局须等当前胶囊落盘才释放操作锁，已存胶囊可复用', async t => {
@@ -655,7 +660,7 @@ async function deliverTurn(h, input, text) {
   return reply;
 }
 
-for (const update of ['action','cost','unchanged']) {
+for (const update of ['action','cost','title','unchanged']) {
   test('结算刷新后核对草稿和代价 · ' + update, async t => {
     let finish, chosen;
     const h = setup(t,{
@@ -670,16 +675,17 @@ for (const update of ['action','cost','unchanged']) {
     const {id,actionTitle,actionPrompt,opportunityCost} = old;
     const change = {id,actionTitle,actionPrompt,opportunityCost};
     if (update === 'action') Object.assign(change,{actionTitle:'缴费',actionPrompt:'我缴费。'});
+    if (update === 'title') change.actionTitle += '。';
     if (update === 'cost') change.opportunityCost = '耗尽所有钱币。';
     finish({flags:[],recap:'守卫说明通行规则',choices:[change]});
     await tick();
     const {board,revision} = h.state();
     assert.equal(board.edges[0].opportunityCost, change.opportunityCost);
     assert.equal(board.edges[0].actionPrompt, change.actionPrompt);
-    assert.equal(!!h.app.engine.selectedEdge(board, revision),update === 'unchanged');
+    assert.equal(!!h.app.engine.selectedEdge(board, revision),['unchanged','title'].includes(update));
     h.ctx.chat.push({is_user:true,mes:actionPrompt});
     await h.app.engine.intercept();
-    assert.equal(chosen?.id,update === 'unchanged' ? id : undefined);
+    assert.equal(chosen?.id,['unchanged','title'].includes(update) ? id : undefined);
   });
 }
 
@@ -835,11 +841,12 @@ test('后续建档失败不能移除此前开局待核对入口，核对不会�
   assert.equal(Object.keys(h.state().coop.characters).length,0);
 });
 
-test('宿主静默漏存含线索的零分结算时，回滚结算和缓存并保留补算资格',async t=>{
+test('严格模式宿主静默漏存含线索的零分结算时，回滚结算和缓存并保留补算资格',async t=>{
   const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
     settleReply:async()=>({flags:[{kind:'clue',id:'key',text:'发现钥匙'}],recap:'发现',coopAffinity:[]})});
   h.ctx.groupId='group';h.ctx.getRequestHeaders=()=>({});
   let disk;
+  h.ctx.extensionSettings.storyGrid.saveVerification='strict';
   h.ctx.saveChat=async()=>{
     if(metadata(h.ctx.chat.at(-1)).ops?.at(-1)?.kind!=='settle')disk=structuredClone(h.ctx.chat);
   };
@@ -962,4 +969,529 @@ test('章间纯插图、生成中的回复和未确认的中止片段不能计�
   h.ctx.streamingProcessor=null;
   await assert.rejects(h.app.manual('coopIdle'),/取消片段/);
   assert.equal(calls,0);
+});
+
+function countReads(t,h){
+  const reads=[];
+  Object.assign(h.ctx,{characterId:0,characters:[{name:'守卫',avatar:'guard.png'}],getRequestHeaders:()=>({})});
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(url,'/api/chats/get');
+    assert.equal(options.method,'POST');
+    reads.push(metadata(h.ctx.chat.at(-1)).ops.at(-1).kind);
+    return Response.json(h.ctx.chat);
+  });
+  return reads;
+}
+
+for (const mode of ['smart','strict','light']) {
+  test(mode+' 走格并更新线索与选项，开局、撤销和轻量保存失败',async t=>{
+    const h=setup(t,{start:async()=>fixture(),decide:async()=>advance(),
+      settleReply:async()=>({flags:[{kind:'clue',id:'bell',text:'钟声'}],recap:'抵达',
+        choices:[{id:'watch_gate',actionTitle:'开门',actionPrompt:'我推开门。'}]})});
+    assert.equal(h.ctx.extensionSettings.storyGrid.saveVerification,'smart');
+    h.ctx.extensionSettings.storyGrid.saveVerification=mode;
+    const reads=countReads(t,h);
+    await h.app.manual('start');
+    assert.deepEqual(reads.splice(0),mode==='light'?[]:['start']);
+    const reply=await deliverTurn(h,'去钟楼','钟声响起。');
+    assert.deepEqual(reads.splice(0),mode==='strict'?['turn','settle']:[]);
+    assert.equal(h.state().board.currentNodeId,'watch');
+    assert.ok(h.state().board.flags.some(f=>f.id==='bell'));
+    assert.equal(h.state().board.edges.find(e=>e.id==='watch_gate').actionTitle,'开门');
+    assert.deepEqual(metadata(reply).ops.map(op=>op.kind),['turn','settle']);
+    await h.app.manual('undo');
+    assert.deepEqual(reads.splice(0),mode==='light'?[]:['undo']);
+    h.ctx.saveChat=async()=>false;
+    await assert.rejects(h.app.manual('start'),/保存失败/);
+    assert.equal(metadata(reply).ops.at(-1).kind,'undo');
+    assert.deepEqual(reads,[]);
+  });
+}
+
+test('智能核对不读回奇招及日常结算，进入终点核对一次',async t=>{
+  const h=setup(t,{start:async()=>fixture(),decide:async b=>b.currentNodeId==='dock'?wild():
+    verdict('skip',{target:'beacon',recap:'登塔',details:[detail('beacon')],outcome:endingOutcome()}),
+    settleReply:async()=>({flags:[],recap:'海灯'})});
+  await h.app.manual('start');
+  const reads=countReads(t,h);
+  await deliverTurn(h,'绕路','经酒车进港');
+  assert.equal(h.state().board.currentNodeId,'cart');
+  assert.deepEqual(reads,[]);
+  await deliverTurn(h,'登塔','海灯重亮');
+  assert.equal(h.state().board.status,'completed');
+  assert.deepEqual(reads,['turn']);
+});
+
+test('智能核对章间好感新达门槛和羁绊归档，跳过普通闲聊、事件入场及中间拍',async t=>{
+  const h=setup(t,{
+    settleIdle:async()=>({coopAffinity:[{id,delta:1,reason:'交班'}]}),
+    prepareCoopCapsule:async()=>capsule(),
+    start:async opts=>{
+      const map=generateChapterSkeleton({layers:5,width:5,seed:5,coopSlots:opts.coopSlots});
+      const raw=fixture();
+      Object.assign(raw.nodes.watch,{type:'coop',coop:Object.values(map.nodes).find(n=>n.coop).coop});
+      return raw;
+    },
+    decide:async b=>b.currentNodeId==='dock'?advance():verdict('stay'),
+    settleReply:async b=>b.nodes.watch.coop.turnsPlayed?result:
+      {flags:[],recap:'商量',coopEvent:{progressed:true,completed:false}},
+  });
+  const reads=countReads(t,h);
+  const id=await h.add('守卫',28);
+  assert.deepEqual(reads.splice(0),['coop']);
+  h.ctx.extensionSettings.storyGrid.coopIdleSettlement=true;
+  await deliverTurn(h,'帮忙','道谢');
+  assert.deepEqual(reads,[]);
+  await deliverTurn(h,'守夜','交班');
+  assert.deepEqual(reads.splice(0),['coopIdle']);
+  assert.equal(h.state().coop.characters[id].locked,true);
+  await h.app.manual('start',{coopIds:[id]});
+  assert.deepEqual(reads.splice(0),['start']);
+  await deliverTurn(h,'钟楼','询问');
+  assert.deepEqual(reads,[]);
+  await deliverTurn(h,'愿意','合作');
+  assert.deepEqual(reads,['settle']);
+  assert.equal(h.state().coop.characters[id].rank,1);
+});
+
+test('智能模式自动结算失败后，主动补算仍核对存档',async t=>{
+  let attempts=0;
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
+    settleReply:async()=>{if(!attempts++)throw Error('断线');return {flags:[],recap:'重试成功'};}});
+  await h.app.manual('start');
+  const reads=countReads(t,h);
+  await deliverTurn(h,'等待','夜幕降临');
+  assert.deepEqual(reads,[]);
+  await h.app.manual('resettle');
+  assert.deepEqual(reads,['settle']);
+});
+
+for (const change of ['不变','改写','切换聊天']) {
+  test('读回超时后等待中的下一楼按原聊天和输入判路 · '+change,async t=>{
+    const judged=[];
+    const h=setup(t,{start:async()=>fixture(),decide:async(b,input)=>{
+      judged.push([input,b.currentNodeId]);
+      return verdict('stay');
+    }});
+    const id=await h.add('守卫',0);
+    await h.app.manual('start');
+    Object.assign(h.ctx,{groupId:'G',getRequestHeaders:()=>({})});
+    t.mock.timers.enable({apis:['setTimeout']});
+    let ready, signal;
+    const reading=new Promise(resolve=>{ready=resolve;});
+    t.mock.method(globalThis,'fetch',async(_url,opts)=>{
+      signal=opts.signal;
+      ready();
+      return {ok:true,json:()=>new Promise(()=>{})};
+    });
+    const save=h.app.manual('coop',{type:'edit',id,name:'船长'});
+    await reading;
+    const user={is_user:true,mes:'继续'};
+    h.ctx.chat.push(user);
+    const next=globalThis.storyGridInterceptor(null,0,null,'normal');
+    assert.deepEqual(judged,[]);
+    if(change==='改写')user.mes='另走';
+    if(change==='切换聊天')h.ctx.chatId='other';
+    t.mock.timers.tick(10000);
+    await assert.rejects(save,e=>e.unverified);
+    await next;
+    assert.ok(signal.aborted);
+    assert.deepEqual(judged,change==='不变'?[['继续','dock']]:[]);
+    assert.equal(!!metadata(user).receipt,change==='不变');
+    if(change==='不变'){
+      assert.equal(h.state().coop.characters[id].name,'船长');
+      h.app.map.open();
+      assert.ok([...document.body.descendants()].some(e=>e.textContent==='重新核对保存'));
+    }
+  });
+}
+
+test('旧的重复 postCache 随下一次正常结算清理，保存失败还原，不触碰正文、Swipe、回放和备份',async t=>{
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
+    settleReply:async(_board,text)=>({recap:text,flags:[]})});
+  await h.app.manual('start');
+  const first=await deliverTurn(h,'守灯','一起守灯。');
+  const user=h.ctx.chat[1];
+  const backup=structuredClone(h.ctx.chat);
+  const baseline=h.state();
+  const original=structuredClone(metadata(user));
+  let disk;
+  h.ctx.saveChat=async()=>{
+    disk=structuredClone(h.ctx.chat);
+    return metadata(h.ctx.chat.at(-1)).ops?.at(-1)?.kind!=='settle';
+  };
+  await deliverTurn(h,'交班','天亮了。');
+  assert.equal(metadata(disk[1]).postCache,undefined);
+  assert.deepEqual(metadata(user),original);
+  assert.equal(metadata(h.ctx.chat[3]).postCache,undefined);
+  h.ctx.saveChat=async()=>{disk=structuredClone(h.ctx.chat);};
+  await h.app.manual('resettle');
+  assert.equal(metadata(disk[1]).postCache,undefined);
+  assert.equal(metadata(user).postCache,undefined);
+  assert.deepEqual(metadata(user).receipt,original.receipt);
+  assert.equal(metadata(disk[3]).postCache.text,'天亮了。');
+  assert.deepEqual(first,backup[2]);
+  assert.deepEqual(replay(disk,2),baseline);
+  assert.deepEqual(metadata(backup[1]),original);
+});
+
+test('严格模式自动移动读回超时，已发送的新行动仍基于保留的棋子位置判路',async t=>{
+  const positions=[];
+  const h=setup(t,{start:async()=>fixture(),decide:async b=>{
+    positions.push(b.currentNodeId);
+    return b.currentNodeId==='dock'?advance():verdict('stay');
+  },settleReply:async()=>({flags:[],recap:'钟楼'})});
+  await h.app.manual('start');
+  h.ctx.extensionSettings.storyGrid.saveVerification='strict';
+  Object.assign(h.ctx,{groupId:'G',getRequestHeaders:()=>({})});
+  t.mock.timers.enable({apis:['setTimeout']});
+  let ready;
+  const reading=new Promise(resolve=>{ready=resolve;});
+  t.mock.method(globalThis,'fetch',async()=>{ready();return new Promise(()=>{});});
+  h.ctx.chat.push({is_user:true,mes:'赴约'});
+  await globalThis.storyGridInterceptor(null,0,null,'normal');
+  h.ctx.chat.push({mes:'来到钟楼。'});
+  const first=h.events.received(2,'normal');
+  await reading;
+  h.ctx.chat.push({is_user:true,mes:'询问守卫'});
+  const next=globalThis.storyGridInterceptor(null,0,null,'normal');
+  assert.deepEqual(positions,['dock']);
+  t.mock.timers.tick(10000);
+  await Promise.all([first,next]);
+  assert.deepEqual(positions,['dock','watch']);
+  assert.equal(metadata(h.ctx.chat[3]).receipt.base,metadata(h.ctx.chat[2]).turn.op.id);
+  assert.equal(h.state().board.currentNodeId,'watch');
+});
+
+test('严格模式普通留格仅更新摘要时不额外下载聊天',async t=>{
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
+    settleReply:async()=>({flags:[],recap:'等候'})});
+  await h.app.manual('start');
+  h.ctx.extensionSettings.storyGrid.saveVerification='strict';
+  const reads=countReads(t,h);
+  const reply=await deliverTurn(h,'稍候','静静等候。');
+  assert.deepEqual(metadata(reply).ops.map(op=>op.kind),['turn','settle']);
+  assert.deepEqual(reads,[]);
+});
+
+const byLabel = label => [...document.body.descendants()].find(n => n.textContent === label);
+
+for (const failure of ['false','throw','missing','timeout']) {
+  test('章间首次失败可跨角色维护与 Swipe 左移重试 · '+failure, async t => {
+    let fail = true, calls = 0;
+    const h = setup(t, { settleIdle: async () => {
+      calls++;
+      if (fail && failure === 'timeout') throw Error('模型超时');
+      return {coopAffinity:[{id,delta:2,reason:'交班'}]};
+    }});
+    const id = await h.add('凯特',28);
+    h.ctx.extensionSettings.storyGrid.coopIdleSettlement = true;
+    const r = {mes:'道谢',swipe_id:1,swipes:['道谢','道谢'],swipe_info:[{},{}]};
+    h.ctx.chat.push({is_user:true,mes:'守灯'}, r);
+    const disk = structuredClone(h.ctx.chat);
+    Object.assign(h.ctx,{groupId:'g',getRequestHeaders:()=>({}),saveChat:async()=>{
+      if (fail && failure === 'throw') throw Error('保存失败');
+      return !fail || failure !== 'false';
+    }});
+    t.mock.method(globalThis,'fetch',async()=>Response.json(fail ? disk : h.ctx.chat));
+    h.app.map.open();
+    await h.events.received(2,'normal');
+    const retry = () => { h.app.render(); return byLabel('重试章间好感结算'); };
+    assert.equal(h.state().coop.characters[id].affinity,28);
+    assert.ok(retry());
+    fail = false;
+    await h.add('同伴',0);
+    assert.ok(retry());
+    r.swipe_id = 0; r.extra = {}; h.events.swipe();
+    assert.equal(retry(),undefined);
+    r.swipes.shift(); r.swipe_info.shift(); r.extra = structuredClone(r.swipe_info[0].extra);
+    h.events.swipe();
+    retry().click(); await tick();
+    assert.equal(calls,2);
+    assert.equal(h.state().coop.characters[id].affinity,30);
+    assert.equal(metadata(r).ops.filter(op=>op.kind==='coopIdle').length,1);
+    assert.equal(retry(),undefined);
+  });
+}
+
+test('后续读回只清除已证实补存的旧警告，不为清理额外下载聊天', async t => {
+  const h = setup(t,{start:async()=>fixture()});
+  let reads = 0;
+  Object.assign(h.ctx,{groupId:'g',getRequestHeaders:()=>({})});
+  t.mock.method(globalThis,'fetch',async()=>{
+    if (++reads === 1) return new Response('',{status:503});
+    const disk = structuredClone(h.ctx.chat);
+    if (reads < 4) disk[0].extra.storyGridMap.ops = disk[0].extra.storyGridMap.ops.filter(op=>op.kind!=='start');
+    return Response.json(disk);
+  });
+  await assert.rejects(h.app.manual('start'),e=>e.unverified);
+  h.app.map.open();
+  byLabel('重新核对保存').click(); await tick();
+  const warning = () => [...document.body.descendants()].some(n=>/已核对服务器/.test(n.textContent));
+  assert.ok(warning());
+  await h.add('凯特',0);
+  assert.ok(warning());
+  await h.add('同伴',0);
+  assert.equal(warning(),false);
+  assert.equal(reads,4);
+});
+
+for (const mode of ['reload','swipe']) {
+  test('中止续写后仍需确认片段 · '+mode,async t=>{
+    const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
+      settleReply:async()=>({flags:[],recap:'到达'})});
+    await h.app.manual('start');
+    const r={mes:'到达。',swipe_id:0,swipe_info:[{}],swipes:['到达。']};
+    h.ctx.chat.push({is_user:true,mes:'走'});
+    await h.app.engine.intercept();
+    h.ctx.chat.push(r);
+    await h.events.received(2,'normal'); await tick();
+    await h.app.engine.intercept('continue');
+    r.mes=r.swipes[0]='到达。他正要';
+    h.ctx.streamingProcessor={messageId:2,isStopped:true,isFinished:false};
+    await h.events.received(2,'appendFinal');
+    h.ctx.streamingProcessor=null;
+    if(mode==='reload'){
+      h.ctx.chat=structuredClone(h.ctx.chat); h.events.changed();
+    } else {
+      r.swipe_id=1; r.extra={}; r.swipe_info.push({}); r.mes=r.swipes[1]='B正文'; r.send_date='later';
+      h.events.swipe(); await h.app.engine.intercept('swipe');
+      await h.events.received(2,'swipe'); await tick();
+      assert.equal(metadata(r).ops.at(-1).kind,'settle');
+      r.swipe_id=0; r.extra=structuredClone(r.swipe_info[0].extra); r.mes=r.swipes[0]; h.events.swipe();
+    }
+    let confirmations=0;
+    const old=globalThis.confirm;
+    t.after(()=>{if(old)globalThis.confirm=old;else delete globalThis.confirm;});
+    globalThis.confirm=()=>{confirmations++;return false;};
+    await assert.rejects(h.app.manual('resettle'),/取消片段/);
+    assert.equal(confirmations,1);
+    assert.equal(metadata(h.ctx.chat[2]).ops.length,2);
+  });
+}
+
+for (const swipe of [true,false]) {
+  test('严格核对拦截旧正文同一位移 ID 的静默漏存 · swipe='+swipe,async t=>{
+    const h=setup(t,{start:async()=>fixture(),decide:async()=>advance(),
+      settleReply:async(b,text)=>({flags:[],recap:text})});
+    h.ctx.extensionSettings.storyGrid.saveVerification='strict';
+    await h.app.manual('start');
+    const reply=mes=>({mes,...swipe&&{swipe_id:0,swipes:[mes],swipe_info:[{}]}});
+    h.ctx.chat.push({is_user:true,mes:'走'});
+    await h.app.engine.intercept();
+    h.ctx.chat.push(reply('旧正文')); await h.events.received(2,'normal'); await tick();
+    const disk=structuredClone(h.ctx.chat);
+    Object.assign(h.ctx,{groupId:'g',getRequestHeaders:()=>({})});
+    t.mock.method(globalThis,'fetch',async()=>Response.json(disk));
+    h.ctx.chat.pop(); await h.app.engine.intercept('regenerate');
+    h.ctx.chat.push(reply('新正文')); await h.events.received(2,'regenerate'); await tick();
+    assert.equal(h.state().board.currentNodeId,'dock');
+    assert.equal(metadata(h.ctx.chat[1]).postCache.text,'旧正文');
+  });
+}
+
+test('备注及别名仅严格模式回读，改主名仍核对，Coop 设置单次绘制只回放一次',async t=>{
+  const h=setup(t,{});
+  const reads=countReads(t,h);
+  const id=await h.add('凯特',0);
+  await h.app.manual('coop',{type:'edit',id,name:'凯特',notes:'值守',aliases:['小凯']});
+  assert.deepEqual(reads,['coop']);
+  await h.app.manual('coop',{type:'edit',id,name:'守卫'});
+  h.ctx.extensionSettings.storyGrid.saveVerification='strict';
+  await h.app.manual('coop',{type:'edit',id,name:'守卫',notes:'守灯'});
+  assert.deepEqual(reads,['coop','coop','coop']);
+  let replays=0;
+  h.ctx.chatMetadata={get storyGridCoopOps(){replays++;return [];}};
+  h.app.map.open('coop','settings');
+  replays=0; h.app.render();
+  assert.equal(replays,1);
+});
+
+for(const ending of [true,false]) {
+  test('仅由末楼位移选定前楼结算时可续写和重判 · ending='+ending,async t=>{
+    let calls=0;
+    const h=setup(t,{start:async()=>fixture(),
+      decide:async(b,i)=>i==='再走'&&ending ? verdict('skip',{target:'beacon',recap:'到达',
+        details:[detail('beacon')],outcome:endingOutcome()}) : verdict('stay'),
+      settleReply:async()=>({flags:[],recap:'进度'+(++calls)})});
+    await h.app.manual('start');
+    const first=await deliverTurn(h,'走','桥。\n[igs-img:1]\n门。');
+    const other=structuredClone(metadata(first).ops.at(-1));
+    other.id='other'; other.text='[igs-img:1]\n桥。\n门。'; other.result.recap='另一版';
+    append(first,other);
+    const last=await deliverTurn(h,'再走','第二楼');
+    first.mes='桥。\n门。\n[igs-img:1]';
+    assert.equal(h.state().staleSettlement,null);
+    assert.equal(replay(h.ctx.chat,3).staleSettlement.ambiguous,true);
+    await h.app.engine.intercept('continue');
+    last.mes+='续写。\n[igs-img:2]';
+    h.events.edit(4);
+    await h.events.received(4,'appendFinal'); await tick();
+    assert.equal(calls,3);
+    assert.equal(h.state().staleSettlement,null);
+    last.mes+='改写。';
+    await h.app.manual('resettle');
+    assert.equal(h.state().staleSettlement,null);
+    assert.equal(h.state().board.currentNodeId,ending?'beacon':'dock');
+    assert.equal(replay(h.ctx.chat,3).staleSettlement.ambiguous,true);
+  });
+}
+
+test('等待开局落盘时只清除附加回忆仍能判路，改动玩家行动则停止', async t=>{
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay')});
+  for(const changed of [false,true]){
+    let release;
+    h.ctx.saveChat=()=>new Promise(resolve=>{release=resolve;});
+    const starting=h.app.manual('start');
+    await tick();
+    const msg={is_user:true,mes:'<本轮用户输入>行动</本轮用户输入>\n回忆'};
+    h.ctx.chat.push(msg);
+    const waiting=globalThis.storyGridInterceptor([],null,null,'normal');
+    msg.mes=changed?'<本轮用户输入>改道</本轮用户输入>':'<本轮用户输入>行动</本轮用户输入>';
+    h.events.edit(1);
+    h.ctx.saveChat=async()=>true;
+    release(true); await starting; await waiting;
+    assert.equal(!!metadata(msg).receipt,!changed);
+    h.ctx.chat.pop(); h.events.changed();
+  }
+});
+
+for(const mode of ['off','edit','optional']) {
+  test('区分主动免结算和实际漏算 · '+mode,async t=>{
+    let calls=0;
+    const h=setup(t,{start:async()=>fixture(),decide:async(b,i,e,refresh)=>verdict(refresh?'refresh':'stay'),
+      settleReply:async()=>{calls++;throw Error('超时');}});
+    await h.app.manual('start');
+    const s=h.ctx.extensionSettings.storyGrid;
+    s.postTurn=mode!=='optional';
+    const r=await deliverTurn(h,'走','到达。');
+    if(mode==='optional'){
+      s.postTurn=true;
+      h.app.map.open();
+      assert.ok(byLabel('补结算本楼'));
+      await h.app.manual('refresh');
+      assert.equal(calls,0);
+    } else {
+      if(mode==='off')s.postTurn=false;
+      else r.mes='[igs-img:1]';
+      await assert.rejects(h.app.manual('refresh'),/补结算本楼/);
+      r.mes='到达。'; s.postTurn=true;
+      assert.equal(metadata(r).ops.length,1);
+    }
+  });
+}
+
+for(const choice of ['先补判','放弃补判并继续','取消']){
+  test('未判路的羁绊末楼由玩家决定是否放弃补判 · '+choice,async t=>{
+    let calls=0;
+    const h=setup(t,{
+      prepareCoopCapsule:async()=>({...capsule(),requiresRelationship:true}),
+      start:async({coopSlots})=>{
+        const map=generateChapterSkeleton({layers:5,width:5,seed:4,coopSlots});
+        const board=fixture();
+        Object.assign(board.nodes.watch,{type:'coop',coop:Object.values(map.nodes).find(n=>n.coop).coop});
+        return board;
+      },
+      decide:async()=>{calls++;return verdict('stay');},
+      settleReply:async()=>({flags:[],recap:'一起值守',coopEvent:{progressed:false,completed:false},
+        coopAffinity:[{id:kate,delta:2,reason:'交班'}]}),
+    });
+    const id='phoe',kate=await prepareConfirmation(h,4,id,'我接过钥匙。');
+    const r={mes:'一起值守。'};
+    h.ctx.chat.push({is_user:true,mes:'回应'},r);
+    writeMetadata(r,{turn:{base:h.state().revision,input:'回应',op:null,prompt:''}});
+    for(const type of ['confirm','reconsider','regenerate','archive','fail'])
+      await assert.rejects(h.app.manual('coop',{type,id,relationship:'lover'}),/补判/);
+    h.app.map.open('coop','event');
+    byLabel('确认为恋人').click();
+    assert.equal(calls,0);
+    byLabel(choice).click();
+    await tick();
+    assert.equal(calls,choice==='先补判'?1:0);
+    assert.equal(h.state().coop.characters[kate].affinity,choice==='先补判'?4:2);
+    assert.deepEqual((metadata(r).ops??[]).map(op=>op.kind),
+      choice==='先补判'?['turn','settle']:choice==='取消'?[]:['coop']);
+  });
+}
+
+test('中止信号先到且收楼前流对象已释放，不自动计算半句好感',async t=>{
+  let calls=0;
+  const h=setup(t,{settleIdle:async()=>{calls++;return {coopAffinity:[]};}});
+  await h.add('守卫',0);
+  h.ctx.extensionSettings.storyGrid.coopIdleSettlement=true;
+  h.ctx.chat.push({is_user:true,mes:'问候'},{mes:'我也要'});
+  h.ctx.streamingProcessor={messageId:2,isStopped:true,isFinished:false};
+  h.events.stopped();
+  h.ctx.streamingProcessor=null;
+  await h.events.received(2,'normal');
+  assert.equal(calls,0);
+});
+
+test('无效棋盘更新先于额外好感请求被拒绝', async ()=>{
+  let calls=0;
+  const dir=createDirector(()=>({chat:[]}),()=>DEFAULTS,async()=>{
+    calls++;
+    return {flags:[],recap:'值守',choices:[{id:'watch_gate',actionTitle:'去',actionPrompt:'去'}]};
+  });
+  const roster=applyCoopAction(emptyCoop(),{type:'add',id:'kate',name:'凯特',rankPlan:4,createdAt:'today'});
+  await assert.rejects(dir.settleReply(prepareBoard(fixture()),'正文',new AbortController().signal,roster),/直连路线/);
+  assert.equal(calls,1);
+});
+
+test('仅提供只读世界书适配器时也可读取故事上下文', async ()=>{
+  const ctx={chat:[{mes:'事件'}],getSortedEntries:async()=>[{constant:true,content:'只读条目'}],
+    getWorldInfoSettings:()=>({world_info_depth:1})};
+  const result=await storyContext(ctx,{...DEFAULTS,lore:true,nativeLoreScan:false});
+  assert.equal(result.lore,'只读条目');
+});
+
+test('重新加载已同步的服务器版本清掉旧失败提示，单纯开关地图不能消除',async t=>{
+  const h=setup(t,{start:async()=>fixture()});
+  Object.assign(h.ctx,{groupId:'g',getRequestHeaders:()=>({})});
+  let reads=0;
+  const disk=structuredClone(h.ctx.chat);
+  t.mock.method(globalThis,'fetch',async()=>++reads===1?new Response('',{status:503}):Response.json(disk));
+  await assert.rejects(h.app.manual('start'),e=>e.unverified);
+  h.app.map.open();
+  byLabel('重新核对保存').click(); await tick();
+  const warning=()=>[...document.body.descendants()].some(n=>/已核对服务器/.test(n.textContent));
+  h.app.map.close(); h.app.map.open();
+  assert.ok(warning());
+  h.ctx.chat=disk; h.events.changed(); h.app.render();
+  assert.equal(warning(),false);
+  assert.equal(reads,2);
+});
+
+test('续写中途实质替换原文仍中止旧任务',async t=>{
+  let calls=0;
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
+    settleReply:async()=>({flags:[],recap:'进度'+(++calls)})});
+  await h.app.manual('start');
+  const r=await deliverTurn(h,'走','到达。');
+  await h.app.engine.intercept('continue');
+  r.mes='留在原地。'; h.events.edit(2);
+  await h.events.received(2,'appendFinal'); await tick();
+  assert.equal(calls,1);
+  assert.ok(h.state().staleSettlement);
+});
+
+test('智能核对不为模型提前声称完成的第一拍下载存档',async t=>{
+  const h=setup(t,{
+    prepareCoopCapsule:async()=>capsule(),
+    start:async({coopSlots})=>{
+      const map=generateChapterSkeleton({layers:5,width:5,seed:4,coopSlots});
+      const board=fixture();
+      Object.assign(board.nodes.watch,{type:'coop',coop:Object.values(map.nodes).find(n=>n.coop).coop});
+      return board;
+    },
+    decide:async()=>advance(),settleReply:async()=>result,
+  });
+  const id=await h.add('菲碧');
+  await h.app.manual('start',{coopIds:[id]});
+  const reads=countReads(t,h);
+  await deliverTurn(h,'钟楼','第一拍');
+  const c=h.state().board.nodes.watch.coop;
+  assert.equal(c.status,'active');
+  assert.equal(c.turnsPlayed,1);
+  assert.deepEqual(reads,[]);
 });

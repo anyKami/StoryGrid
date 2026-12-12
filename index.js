@@ -1,12 +1,12 @@
-import { DEFAULTS, GENRES, check, normalizeLayers } from './src/types.js';
+import { DEFAULTS, GENRES, SAVE_VERIFICATION, check, normalizeLayers, shouldVerifySave } from './src/types.js';
 import { createDirector, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
-import { append, cacheSettlement, metadata, operationId, replay, resettlementReply, unsettledReply, rollbackOperation, sameSettlementText, usableReply, writeMetadata } from './src/state.js';
+import { append, cacheSettlement, metadata, operationId, replay, resettlementReply, unsettledReply, unsettledTurn, rollbackOperation, sameSettlementText, usableReply, writeMetadata } from './src/state.js';
 import { settleText, settlementKey, withPlayerResponse } from './src/settlement.js';
 import { buildPrompt } from './src/prompt.js';
 import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
-import { applyAffinity, applyCoopAction, exportCoop, importCoop } from './src/coop-model.js';
+import { applyAffinity, applyCoopAction, exportCoop, importCoop, reachesCoopThreshold } from './src/coop-model.js';
 import { getPromptWorldbookStatus, syncPromptWorldbook } from './src/prompt-worldbook.js';
 import { applyCoopControl } from './src/transitions.js';
 import { createMap } from './src/ui-map.js';
@@ -15,7 +15,7 @@ import { renderSettings } from './src/ui-settings.js';
 import { resolveHostModule } from './src/main-request.js';
 import { endpoint, testConnection, listModels, withDeadline } from './src/llm.js';
 import { chatPresetList } from './src/presets.js';
-import { el, notice, judgeError } from './src/dom.js';
+import { button, el, notice, judgeError } from './src/dom.js';
 
 // saveChatConditional in SillyTavern may resolve even when the server refused
 // the write. Check the original chat and swipe, including after navigation.
@@ -27,7 +27,7 @@ function saveTarget(ctx, index, swipe, id, rosterLocation, branchId) {
   };
   return target && ctx.getRequestHeaders ? { group, target, index, swipe, id, rosterLocation, branchId } : null;
 }
-async function verifySaved(ctx, { group, target, index, swipe, id, rosterLocation, branchId }) {
+async function readSaved(ctx, { group, target }) {
   let file;
   try {
     file = await withDeadline(async signal => {
@@ -45,18 +45,22 @@ async function verifySaved(ctx, { group, target, index, swipe, id, rosterLocatio
     error.unverified = true;
     throw error;
   }
+  return file;
+}
+function containsWrite(file, { index, swipe, id, rosterLocation, branchId, body }) {
   const first = file[0];
   const hasHeader = first && (first.chat_metadata !== undefined ||
     (first.mes === undefined && (first.user_name !== undefined || first.character_name !== undefined)));
   if (rosterLocation) {
     const savedRoster = rosterLocation === 'header' ? first?.chat_metadata : file[hasHeader ? 1 : 0];
-    check(savedRoster?.storyGridCoopOps?.some(op => op.id === id), '存档未写入本次角色维护操作');
-    return;
+    return savedRoster?.storyGridCoopOps?.some(op => op.id === id);
   }
   const message = file[index + (hasHeader ? 1 : 0)];
   const branch = branchId && message?.swipe_info?.find(row => row?.extra?.storyGridMap?.branchId === branchId);
   const record = branch?.extra.storyGridMap ?? metadata({ ...message, swipe_id: swipe });
-  check((!branchId || record.branchId === branchId) && record.ops?.some(op => op.id === id), '存档未写入本次棋盘操作');
+  // Regeneration can reuse the original turn id on a legacy, unbranched message.
+  return (!branchId || record.branchId === branchId) && (body === undefined || sameSettlementText(body, message?.mes)) &&
+    record.ops?.some(op => op.id === id);
 }
 
 export function mount({ context, director: substitute, connectionTest, loadModels = listModels }) {
@@ -71,6 +75,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },
     recommendChapters: typeof hostSettings.storyGrid?.recommendChapters === 'boolean'
       ? hostSettings.storyGrid.recommendChapters : DEFAULTS.recommendChapters,
+    saveVerification: Object.hasOwn(SAVE_VERIFICATION, hostSettings.storyGrid?.saveVerification)
+      ? hostSettings.storyGrid.saveVerification : DEFAULTS.saveVerification,
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };
   const settings = () => hostSettings.storyGrid;
@@ -94,36 +100,58 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const key = owner(context());
     return [...(pendingChecks.get(key) ?? []), saveDiagnostics.get(key)].filter(Boolean);
   }
+  // Reuse an already downloaded snapshot. Never dismiss unrelated pending checks.
+  function reconcileMissing(key, file, reloaded = false) {
+    const entries = pendingChecks.get(key);
+    if (!entries) return;
+    // After a reload the rejected write may already be absent locally as well.
+    const remaining = entries.filter(row => {
+      if (!row.confirmedMissing) return true;
+      const present = containsWrite(file, row.target);
+      return reloaded ? present : !present;
+    });
+    if (remaining.length) pendingChecks.set(key, remaining);
+    else pendingChecks.delete(key);
+  }
   async function recheckSave(pending) {
     const ctx = context(), key = owner(ctx);
     const active = () => pendingChecks.get(key)?.includes(pending);
     check(!savingChats.has(key), '请先等待保存完成');
     check(active() && ctx.getRequestHeaders, '当前没有可重新核对的写入');
-    let missing;
-    try {
-      await verifySaved(ctx, pending.target);
-    } catch (error) {
-      if (error?.unverified) throw error;
-      missing = error;
-    }
+    const file = await readSaved(ctx, pending.target);
+    const missing = !containsWrite(file, pending.target);
     check(key === owner(context()) && active() && !savingChats.has(key),
       '聊天或保存状态已改变，请重新核对');
     if (missing) {
       pending.confirmedMissing = true;
-      pending.message = missing.message;
+      pending.message = '存档未写入本次操作';
     } else {
       const remaining = pendingChecks.get(key).filter(row => row !== pending);
       if (remaining.length) pendingChecks.set(key, remaining);
       else pendingChecks.delete(key);
     }
+    reconcileMissing(key, file);
     render();
     return !missing;
   }
   const idleRetries = new Map();
-  const stopped = new WeakMap();
+  // One message object may host many swipes, or be replaced on chat reload.
+  const stopped = new Map();
+  function branchKey(ctx, index, reply) {
+    return JSON.stringify([owner(ctx), index, metadata(reply).branchId ?? (reply?.swipe_id ?? 0)]);
+  }
   function rememberStop(ctx, index) {
     const reply = ctx.chat[index];
-    if (usableReply(reply)) stopped.set(reply, { swipe: reply.swipe_id, text: reply.mes });
+    if (!usableReply(reply)) return;
+    const key = branchKey(ctx, index, reply);
+    stopped.set(key, { date: reply.send_date, text: reply.mes });
+    if (stopped.size > 64) stopped.delete(stopped.keys().next().value);
+  }
+  function isPartial(ctx, index, reply) {
+    const entry = stopped.get(branchKey(ctx, index, reply));
+    // The host can replace send_date when displaying a different swipe.
+    return entry && (metadata(reply).branchId || entry.date === reply.send_date) &&
+      sameSettlementText(entry.text, reply.mes);
   }
   let map,
     manualRequest = null,
@@ -132,6 +160,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     resettleFeedback = null,
     automaticSettlementFailure = null,
     settlingEdit = null,
+    waitingInput = null,
     recommendRequest = null,
     recommendRevision = 0,
     probe = null,
@@ -181,10 +210,15 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       branchId = metadata(anchor).branchId;
       if (turn) writeMetadata(anchor, { turn });
       if (settlement) append(anchor, settlement);
-      if (user && last.kind === 'settle') undoCache = cacheSettlement(user, last);
-      if (verify) readback = saveTarget(ctx, index, swipe, last.id, rosterLocation, branchId);
+      if (user && last.kind === 'settle') undoCache = cacheSettlement(user, last, ctx.chat);
+      if (verify && settings().saveVerification !== 'light') readback = saveTarget(ctx, index, swipe, last.id, rosterLocation, branchId);
+      if (readback && turn && !branchId && last.kind === 'turn') readback.body = anchor.mes;
       check(await ctx.saveChat() !== false, '棋盘保存失败');
-      if (readback) await verifySaved(ctx, readback);
+      if (readback) {
+        const file = await readSaved(ctx, readback);
+        reconcileMissing(chatId, file);
+        check(containsWrite(file, readback), rosterLocation ? '存档未写入本次角色维护操作' : '存档未写入本次棋盘操作');
+      }
       saveDiagnostics.delete(chatId);
     } catch (error) {
       unverified = Boolean(error?.unverified);
@@ -207,7 +241,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       throw error;
     } finally {
       savingChats.delete(chatId);
-      release(!unverified);
+      // A readback timeout keeps the in-memory revision. The next turn uses
+      // that revision after the same identity checks as a verified save.
+      release();
     }
   }
   function owner(ctx) {
@@ -232,7 +268,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       check(context().chatId, '请先打开聊天');
       return exportCoop(state().coop, owner(context()));
     }
-    return manual('coop', action);
+    return manual('coop', action, undefined, askSkipped);
   }
   function report(error) {
     notice(error?.message || String(error));
@@ -286,7 +322,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
     return JSON.stringify([
       chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
-      s.mode, customUrl, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars,
+      s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars,
     ]);
   }
   async function recommend(options, signal) {
@@ -327,14 +363,14 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   }
   function settlementCandidate(chat, snapshot) {
     if (canResettle(chat, snapshot)) return 'stale';
-    const { board } = snapshot;
-    if (typeof director.settleReply === 'function' &&
-        (settings().postTurn || board?.nodes[board.currentNodeId]?.coop?.status === 'active') &&
-        unsettledReply(chat, snapshot)) return 'missing';
+    if (typeof director.settleReply === 'function' && usableReply(chat.at(-1))) {
+      const turn = unsettledTurn(chat, snapshot);
+      if (turn) return turn.postDisabled ? 'optional' : 'missing';
+    }
     return null;
   }
   function idleRetryKey(ctx, reply) {
-    return JSON.stringify([owner(ctx), ctx.chat.length, reply?.swipe_id ?? 0]);
+    return branchKey(ctx, ctx.chat.length - 1, reply);
   }
   function idleRetry(ctx, reply, base) {
     const row = idleRetries.get(idleRetryKey(ctx, reply));
@@ -362,16 +398,40 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
     const candidate = settlementCandidate(chat, snapshot);
     if (!feedback?.pending && !candidate) return null;
-    const missing = candidate === 'missing' || feedback?.missing === true;
+    const missing = candidate === 'missing' || candidate === 'optional' || feedback?.missing === true;
     return {
       action: () => resettleHere(reply),
       pending: !!feedback?.pending || engine.settlingReply(reply) ||
         (missing && (generating || savingChats.has(chatId))),
       feedback,
+      optional: candidate === 'optional',
       missing,
     };
   }
-  async function manual(kind, options, signal) {
+  let cancelSkipped;
+  function askSkipped() {
+    cancelSkipped?.();
+    const modal = document.querySelector('#sg-board-modal[open]');
+    const box = el('div', 'recovery');
+    box.setAttribute('role', 'alertdialog');
+    return new Promise(resolve => {
+      const finish = choice => {
+        modal?.removeEventListener('close', cancel);
+        box.remove();
+        cancelSkipped = null;
+        resolve(choice);
+      };
+      const cancel = () => finish('cancel');
+      cancelSkipped = cancel;
+      modal?.addEventListener('close', cancel);
+      box.append(el('strong', null, '本楼跳过了裁判，继续操作将无法再补判。'),
+        button('先补判', () => finish('retry'), 'primary'),
+        button('放弃补判并继续', () => finish('discard')),
+        button('取消', cancel));
+      (modal ?? document.body).append(box);
+    });
+  }
+  async function manual(kind, options, signal, skippedChoice) {
     signal?.throwIfAborted();
     check(!manualRequest && !savingChats.has(owner(context())) && !generating, '请等待本轮操作结束');
     check(settings().enabled, '请先在设置中启用剧情棋盘');
@@ -387,8 +447,32 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       (kind === 'coopIdle' && canRepairIdle(initial.chat,snapshot)),
       '结算等待更新，请恢复原文或手动开启新副本');
     if (resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
-    if (kind === 'refresh' || (kind === 'coop' && ['confirm','reconsider','regenerate'].includes(options.type)))
-      check(settlementCandidate(initial.chat, snapshot) !== 'missing', '请先补结算本楼，再操作路线或羁绊事件');
+    const altersTurn = kind === 'refresh' || (kind === 'coop' &&
+      ['confirm','reconsider','regenerate','archive','fail'].includes(options.type));
+    if (altersTurn) {
+      const entry = metadata(anchor).turn;
+      if (entry?.op === null && entry.base === revision && skippedChoice !== 'discard') {
+        check(typeof skippedChoice === 'function', '请先补判本楼路线，或明确放弃补判');
+        const swipe = anchor.swipe_id, text = anchor.mes;
+        const choice = await skippedChoice();
+        const now = context();
+        check(choice !== 'cancel', '已取消操作，仍可补判本楼路线');
+        check(owner(now) === chatId && now.chat.at(-1) === anchor && anchor.swipe_id === swipe &&
+          sameSettlementText(text, anchor.mes) && metadata(anchor).turn === entry && state().revision === revision,
+          '聊天或棋盘已改变，请重新操作');
+        if (choice === 'retry') {
+          await manual('retryTurn');
+          notice('本楼已补判，请核对结果后再操作');
+          return { retried: true };
+        }
+        check(choice === 'discard', '未确认放弃补判');
+        return manual(kind, options, signal, 'discard');
+      }
+      // A disabled switch or temporary placeholder cannot erase a previously owed verdict.
+      const owed = unsettledTurn(initial.chat, snapshot);
+      if (owed && !owed.postDisabled && director.settleReply && !(kind === 'coop' && options.type === 'archive'))
+        throw Error(usableReply(anchor) ? '请先补结算本楼，再操作路线或羁绊事件' : '请恢复本楼正文并补结算本楼');
+    }
     const retry = kind === 'retryTurn';
     const archive = kind === 'coop' && options.type === 'archive';
     const event = board?.nodes[board.currentNodeId]?.coop;
@@ -410,11 +494,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (usesInput) {
       check(usableReply(anchor), '需要当前楼完整正文');
       const stream = initial.streamingProcessor;
-      const partial = stopped.get(anchor);
+      const partial = isPartial(initial, initial.chat.length - 1, anchor);
       const interrupted = stream?.messageId === initial.chat.length - 1 &&
         (stream.isStopped || stream.abortController?.signal?.aborted);
       check(interrupted || hasCompletedReply(initial, anchor, initial.chat.length - 1), '请等待本楼正文生成完成');
-      if (interrupted || (partial && partial.swipe === swipe && sameSettlementText(partial.text, replyText))) {
+      if (interrupted || partial) {
         check(globalThis.confirm?.('本楼生成已中止，正文可能不完整。仍要按当前片段结算吗？'),
           '已取消片段结算，请续写完成后再试');
       }
@@ -453,7 +537,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             applyCoopAction(state().coop, action);
             saving = true;
             try {
-              await persistRecord(now, anchor, now.chat.length - 1, {kind:'coopCache',id:operationId(),base:revision,action});
+              await persistRecord(now, anchor, now.chat.length - 1, {kind:'coopCache',id:operationId(),base:revision,action},
+                null, null, null, settings().saveVerification === 'strict');
             } finally {
               saving = false;
             }
@@ -488,7 +573,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const resolved = await settleText({ chat: initial.chat, chatMetadata: initial.chatMetadata,
           archiveConfirmed, index: initial.chat.length - 1,
           user, board, base: revision, text: replyText, director, signal: controller.signal, current: confirmCurrent });
-        Object.assign(op, { kind: 'settle', text: replyText, ...resolved });
+        Object.assign(op, { kind: 'settle', text: replyText, ...resolved.record });
       } else if (kind === 'coop') {
         const action = { ...options };
         if (['confirm','reconsider','fail','regenerate','archive'].includes(action.type)) {
@@ -596,22 +681,26 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         }
       }
       if (resettle) {
-        options?.progress?.(recovery === 'missing' ? '正在补结算本楼…' : '正在按当前正文重新结算…');
+        options?.progress?.(recovery !== 'stale' ? '正在补结算本楼…' : '正在按当前正文重新结算…');
         const resolved = await settleText({
           chat: initial.chat, chatMetadata: initial.chatMetadata, index: initial.chat.length - 1, user, board, base: revision, text: replyText,
           director, signal: controller.signal, current: confirmCurrent, recheck: recovery === 'stale',
-          keepDecision: recovery === 'missing',
+          keepDecision: recovery !== 'stale',
         });
-        applyAffinity(snapshot.coop, resolved.result.coopAffinity, initial.chat.length);
-        Object.assign(op, { kind: 'settle', text: replyText, ...resolved });
+        applyAffinity(snapshot.coop, resolved.record.result.coopAffinity, initial.chat.length);
+        Object.assign(op, { kind: 'settle', text: replyText, ...resolved.record });
       }
       const now = confirmCurrent();
       if (retry) options?.progress?.('正在保存补判结果…');
       saving = true;
+      const profileOnly = op.action?.type === 'edit' && op.action.name === snapshot.coop.characters[op.action.id]?.name;
+      const critical = kind === 'coopIdle' ? !options?.automatic || reachesCoopThreshold(snapshot.coop, op.affinity)
+        : kind !== 'refresh' && !profileOnly;
       const cacheUser = user && samePlayerAction(turn?.input, userText) && (retry || turn.op?.id === revision) ? user : null;
       try {
         await persistRecord(now, anchor, now.chat.length - 1, op, cacheUser,
-          retry ? { ...skipped, op, prompt, promptFieldsClean: true } : null, settlement);
+          retry ? { ...skipped, op, prompt, promptFieldsClean: true } : null, settlement,
+          shouldVerifySave(settings().saveVerification, critical, true));
       } catch (error) {
         if (owner(context()) === chatId) render();
         throw error;
@@ -642,7 +731,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       coopSaving: () => savingChats.has(owner(context())),
       saveErrors,
       lastSaveError: () => saveErrors().at(-1),
-      missingSettlement: () => settlementCandidate(context().chat, state()) === 'missing',
+      missingSettlement: snapshot => settlementCandidate(context().chat, snapshot) === 'missing',
       recheckSave,
       chatKey: () => owner(context()),
       previewCoopImport: text => importCoop(text, owner(context())),
@@ -700,19 +789,19 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (retryFeedback === feedback) scheduleChoices();
     }
   }
-  async function settleIdleHere(reply, retry) {
+  async function settleIdleHere(reply, retry, automatic = false) {
     const ctx = context(), chatId = owner(ctx), base = state().revision;
     const key = idleRetryKey(ctx, reply);
     if (ctx.chat.at(-1) !== reply || manualRequest || generating || savingChats.has(chatId) ||
         metadata(reply).ops?.some(op => op.kind === 'coopIdle' && sameSettlementText(op.text, reply.mes)) ||
         (retry && retry !== idleRetry(ctx, reply, base))) return;
     const user = ctx.chat.findLast(m => m.is_user && !m.is_system);
-    const identity = { date: reply.send_date, branch: metadata(reply).branchId, input: user?.mes, userDate: user?.send_date };
+    const identity = { date: reply.send_date, input: user?.mes, userDate: user?.send_date };
     const feedback = { idle: true, reply, chatId, base, text: reply.mes, swipe: reply.swipe_id, pending: true };
     resettleFeedback = feedback;
     try {
       render();
-      await manual('coopIdle');
+      await manual('coopIdle', { automatic });
       idleRetries.delete(key);
       if (resettleFeedback === feedback) resettleFeedback = null;
     } catch (error) {
@@ -723,7 +812,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (error?.unverified) idleRetries.delete(key);
       else {
         const { reply: _, ...row } = feedback;
-        idleRetries.set(key, { ...row, ...identity, pending: false });
+        // A failed first append can allocate a branch even after the op rolls back.
+        // Stamp a model failure too, so later profile edits and swipe splices keep its identity.
+        if (Number.isInteger(reply.swipe_id) && !metadata(reply).branchId) writeMetadata(reply, {});
+        idleRetries.set(idleRetryKey(ctx, reply), { ...row, ...identity, branch: metadata(reply).branchId, pending: false });
         if (idleRetries.size > 64) idleRetries.delete(idleRetries.keys().next().value);
       }
       report(error);
@@ -737,7 +829,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const candidate = settlementCandidate(chat, state());
     if (!candidate || chat.at(-1) !== reply || resettleFeedback?.pending || engine.settlingReply(reply) ||
         generating || savingChats.has(chatId)) return;
-    const missing = candidate === 'missing';
+    const missing = candidate !== 'stale';
     const feedback = { chatId, reply, swipe: reply.swipe_id, text: reply.mes, pending: true, missing };
     resettleFeedback = feedback;
     const progress = () => {
@@ -786,7 +878,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         coop: action => owner(context()) === chatId ? coopAction(action) : Promise.reject(new Error('聊天已切换，请重新打开面板')),
         openCoopEvent: () => map.open('coop', 'event'),
         actionMode: settings().actionMode,
-        refresh: () => manual('refresh').catch(report),
+        refresh: () => manual('refresh', undefined, undefined, askSkipped).catch(report),
         retryTurn: board?.status === 'active' && turn?.op === null && turn.base === revision && idx === chat.length - 1 &&
           (() => retryHere(reply)),
         retryFeedback: currentFeedback,
@@ -827,6 +919,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   globalThis.storyGridInterceptor = async (_chat, _size, _abort, type, dryRun = false) => {
     try {
       if (!dryRun && type !== 'quiet' && type !== 'dryRun') {
+        cancelSkipped?.();
         generating = true;
         recommendRequest?.abort();
         const id = ++generationId;
@@ -834,14 +927,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const writing = savingChats.get(chatId);
         if (writing) {
           const tail = chat.at(-1), swipe = tail?.swipe_id, text = tail?.mes;
-          const ready = await writing;
+          waitingInput = { id, chatId, tail, swipe, text };
+          await writing;
+          if (waitingInput?.id === id) waitingInput = null;
           const now = context();
           if (generationId !== id || !generating || owner(now) !== chatId || now.chat.at(-1) !== tail ||
-              tail?.swipe_id !== swipe || tail?.mes !== text) return;
-          if (!ready) {
-            engine.reset();
-            return;
-          }
+              tail?.swipe_id !== swipe || !(tail?.is_user ? samePlayerAction(text, tail.mes) : sameSettlementText(text, tail?.mes))) return;
         }
       }
       await engine.intercept(type, dryRun);
@@ -865,7 +956,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       const observed = context(), reply = observed.chat[Number(i)], chatId = owner(observed);
       if (!['quiet', 'dryRun', 'impersonate'].includes(type) && usableReply(reply)) {
         if (!hasCompletedReply(observed, reply, Number(i))) rememberStop(observed, Number(i));
-        else stopped.delete(reply);
+        else if (observed.streamingProcessor?.messageId !== Number(i) && isPartial(observed, Number(i), reply)) {
+          // A late delivery may arrive after the stopped stream was already disposed.
+          engine.reset();
+          schedule();
+          return;
+        } else stopped.delete(branchKey(observed, Number(i), reply));
       }
       await engine.received(Number(i), type);
       const c = context();
@@ -878,7 +974,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const snapshot = state();
         if (snapshot.board?.status !== 'active' && !snapshot.staleSettlement &&
             (!snapshot.idleStale || canRepairIdle(c.chat, snapshot)) &&
-            Object.keys(snapshot.coop.characters).length) await settleIdleHere(reply);
+            Object.keys(snapshot.coop.characters).length) await settleIdleHere(reply, null, true);
       }
     } catch (e) {
       report(e);
@@ -886,6 +982,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     schedule();
   });
   function resetHost() {
+    waitingInput = null;
+    cancelSkipped?.();
     retryFeedback = null;
     resettleFeedback = null;
     automaticSettlementFailure = null;
@@ -901,9 +999,17 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   }
   for (const name of ['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED'])
     listen(name, index => {
+      if (name === 'CHAT_CHANGED') {
+        const c = context(), key = owner(c);
+        if (pendingChecks.get(key)?.some(row => row.confirmedMissing))
+          reconcileMissing(key, [{ chat_metadata: c.chatMetadata ?? {} }, ...c.chat], true);
+      }
       if (name === 'MESSAGE_EDITED' || name === 'MESSAGE_SWIPE_DELETED') recommendRevision++;
       if (name === 'MESSAGE_EDITED') {
         const edit = settlingEdit, message = context().chat[index];
+        if (waitingInput && waitingInput.chatId === owner(context()) && message?.is_user &&
+            waitingInput.tail === message && waitingInput.swipe === message.swipe_id &&
+            samePlayerAction(waitingInput.text, message.mes)) return;
         if (engine.retainsEdit(index) || (edit && manualRequest === edit.controller && message &&
             ((message === edit.anchor && sameSettlementText(message.mes, edit.replyText)) ||
              (message === edit.user && samePlayerAction(message.mes, edit.userText))))) {
@@ -931,18 +1037,16 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const c = context();
     if (c.streamingProcessor?.messageId === c.chat.length - 1) rememberStop(c, c.chat.length - 1);
     resetHost();
+    schedule();
   });
-  for (const name of ['GENERATION_ENDED', 'GENERATION_STOPPED'])
-    listen(name, () => {
-      generating = false;
-      if (name === 'GENERATION_ENDED') {
-        const c = context(), index = c.chat.length - 1;
-        if (c.streamingProcessor?.messageId === index && !hasCompletedReply(c, c.chat[index], index))
-          rememberStop(c, index);
-        engine.generationEnded();
-      }
-      schedule();
-    });
+  listen('GENERATION_ENDED', () => {
+    generating = false;
+    const c = context(), index = c.chat.length - 1;
+    if (c.streamingProcessor?.messageId === index && !hasCompletedReply(c, c.chat[index], index))
+      rememberStop(c, index);
+    engine.generationEnded();
+    schedule();
+  });
   listen('APP_READY', () => {
     entry();
     schedule();

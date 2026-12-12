@@ -8,6 +8,13 @@ export const COOP_THRESHOLDS = {
 export const emptyCoop = () => ({ characters: {}, capsules: {}, pendingQueue: [] });
 const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
+export function reachesCoopThreshold(coop, rows) {
+  return rows?.some(({ id, delta }) => {
+    const c = coop.characters[id];
+    return c && !c.locked && delta > 0 && c.affinity + delta >= COOP_THRESHOLDS[c.rankPlan][c.rank];
+  }) ?? false;
+}
+
 function lockAtThreshold(state, c) {
   const threshold = COOP_THRESHOLDS[c.rankPlan][c.rank];
   if (threshold !== undefined && c.affinity >= threshold) {

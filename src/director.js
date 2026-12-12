@@ -7,7 +7,7 @@ import {
 } from './types.js';
 import { metadata, previousSettlement, replay, stripIllustrations } from './state.js';
 import { COOP_THRESHOLDS } from './coop-model.js';
-import { cleanActionText, cleanDecision, cleanSettlement, transition } from './transitions.js';
+import { cleanActionText, cleanDecision, cleanSettlement, settleBoard, transition } from './transitions.js';
 
 import { promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
 
@@ -248,7 +248,8 @@ export async function storyContext(ctx, s, signal) {
   const recent = s.recent ? lines.join('\n').slice(-s.chars) : '';
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
-  if (s.lore && ctx.getWorldInfoPrompt) {
+  if (s.lore && (ctx.getWorldInfoPrompt || (s.nativeLoreScan === false &&
+      typeof ctx.getSortedEntries === 'function' && typeof ctx.getWorldInfoSettings === 'function'))) {
     // World Info depth counts messages, including when the oldest retained one is truncated.
     const messages = [], plainMessages = [];
     for (let i = lines.length - 1, remaining = recent.length; i >= 0 && remaining > 0; i--) {
@@ -374,11 +375,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
   function settlementInput(options) {
     return playerAction(options?.playerInput ?? getContext().chat.findLast(m => m.is_user && !m.is_system)?.mes ?? '');
   }
-  async function resolveAffinity(answer, roster, instructions, input, text, signal) {
+  async function resolveAffinity(answer, roster, instructions, input, text, signal, beforeRepair) {
     const required = roster.some(c => !c.locked);
     const usable = rows => Array.isArray(rows) && (!rows.length || rows.some(row => roster.some(c => c.id === row?.id)));
     let rows = answer.coopAffinity;
     if (required && !usable(rows)) {
+      beforeRepair?.();
       // Keep the chapter verdict intact. Only re-request the missing scores, once.
       const repair = await ask([instructions, '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
         '玩家输入：' + input, '本楼正文：' + text].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
@@ -635,7 +637,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const { coopAffinity, ...main } = result;
       const cleaned = cleanSettlement(main);
       if (roster.length && (coopAffinity != null || roster.some(c => !c.locked)))
-        cleaned.coopAffinity = await resolveAffinity(result, roster, instructions, input, text, signal);
+        cleaned.coopAffinity = await resolveAffinity(result, roster, instructions, input, text, signal,
+          () => settleBoard(board, cleaned));
       return cleaned;
     },
     async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop) {

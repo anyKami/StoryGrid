@@ -97,10 +97,10 @@ export function fillRoute(edge, edit, { textarea, send, select, close, chatKey }
   if (edit) textarea.focus();
   else send.click();
 }
-export function settlementNotice({ action, pending, feedback, missing, idle }) {
+export function settlementNotice({ action, pending, feedback, missing, idle, optional }) {
   const message = idle ? (pending ? '正在结算章间好感…' : feedback?.message ?? '本楼章间正文已变更，好感结算尚未更新。') : pending
     ? (missing ? '正在按本楼正文结算好感、线索与路线…' : '正在按当前完整正文重新结算本楼线索与路线…')
-    : feedback?.message ?? (missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
+    : feedback?.message ?? (optional ? '本楼已关闭自动结算，可按需补算。' : missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
   const status = el('div', 'route-status');
   status.setAttribute('role', !pending && feedback?.failed ? 'alert' : 'status');
   if (pending && !feedback?.pending) {

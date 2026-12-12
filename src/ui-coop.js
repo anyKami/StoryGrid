@@ -25,8 +25,8 @@ function actionButton(label, perform, success) {
     if (control.disabled) return;
     control.disabled = true;
     try {
-      await perform();
-      if (success) notice(success);
+      const result = await perform();
+      if (success && !result?.retried) notice(success);
     } catch (error) {
       notice(error?.message || String(error));
     } finally {
@@ -39,6 +39,7 @@ function actionButton(label, perform, success) {
 export function archiveButton(label, event, dispatch) {
   return actionButton(label, async () => {
     const result = await dispatch({ type: 'archive', id: event.characterId });
+    if (result?.retried) return;
     notice(result?.archived === false ? '本楼结算已补齐，当前阶仍在演出中。' : '已补齐本阶归档');
   });
 }
@@ -408,7 +409,7 @@ function settingsPage(body, snapshot, settings, actions, dispatch) {
   const rollback = snapshot.staleSettlement, saveError = actions.lastSaveError?.();
   diagnostics.append(el('p', null, '保存状态 · ' + (actions.coopSaving?.() ? '正在保存' : '当前无待保存操作')),
     el('p', null, '角色 ' + characters.length + ' 人 · 锁定 ' + characters.filter(p => p.locked).length + ' 人'),
-    el('p', null, '回退记录 · ' + (rollback ? '第 ' + (rollback.index + 1) + ' 楼结算待更新' : actions.missingSettlement?.() ? '本楼未结算，请先补结算' : '当前无待更新结算')));
+    el('p', null, '回退记录 · ' + (rollback ? '第 ' + (rollback.index + 1) + ' 楼结算待更新' : actions.missingSettlement?.(snapshot) ? '本楼未结算，请先补结算' : '当前无待更新结算')));
   if (saveError) diagnostics.append(el('p', null, '最近保存异常 · 第 ' + saveError.floor + ' 楼 · ' +
     (saveError.confirmedMissing ? '已核对未写入' : saveError.rolledBack ? '已回滚' : '待刷新核对') + ' · ' + saveError.message));
   const raw = fold('原始 JSON');

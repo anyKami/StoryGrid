@@ -1,7 +1,7 @@
 import { applyAffinity } from './coop-model.js';
 import { check } from './types.js';
 import { previousAffinityContext, samePlayerAction } from './director.js';
-import { metadata, replay } from './state.js';
+import { beforeTurn, metadata, replay } from './state.js';
 import { settleBoard, transition } from './transitions.js';
 
 // Trust the committed user input only after the character has posed their question.
@@ -51,7 +51,7 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
     receipt.input === info.turn?.input));
   let revisedDecision = cache?.revisedDecision;
   if (revisedDecision || (!keepDecision && !cache && (reviewed || (recheck && board.status === 'completed')))) {
-    const before = replay(chat, index - 1, chatMetadata);
+    const before = beforeTurn(chat, index, chatMetadata, turn);
     check(turn && before.revision === turn.base && !before.staleSettlement && before.board?.status === 'active',
       '无法确认本楼原始棋盘，请恢复原文后重试');
     if (!revisedDecision) {
@@ -78,6 +78,8 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   });
   const result = withPlayerResponse(raw, board, player, revisedDecision ? {decision:revisedDecision} : turn);
   applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
-  settleBoard(board, result);
-  return { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };
+  const settled = settleBoard(board, result);
+  const archived = board.nodes[board.currentNodeId].coop?.status === 'active' &&
+    settled.nodes[settled.currentNodeId].coop?.status === 'completed';
+  return { archived, record: { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) } };
 }

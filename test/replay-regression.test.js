@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mount } from '../index.js';
 import { notice } from '../src/dom.js';
-import { metadata, replay } from '../src/state.js';
+import { append, cacheSettlement, metadata, replay } from '../src/state.js';
 import { installDOM } from './dom-fixture.js';
 import { fixture, verdict } from './fixture.js';
 
@@ -132,8 +132,9 @@ test('普通结算的 saveChat 明确返回 false 时不保留假线索或缓存
   assert.ok(!g.state().board.flags.some(f => f.id === 'lamp'));
 });
 
-test('好感结算写盘后回读断网，保留内存的同时明确提示待核对', async t => {
+test('严格模式好感结算写盘后回读断网，保留内存的同时明确提示待核对', async t => {
   const g = await game(t);
+  g.ctx.extensionSettings.storyGrid.saveVerification = 'strict';
   Object.assign(g.ctx, { characterId: 0, characters: [{name:'S', avatar:'s.png'}], getRequestHeaders: () => ({}) });
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async () => { reads++; throw Error('离线'); });
@@ -206,4 +207,34 @@ test('插图移动不触发重复结算；兼容旧存档同楼多版评分和�
   assert.equal(h.state().revision,original.id);
   h.reply.mes='拒绝托付航灯。';
   assert.ok(h.state().staleSettlement);
+});
+
+test('只清理可核实的旧结算副本，保留其他 Swipe、孤立缓存和不同裁决', () => {
+  const chat=[];
+  const record = (id, text) => ({id,kind:'settle',base:'turn'+id,text,
+    result:{flags:[],recap:text},settlementKey:'roster'});
+  for (const id of ['exact','missing','different','otherSwipe']) {
+    const user={is_user:true,mes:'行动',swipe_id:0,swipes:['行动','备选'],swipe_info:[{},{}]};
+    const reply={mes:'答复',swipe_id:0,swipes:['答复','备用答复'],swipe_info:[{},{}]};
+    chat.push(user,reply);
+    const op=record(id,reply.mes);
+    cacheSettlement(user,op);
+    if (id==='missing') continue;
+    if (id==='different') op.result.recap='另一份裁决';
+    if (id==='otherSwipe') reply.swipe_id=1;
+    append(reply,op);
+    reply.swipe_id=0;
+    user.swipe_info[1].extra={storyGridMap:{swipe:1,postCache:structuredClone(metadata(user).postCache)}};
+  }
+  const next={is_user:true,mes:'继续'};
+  chat.push(next);
+  const before=structuredClone(chat);
+  const undo=cacheSettlement(next,record('latest','后续'),chat);
+  assert.equal(metadata(chat[0]).postCache,undefined);
+  assert.equal(chat[0].extra.storyGridMap.postCache,undefined);
+  assert.deepEqual(chat[0].swipe_info[1],before[0].swipe_info[1]);
+  assert.deepEqual(chat.slice(1,-1),before.slice(1,-1));
+  assert.equal(metadata(next).postCache.id,'latest');
+  undo();
+  assert.deepEqual(chat.slice(0,-1),before.slice(0,-1));
 });

@@ -2,15 +2,27 @@ import { check, object } from './types.js';
 import { requestMain } from './main-request.js';
 import { withChatPreset } from './presets.js';
 
-function decode(text) {
+function decode(text, message = '裁判未返回单个合法 JSON 对象') {
   try {
     return JSON.parse(text, (key, value) => {
       if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error();
       return value;
     });
   } catch {
-    throw new Error('裁判未返回单个合法 JSON 对象');
+    throw new Error(message);
   }
+}
+
+export function parseCustomParams(text = '') {
+  const message = '自定义请求参数必须是合法的 JSON 对象';
+  check(typeof text === 'string', message);
+  if (!text.trim()) return {};
+  const params = decode(text, message);
+  check(object(params), message);
+  for (const key of ['model', 'messages', 'stream', 'temperature', 'max_tokens']) {
+    check(!Object.hasOwn(params, key), '自定义请求参数不能覆盖 ' + key);
+  }
+  return params;
 }
 
 // Consume the outer container as a whole. Never salvage an object nested
@@ -170,6 +182,7 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
         ...(key ? { Authorization: 'Bearer ' + key } : {}),
       },
       body: JSON.stringify({
+        ...parseCustomParams(s.customParams),
         model,
         temperature,
         ...(tokens > 0 ? { max_tokens: tokens } : {}),

@@ -224,6 +224,44 @@ test('行动默认手动发送，改选只保留最后一条草稿与路线', (t
   assert.equal(sent.length, 3);
 });
 
+test('自定义请求参数仅在独立接口显示，错误可修正且不覆盖已保存参数或误测旧值', t => {
+  const { body, find } = installDOM(t);
+  const settings = { ...DEFAULTS };
+  const saved = [];
+  let probes = 0;
+  renderSettings(body, settings, {
+    save: () => saved.push(settings.customParams), profiles: () => [], test: () => { probes++; },
+  });
+  const byText = text => find(e => e.textContent === text);
+  const mode = value => change(byText('连接方式').parentNode.children[1], value);
+  const input = () => byText('自定义请求参数（JSON）')?.parentNode.children[1];
+  assert.equal(input(), undefined);
+  mode('custom');
+  assert.equal(input().tagName, 'TEXTAREA');
+  assert.equal(input().value, '');
+  const valid = '{"top_p":0.75}';
+  change(input(), '  ' + valid + '  ');
+  assert.equal(saved.at(-1), valid);
+  const count = saved.length;
+  for (const invalid of ['[', '{"stream":true}']) {
+    change(input(), invalid);
+    assert.equal(input().value, invalid);
+    assert.equal(input()['aria-invalid'], 'true');
+    assert.equal(settings.customParams, valid);
+    assert.equal(saved.length, count);
+    byText('测试连接').click();
+    assert.equal(probes, 0);
+  }
+  change(input(), valid);
+  assert.equal(input()['aria-invalid'], 'false');
+  mode('profile');
+  assert.equal(input(), undefined);
+  mode('custom');
+  assert.equal(input().value, valid);
+  change(input(), '   ');
+  assert.equal(saved.at(-1), '');
+});
+
 test('必填数字清空时回滚，最大输出可留空以使用默认上限', (t) => {
   const { map, byText, settings } = setup(t);
   map.open('settings');
@@ -2445,6 +2483,9 @@ test('正文重生成和裁判配置更新使推荐缓存失效，界面设置�
   await reopen();
   assert.equal(requests.length, 5);
   assert.ok(byText('码头旧友5'));
+  s.customParams = '{"top_p":0.8}';
+  await reopen();
+  assert.ok(byText('码头旧友6'));
 });
 
 test('推演时禁用章节继承，失败后立即移除过时推荐并恢复复选框', async (t) => {
@@ -2542,3 +2583,19 @@ for (const phase of ['judge', 'save']) {
     assert.deepEqual(metadata(h.reply).ops.map(op => op.kind), ['turn', 'settle']);
   });
 }
+
+test('存档核对模式默认智能，三档可选择并保存',t=>{
+  const {body,find}=installDOM(t);
+  const s=structuredClone(DEFAULTS), saved=[];
+  const render=()=>renderSettings(body,s,{profiles:()=>[],save:()=>saved.push(s.saveVerification)});
+  const field=()=>find(n=>n.textContent==='存档核对模式').parentNode.children[1];
+  render();
+  assert.equal(field().value,'smart');
+  assert.deepEqual(field().children.map(o=>o.value),['smart','strict','light']);
+  for(const value of ['strict','light','smart']){
+    change(field(),value);
+    render();
+    assert.equal(field().value,value);
+  }
+  assert.deepEqual(saved,['strict','light','smart']);
+});

@@ -82,13 +82,46 @@ export function rollbackOperation(message, swipe, id, previousTurn, branchId) {
   }
 }
 
+// postCache is a disposable copy for regenerating the latest turn. Only
+// prune older copies backed by the same settlement on the selected branch.
+function pruneSettlementCaches(chat, currentUser) {
+  const removed = [];
+  let user;
+  for (const message of chat) {
+    if (message === currentUser) break;
+    if (message.is_system) continue;
+    if (message.is_user) { user = message; continue; }
+    if (!user) continue;
+    const cache = metadata(user).postCache;
+    if (!cache?.id || !cache.base || !cache.result || typeof cache.text !== 'string' ||
+        Object.keys(cache).some(key => !['id','base','text','result','settlementKey','revisedDecision'].includes(key))) continue;
+    const ops = metadata(message).ops;
+    if (!Array.isArray(ops)) continue;
+    const op = ops.find(o => o?.kind === 'settle' && o.id === cache.id);
+    if (!op || op.base !== cache.base || op.text !== cache.text || op.settlementKey !== cache.settlementKey ||
+        JSON.stringify(op.result) !== JSON.stringify(cache.result) ||
+        JSON.stringify(op.revisedDecision) !== JSON.stringify(cache.revisedDecision)) continue;
+    for (const extra of [user.extra, user.swipe_info?.[user.swipe_id]?.extra]) {
+      const record = extra?.storyGridMap;
+      if (!record?.postCache || (record.postCache !== cache &&
+          JSON.stringify(record.postCache) !== JSON.stringify(cache))) continue;
+      removed.push([record, record.postCache]);
+      delete record.postCache;
+    }
+    user = null;
+  }
+  return removed;
+}
+
 // The cache and its settlement belong to one save, including when a swipe
 // changes during verification. Never revert a newer cache or unrelated fields.
-export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey }) {
+export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey }, chat = []) {
   const previous = metadata(user).postCache;
   const swipe = user.swipe_id;
   writeMetadata(user, { postCache: { id, base, text, result, settlementKey, ...(revisedDecision && { revisedDecision }) } });
+  const removed = pruneSettlementCaches(chat, user);
   return () => {
+    for (const [record, cache] of removed) record.postCache ??= cache;
     for (const extra of [user.extra, user.swipe_info?.[swipe]?.extra]) {
       const saved = extra?.storyGridMap;
       if (saved?.postCache?.id !== id) continue;
@@ -143,15 +176,21 @@ export function resettlementReply(chat, { board, revision, staleSettlement }) {
   return tailAllowsSettlement(reply, revision) ? reply : null;
 }
 
-export function unsettledReply(chat, { board, revision, staleSettlement }) {
+// A missing settlement still needs recovery while its reply is temporarily a placeholder.
+export function unsettledTurn(chat, { board, revision, staleSettlement }) {
   if (!board || !revision || staleSettlement) return null;
   const reply = chat.at(-1);
-  if (!usableReply(reply)) return null;
+  if (!reply || reply.is_user || reply.is_system) return null;
   const ops = metadata(reply).ops ?? [];
   const turn = ops.find(op => op.kind === 'turn' && op.id === revision);
   if (!turn || turn.decision.route === 'refresh' || !tailAllowsSettlement(reply, turn.id) ||
       ops.some(op => op.kind === 'settle' && op.base === turn.id)) return null;
-  return reply;
+  return turn;
+}
+
+export function unsettledReply(chat, snapshot) {
+  const reply = chat.at(-1);
+  return usableReply(reply) && unsettledTurn(chat, snapshot) ? reply : null;
 }
 
 function updateRoster(board, coop, op) {
@@ -224,13 +263,14 @@ function rosterTimeline(chat, chatMetadata) {
 
 // Only consult the selected swipes inside this replay. A durable roster edit
 // survives branch changes and therefore cannot identify the intended verdict.
-function chooseVersion(versions, op, chat, index, end) {
+function chooseVersion(versions, op, chat, index, end, selectedBase) {
   const peers = versions.filter(v => v.kind === op.kind && v.base === op.base);
   const exact = peers.find(v => v.text === chat[index].mes);
   if (exact) return exact;
   const candidates = peers.filter(v => sameSettlementText(v.text, chat[index].mes));
   if (candidates.length < 2) return candidates[0];
   const used = new Set();
+  if (candidates.some(v => v.id === selectedBase)) used.add(selectedBase);
   for (let i = index; i <= end; i++) {
     for (const child of metadata(chat[i]).ops ?? []) {
       if (child.kind === 'coopCache' || Number.isInteger(child.rosterAt)) continue;
@@ -250,8 +290,15 @@ export function previousSettlement(chat, index) {
   return candidate && chooseVersion(versions, candidate, chat, index, chat.length - 1);
 }
 
+// Only the selected, committed turn may disambiguate the version it actually used.
+// Ordinary partial replays and uncommitted swipes never look ahead.
+export function beforeTurn(chat, index, chatMetadata, turn) {
+  const selected = turn && metadata(chat[index]).ops?.find(op => op.kind === 'turn' && op.id === turn.id && op.base === turn.base);
+  return replay(chat, index - 1, chatMetadata, selected?.base);
+}
+
 // until is an inclusive message index. Receipts on user messages never advance the board.
-export function replay(chat, until = chat.length - 1, chatMetadata) {
+export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase) {
   const roster = rosterTimeline(chat, chatMetadata);
   const appliedRoster = new Set(), skippedIdle = new Set();
   const changedIdleAffinity = new Set(), releasedInvitations = new Set();
@@ -309,7 +356,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata) {
     const selected = new Map();
     const matchesText = o => {
       const key = o.kind + ':' + o.base;
-      if (!selected.has(key)) selected.set(key, chooseVersion(versions, o, chat, i, end));
+      if (!selected.has(key)) selected.set(key, chooseVersion(versions, o, chat, i, end, selectedBase));
       return selected.get(key) === o;
     };
     const ambiguous = op => selected.get(op.kind + ':' + op.base) === null;

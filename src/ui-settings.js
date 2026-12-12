@@ -1,6 +1,7 @@
 import {
-  TYPES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
+  SAVE_VERIFICATION, TYPES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
 } from './types.js';
+import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
 import { FOLLOW_CHAT_PRESET, ORACLE_PRESET, ORACLE_PRESET_LABEL } from './presets.js';
 
@@ -129,6 +130,8 @@ export function renderSettings(container, s, {
   const link = group('逻辑裁判');
   add(link, 'enabled', '启用剧情棋盘', 'checkbox');
   add(link, 'postTurn', '回复后自动结算线索与隐藏路线', 'checkbox');
+  add(link, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
+  link.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
   const { current, names } = chatPresets();
   const items = [
     [ORACLE_PRESET, ORACLE_PRESET_LABEL],
@@ -152,6 +155,7 @@ export function renderSettings(container, s, {
     add(link, 'profile', '连接配置', 'select', {
       items: { '': '选择 Profile', ...Object.fromEntries(profiles().map((p) => [p.id, p.name])) },
     });
+  let validateParams;
   if (s.mode === 'custom') {
     const url = add(link, 'url', 'API 地址', 'url', { placeholder: 'https://…/v1' });
     const key = add(link, 'key', 'API Key（保存在酒馆扩展设置中）', 'password', { autocomplete: 'off' });
@@ -224,6 +228,31 @@ export function renderSettings(container, s, {
     modelActions.append(load, status);
     link.append(modelActions, picker.wrap, model.wrap);
     add(link, 'temperature', '温度', 'number', { min: 0, max: 2, step: 0.1, required: true });
+    const params = field('自定义请求参数（JSON）', 'textarea', s.customParams, {
+      placeholder: '{"top_p": 0.95, "enable_thinking": false}',
+    });
+    const hint = el('small');
+    hint.setAttribute('role', 'status');
+    validateParams = () => {
+      try {
+        parseCustomParams(params.control.value);
+        params.control.setAttribute('aria-invalid', 'false');
+        hint.textContent = '留空使用原有设置。仅对测试连接和独立裁判请求生效。';
+        return true;
+      } catch (error) {
+        params.control.setAttribute('aria-invalid', 'true');
+        hint.textContent = error.message + '。请修正后再测试，当前输入未保存。';
+        return false;
+      }
+    };
+    params.control.addEventListener('change', () => {
+      if (!validateParams()) return;
+      s.customParams = params.control.value.trim();
+      save();
+    });
+    validateParams();
+    params.wrap.append(hint);
+    link.append(params.wrap);
   }
   add(link, 'timeout', '超时（秒）', 'number', { min: 1, max: 600, required: true });
   add(link, 'tokens', '最大输出 Token', 'number', {
@@ -232,6 +261,7 @@ export function renderSettings(container, s, {
     placeholder: '0 或留空表示使用接口默认',
   });
   const probe = button('测试连接', async () => {
+    if (validateParams && !validateParams()) return;
     probe.disabled = true;
     try {
       await test();
