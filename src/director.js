@@ -1,4 +1,4 @@
-import { prepareBoard, outgoing, reachable, visibleEnding, coopInProgress } from './board.js';
+import { prepareBoard, outgoing, routes, reachable, visibleEnding, coopInProgress } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, withDeadline } from './llm.js';
 import {
@@ -175,6 +175,64 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
 
 // Retain coordinates and route IDs for skip/wildcard decisions. A distant track
 // has no authored scene or action yet, so don't repeat placeholder prose per tile.
+// Show only the routes allowed in this request. Keep movement fields at the root.
+function decisionExamples(allowed, board, target) {
+  const current = board.nodes[board.currentNodeId];
+  return allowed.map(route => {
+    const audit = { stage: route !== 'replan', goal: true, bottleneck: true };
+    const example = { route, audit, flags: [], details: [], choices: [] };
+    if (route === 'align' || route === 'skip') {
+      example.target = target ?? (route === 'align' ? '直连目标格ID' : '远层目标格ID');
+      example.recap = '离开旧格前的经历';
+      example.entryModifier = '本次实际入场方式';
+    } else if (route === 'wildcard') {
+      example.recap = '旧格经历';
+      example.entryModifier = '奇招入场方式';
+      example.node = { id: 'new_node', layer: current.layer + 1, type: 'wildcard', title: '新格标题', situation: '局面' };
+      example.links = [{ id: 'new_link', from: 'new_node', to: '下游格ID', flavor: 1, actionTitle: '行动', actionPrompt: '我…' }];
+    } else if (route === 'replan') {
+      example.recap = '新局势';
+      example.replacement = { anchors: [], nodes: {}, choices: {} };
+    }
+    if (target && board.nodes[target]?.type === 'ending') {
+      example.outcome = { tone: 'bittersweet', summary: '阶段收束', payoffs: ['兑现的因果'] };
+    } else if (route === 'align' || route === 'skip' || route === 'refresh') {
+      const source = route === 'refresh' ? current.id : target;
+      const exit = source && outgoing(board, source)[0];
+      if (route !== 'refresh') example.details.push({ id: example.target, script: '入场剧本', goal: '目标', foreshadowHook: '伏笔' });
+      example.details.push({ id: exit?.to ?? '下格ID', title: '标题', situation: '局势', script: '剧本', goal: '目标', foreshadowHook: '伏笔' });
+      example.choices.push({ id: exit?.id ?? '出边ID', actionTitle: '行动标题', actionPrompt: '我…' });
+    }
+    return JSON.stringify(example);
+  }).join('\n');
+}
+
+// Work only on the cleaned request copy. Replay and graph validation remain strict.
+function recoverMove(board, r, raw, edge) {
+  const details = Array.isArray(raw.details) ? raw.details : [];
+  const old = details.filter(d => d?.id === board.currentNodeId);
+  check(old.length <= 1, 'details 中旧格重复');
+  if (r.route === 'align' && r.target === undefined) {
+    if (edge) r.target = edge.to;
+    else {
+      // Match actual edge IDs, never split IDs or rely on model array order.
+      const choices = Array.isArray(r.choices) ? r.choices : [];
+      const matches = routes(board).filter(e => {
+        if (r.edgeId !== undefined && e.id !== r.edgeId) return false;
+        const exits = outgoing(board, e.to);
+        return details.every(d => d?.id === board.currentNodeId || d?.id === e.to || exits.some(x => x.to === d?.id)) &&
+          choices.every(c => exits.some(x => x.id === c?.id));
+      });
+      check(matches.length === 1, 'align 缺少顶层 target，无法唯一确定可用路线');
+      r.target = matches[0].to;
+    }
+  }
+  if (r.recap === undefined && string(old[0]?.recap)) r.recap = old[0].recap;
+  const arrival = details.find(d => d?.id === r.target);
+  if (r.entryModifier === undefined && string(arrival?.entryModifier)) r.entryModifier = arrival.entryModifier;
+  if (old.length) r.details = r.details.filter(d => d?.id !== board.currentNodeId);
+}
+
 function decisionContext(board, nearby) {
   const nodes = {};
   for (const n of Object.values(board.nodes)) {
@@ -688,8 +746,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const answer = await ask(
         [
           chapterInstructions(b),
-          '一楼一次审查并同时完成下游填活。输出 {route,audit:{stage:true,goal:true,bottleneck:true},flags:[],details:[],choices:[]}，audit 布尔值表示锚点仍成立。',
+          '一楼一次审查并同时完成下游填活。audit 布尔值表示锚点是否仍成立。',
           'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
+          '仅选一种结构，返回单个 JSON 对象，键名和字符串都用双引号。示例中的占位值、空数组和空对象须按实际要求填充：',
+          decisionExamples(allowedRoutes, b, edge?.to ?? fixedEnding?.target),
+          allowedRoutes.some(route => route === 'align' || route === 'skip') &&
+            '沿路线移动或跳格时，必须在顶层写 target、recap、entryModifier，禁止放进 details。target 只写到达格 ID，details 不得重复提交离开的旧格 ' + current.id + '。',
           ...(candidate ? [
             '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
             flavorInstructions(b.genre, 'replan 的 replacement.choices 和 wildcard 的 links'),
@@ -699,12 +761,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
             'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
             'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
           ] : []),
-          !refresh && '移动必写 recap（用 1–2 句话小结旧格经历）。行动后果与线索写 flags。',
+          !refresh && !performing && '移动必写 recap（用 1–2 句话小结旧格经历）。行动后果与线索写 flags。',
           candidate && 'stay 只更新 flags，details 和 choices 必须为空。',
-          'details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
+          !performing && 'details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
             (refresh ? '仅填活当前格的直连下格。' : '填活新当前格及其所有直连下格。') +
             '首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。',
-          updateInstructions + '原样使用棋盘中的路线 id，不改更远骨架。' +
+          !performing && updateInstructions + '原样使用棋盘中的路线 id，不改更远骨架。' +
             (refresh ? '重推时覆盖当前格的每条出边。' : '沿已有路线移动或跳格时，覆盖目标格的每条出边。'),
           '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
           ...(mayReachEnding ? [
@@ -754,12 +816,14 @@ export function createDirector(getContext, settings, request = requestJSON) {
         const filled = fillSkeleton(candidate, part, b.genre, false);
         r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors };
       }
+      if (r.route === 'align' || r.route === 'skip') recoverMove(b, r, answer, edge);
       if (fixedEnding) {
         check(r.route === fixedEnding.route && r.target === fixedEnding.target, '重新结算不能更改已选终点');
         if (fixedEnding.edgeId) r.edgeId = fixedEnding.edgeId;
       }
       if (edge) {
-        check(r.route === 'align' && r.target === edge.to, '裁判改变了已锁定路线');
+        check(r.route === 'align' && r.target === edge.to && (r.edgeId === undefined || r.edgeId === edge.id),
+          '裁判改变了已锁定路线');
         r.edgeId = edge.id;
         r.entryModifier = input;
       }

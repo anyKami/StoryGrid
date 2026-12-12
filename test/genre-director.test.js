@@ -418,6 +418,10 @@ test('按正文重判发前选定的终点时限制原路线，拒绝模型改�
   const judge = () => director.decide(b, '出发', null, false, undefined, '海灯亮了。', ending);
   assert.equal((await judge()).target, 'beacon');
   assert.match(model.prompts[0], /固定 route=skip、target=beacon/);
+  const example = JSON.parse(model.prompts[0].split('\n').find(line=>line.startsWith('{"route":')));
+  assert.equal(example.route,'skip');
+  assert.equal(example.target,'beacon');
+  assert.ok(example.outcome?.payoffs.length);
   assert.doesNotMatch(model.prompts[0], /重绘候选：/);
   model.answer = () => verdict('stay');
   await assert.rejects(judge(), /不能更改已选终点/);
@@ -900,4 +904,93 @@ test('选择推荐方向时将标题和简介注入开局，手动主题继续�
   await director.start({ theme: '沿旧栈桥进城', seed: 8 });
   assert.match(model.prompts[1], /主题偏好：沿旧栈桥进城/);
   assert.doesNotMatch(model.prompts[1], /已选定剧情方向/);
+});
+
+// Reduced from the reported calibration hall → service corridor → bridge response.
+function corridorCase() {
+  const raw = fixture();
+  const names = { dock:'n11_1', watch:'n12_0', gate:'n13_1' };
+  for (const [key, id] of Object.entries(names)) {
+    raw.nodes[id] = { ...raw.nodes[key], id };
+    delete raw.nodes[key];
+  }
+  raw.currentNodeId = 'n11_1';
+  for (const e of raw.edges) {
+    e.from = names[e.from] ?? e.from;
+    e.to = names[e.to] ?? e.to;
+    e.id = e.from + '-' + e.to;
+  }
+  const board = prepareBoard(raw);
+  const reply = verdict('align', {
+    flags: [
+      { id:'state_aux_corridor_entered', kind:'state', text:'三人一同踏入天枢辅脉暗廊。' },
+      { id:'clue_tuning_prism_secured', kind:'clue', text:'芙伊丝收执暗银匣与秘银应急规程。' },
+    ],
+    details: [
+      { ...detail('n11_1'), title:'皇室校准侧殿', recap:'报明铭牌，完成侧翼辅道坐标校准。' },
+      { ...detail('n12_0'), title:'天枢辅脉暗廊的幽光脉动', entryModifier:'我叫上护卫队长，三人一同沿辅道探进。' },
+      { ...detail('n13_1'), title:'断脉悬桥的弧光夹击' },
+    ],
+    choices:[{ id:'n12_0-n13_1', actionTitle:'前往悬桥', actionPrompt:'我前往悬桥。', opportunityCost:'错过另一条通路。' }],
+  });
+  return {board, reply};
+}
+
+for (const locked of [true,false]) {
+  test('校准侧殿漏 target 且小结和入场词误放在 details · '+(locked?'锁定':'自由'),async()=>{
+    const {director,model} = directorMock();
+    const {board,reply} = corridorCase();
+    const original = structuredClone(reply);
+    model.answer = () => reply;
+    const input = '我招呼队长一起出发。';
+    const chosen = locked ? routes(board)[0] : null;
+    const decision = await director.decide(board,input,chosen);
+    assert.equal(model.prompts.length,1);
+    assert.deepEqual(reply,original);
+    assert.equal(decision.target,'n12_0');
+    assert.equal(decision.recap,reply.details[0].recap);
+    assert.equal(decision.entryModifier,locked ? input : reply.details[1].entryModifier);
+    assert.deepEqual(decision.details.map(d=>d.id),['n12_0','n13_1']);
+    assert.ok(decision.details.every(d=>!('entryModifier' in d || 'recap' in d)));
+    const next = transition(board,decision);
+    assert.equal(next.currentNodeId,'n12_0');
+    assert.equal(next.nodes.n11_1.title,board.nodes.n11_1.title);
+    assert.equal(next.nodes.n11_1.recap,decision.recap);
+    assert.equal(next.nodes.n12_0.entryModifier,decision.entryModifier);
+    assert.equal(next.nodes.n13_1.hydrated,true);
+    assert.equal(routes(next)[0].actionPrompt,reply.choices[0].actionPrompt);
+    assert.deepEqual(next.flags.slice(0,2),reply.flags);
+    const prompt = model.prompts[0];
+    assert.match(prompt,/顶层.*target.*recap.*entryModifier.*禁止.*details/);
+    const examples = prompt.split('\n').filter(line=>line.startsWith('{"route":')).map(line=>JSON.parse(line));
+    assert.deepEqual(examples.map(e=>e.route),locked?['align']:['stay','align','wildcard','skip','replan']);
+    const align = examples.find(e=>e.route==='align');
+    assert.ok(align.recap && align.target && align.entryModifier);
+    if (locked) {
+      assert.equal(align.target,chosen.to);
+      assert.deepEqual(align.details.map(d=>d.id),['n12_0','n13_1']);
+      assert.equal(align.choices[0].id,'n12_0-n13_1');
+    }
+  });
+}
+
+test('顶层优先，锁定冲突、跨层杂项和多解目标均不得猜测',async()=>{
+  const {director,model} = directorMock();
+  const {board,reply} = corridorCase();
+  const chosen = routes(board)[0];
+  const decide = (patch,edge=null) => {
+    model.answer = () => ({...reply,...patch});
+    return director.decide(board,'进暗廊',edge);
+  };
+  const normal = await decide({target:'n12_0',recap:'顶层小结',entryModifier:'顶层入场'});
+  assert.equal(normal.recap,'顶层小结');
+  assert.equal(normal.entryModifier,'顶层入场');
+  await assert.rejects(decide({target:'ferry'},chosen),/已锁定路线/);
+  await assert.rejects(decide({edgeId:'wrong'},chosen),/已锁定路线/);
+  await assert.rejects(decide({details:[...reply.details,detail('beacon')]},chosen),/超出视野/);
+  await assert.rejects(decide({details:[reply.details[0],detail('n13_1')],choices:[]}),/target/);
+  await assert.rejects(decide({details:reply.details.slice(1)}),/缺少本格小结/);
+  await assert.rejects(decide({details:[...reply.details,reply.details[0]]}),/重复/);
+  await assert.rejects(decide({choices:[],details:[],recap:'离开侧殿'}),/target/);
+  assert.throws(()=>transition(board,reply),/缺少本格小结/);
 });
