@@ -732,6 +732,16 @@
   flex-wrap: wrap;
   gap: 7px;
 }
+.sg-route-status:has(.sg-reply-details) { flex-wrap: wrap; }
+.sg-reply-details { min-width: 0; flex-basis: 100%; }
+.sg-reply-details summary { cursor: pointer; }
+.sg-reply-details pre {
+  max-height: 30vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .sg-recovery :is(span, strong, small) {
   width: 100%;
 }

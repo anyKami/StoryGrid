@@ -25,6 +25,44 @@ export function parseCustomParams(text = '') {
   return params;
 }
 
+// Correct punctuation only outside quoted text. A missing value is never a trailing comma.
+function modelSyntax(text) {
+  return text.replace(/"(?:\\[\s\S]|[^"\\])*"|[，：,]/g, (token, index) => {
+    if (token.startsWith('"')) return token.replace(/[\r\n\t]/g, c => JSON.stringify(c).slice(1, -1));
+    if (token === '：') return ':';
+    let next = index + 1, prev = index - 1;
+    while (next < text.length && /\s/.test(text[next])) next++;
+    if (text[next] !== '}' && text[next] !== ']') return ',';
+    while (prev >= 0 && /\s/.test(text[prev])) prev--;
+    return prev >= 0 && !'[{,，:：'.includes(text[prev]) ? '' : ',';
+  });
+}
+
+// JSON.parse keeps only the last occurrence. Inspect each object's own keys
+// after syntax validation, including escaped spellings such as "\u0069d".
+function checkDuplicates(text) {
+  const stack = [];
+  let previous;
+  for (const { 0: token, index } of text.matchAll(/"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]/g)) {
+    const frame = stack.at(-1);
+    if (token === '{' || token === '[') stack.push({ values: new Map() });
+    else if (token === ':') {
+      frame.key = JSON.parse(previous);
+      frame.start = index + 1;
+    } else if (token === ',' || token === '}' || token === ']') {
+      if (frame.key !== undefined) {
+        const value = text.slice(frame.start, index).trim();
+        const old = frame.values.get(frame.key);
+        check(old === undefined || old === value, 'JSON 重复字段值冲突：' + frame.key.slice(0, 80));
+        frame.values.set(frame.key, value);
+        delete frame.key;
+      }
+      if (token !== ',') stack.pop();
+    }
+    previous = token;
+  }
+}
+
 // Consume the outer container as a whole. Never salvage an object nested
 // inside an invalid array or discard a second payload.
 function containers(text) {
@@ -49,7 +87,7 @@ function containers(text) {
     // Ignore numerical footnotes and Markdown labels in surrounding prose.
     if (/^\[\s*\d+\s*\]$/.test(candidate)) continue;
     if (candidate[0] === '[') {
-      try { JSON.parse(candidate); } catch { continue; }
+      try { JSON.parse(modelSyntax(candidate)); } catch { continue; }
     }
     found.push(candidate);
   }
@@ -77,13 +115,20 @@ export function parseJSON(raw) {
     check(!containers(outside).length, multiple);
     payload = fence[1].trim();
   }
+  // Some gateways serialize the entire object as a string. Unwrap exactly once.
+  if ((payload ?? text).startsWith('"') && (payload ?? text).endsWith('"')) {
+    const unwrapped = decode(payload ?? text);
+    check(typeof unwrapped === 'string', '裁判必须返回 JSON 对象');
+    payload = unwrapped.trim();
+  }
   const candidates = containers(payload ?? text);
   check(candidates.length > 0, '裁判未返回 JSON 对象' + preview);
   check(candidates.length === 1, multiple);
   // A fenced response must still decode as a whole; don't salvage nested prose.
-  payload ??= candidates[0];
+  payload = modelSyntax(payload ?? candidates[0]);
   const value = decode(payload);
   check(object(value), '裁判必须返回 JSON 对象');
+  checkDuplicates(payload);
   return value;
 }
 export function endpoint(value, resource = 'chat/completions') {
@@ -136,6 +181,11 @@ async function checkResponse(response, label) {
   throw new Error(label + ' HTTP ' + response.status + (detail ? '：' + detail.slice(0, 160) : ''));
 }
 
+// Retain a bounded preview only while the parsed response is being validated.
+const rawResponses = new WeakMap();
+export function responsePreview(answer) {
+  return rawResponses.get(answer) ?? JSON.stringify(answer)?.slice(0, 32000);
+}
 export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, signal) {
   const timeout = Number(s.timeout),
     tokens = Number(s.tokens),
@@ -197,11 +247,15 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
   }
   const text = await withDeadline(run, timeout * 1000, '逻辑模型请求超时', signal);
   try {
-    return parseJSON(text);
+    const answer = parseJSON(text);
+    rawResponses.set(answer, text.slice(0, 32000));
+    return answer;
   } catch (error) {
-    if (finishReason === 'length')
-      throw new Error('模型输出达到 Token 上限而被截断（finish_reason=length），请检查输出上限或精简上下文', { cause: error });
-    throw error;
+    const failure = finishReason === 'length'
+      ? new Error('模型输出达到 Token 上限而被截断（finish_reason=length），请检查输出上限或精简上下文', { cause: error })
+      : error;
+    if (typeof text === 'string') Object.defineProperty(failure, 'rawReply', { value: text.slice(0, 32000) });
+    throw failure;
   }
 }
 export async function listModels(s, signal, fetcher = globalThis.fetch) {

@@ -184,6 +184,7 @@ export function genreGuidance(id, rule) {
   const tone = preset.id === 'custom' && string(rule) ? rule.trim() : preset.rule;
   return preset.name + '：' + tone + '\n' + chapterEnding;
 }
+export const NARRATIVE_MODES = { interactive: '互动小说', balanced: '均衡', detailed: '深度设定' };
 export const LENGTHS = {
   brief: '精炼 800+',
   full: '饱满 1500+',
@@ -217,6 +218,7 @@ export const DEFAULTS = {
   hideFloatingPill: false,
   actionMode: 'draft',
   postTurn: true,
+  repairWriting: false,
   saveVerification: 'smart',
   coopTurns: 3,
   coopAutoSelect: true,
@@ -231,6 +233,7 @@ export const DEFAULTS = {
   temperature: 0.5,
   timeout: 60,
   tokens: 0,
+  narrativeMode: 'interactive',
   length: 'full',
   notes: '',
   genre: 'adventure',

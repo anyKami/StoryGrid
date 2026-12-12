@@ -2486,6 +2486,10 @@ test('正文重生成和裁判配置更新使推荐缓存失效，界面设置�
   s.customParams = '{"top_p":0.8}';
   await reopen();
   assert.ok(byText('码头旧友6'));
+  assert.equal(s.narrativeMode, 'interactive');
+  s.narrativeMode = 'detailed';
+  await reopen();
+  assert.ok(byText('码头旧友7'));
 });
 
 test('推演时禁用章节继承，失败后立即移除过时推荐并恢复复选框', async (t) => {

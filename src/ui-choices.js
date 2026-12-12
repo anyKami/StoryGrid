@@ -1,6 +1,6 @@
 import { getFlavorMeta, getNodeMeta, getOutcomeMeta, inertModelText } from './types.js';
 import { routes } from './board.js';
-import { el, button, notice } from './dom.js';
+import { el, button, notice, replyDetails } from './dom.js';
 import { archiveButton, relationshipBar, stageNames } from './ui-coop.js';
 
 export function chapterCarryOver(board) {
@@ -113,6 +113,7 @@ export function settlementNotice({ action, pending, feedback, missing, idle, opt
     const retry = button(label, action);
     retry.disabled = pending;
     status.append(el('span', null, message), retry);
+    if (!pending) replyDetails(status, feedback);
   }
   return status;
 }
@@ -137,6 +138,7 @@ export function renderChoices(anchor, b, actions) {
   if (feedback || actions.retryTurn) {
     const status = el('div', 'route-status', feedback?.message ?? '本楼跳过了棋盘裁判，补判后可查看当前路线。');
     status.setAttribute('role', feedback?.failed ? 'alert' : 'status');
+    if (feedback?.failed) replyDetails(status, feedback);
     bar.append(status);
     if (feedback?.pending || actions.retryTurn) {
       const label = feedback?.pending ? '补判中…' : feedback?.failed ? '重试补判' : '补判本楼路线';

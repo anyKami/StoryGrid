@@ -1,6 +1,6 @@
 import { prepareBoard, outgoing, routes, reachable, visibleEnding, coopInProgress } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
-import { requestJSON, withDeadline } from './llm.js';
+import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
   check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
@@ -9,6 +9,8 @@ import { metadata, previousSettlement, replay, stripIllustrations } from './stat
 import { COOP_THRESHOLDS } from './coop-model.js';
 import { cleanActionText, cleanDecision, cleanSettlement, settleBoard, transition } from './transitions.js';
 
+import { judgeGuidance } from './narrative.js';
+import { normalizeReply, inspectScores, writingDictionary } from './model-output.js';
 import { promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
 
 const freeRoutes = ['stay', 'align', 'wildcard', 'skip', 'replan'];
@@ -56,8 +58,12 @@ function cleanWriting(value, opening) {
   const required = ['anchors', 'nodes', 'choices'];
   if (opening) required.push('title', 'premise');
   writingFields(value, required, [], opening ? '开局' : 'replacement');
-  if (Array.isArray(value.anchors))
-    value.anchors.forEach(a => retainFields(a, ['id', 'label', 'description']));
+  value.nodes = writingDictionary(value.nodes, 'nodes');
+  value.choices = writingDictionary(value.choices, 'choices');
+  if (Array.isArray(value.anchors)) for (const a of value.anchors) {
+    retainFields(a, ['id', 'label', 'description']);
+    if (string(a?.id)) a.id = a.id.trim();
+  }
 }
 
 function compactSkeleton(map) {
@@ -115,7 +121,7 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
   Object.values(scenes).forEach(scene => dropBlank(scene, nodeText));
   Object.values(choices).forEach(cleanActionText);
   for (const key of Object.keys(scenes))
-    check(Object.hasOwn(map.nodes, key), '未知或不可改写的格子编号');
+    check(Object.hasOwn(map.nodes, key), '未知或不可改写的格子编号：' + key);
   const nodes = {};
   for (const n of Object.values(map.nodes)) {
     if (!includeRoot && n.id === root) continue;
@@ -149,7 +155,7 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
     nodes[n.id] = { ...n, ...content };
   }
   const edgeIds = new Set(map.edges.map((e) => e.id));
-  check(Object.keys(choices).every((key) => edgeIds.has(key)), '未知路线编号');
+  for (const key of Object.keys(choices)) check(edgeIds.has(key), '未知路线编号：' + key);
   const flavors = { crisis: 'aggressive', explore: 'stealth', rest: 'safe', boon: 'safe' };
   const edges = map.edges.map((e) => {
     const content = choices[e.id];
@@ -195,21 +201,29 @@ function decisionExamples(allowed, board, target) {
       example.replacement = { anchors: [], nodes: {}, choices: {} };
     }
     if (target && board.nodes[target]?.type === 'ending') {
-      example.outcome = { tone: 'bittersweet', summary: '阶段收束', payoffs: ['兑现的因果'] };
+      example.outcome = { tone: '成色英文值', summary: '阶段收束', payoffs: ['兑现的因果'] };
     } else if (route === 'align' || route === 'skip' || route === 'refresh') {
       const source = route === 'refresh' ? current.id : target;
-      const exit = source && outgoing(board, source)[0];
+      const exits = source ? outgoing(board, source) : [null];
       if (route !== 'refresh') example.details.push({ id: example.target, script: '入场剧本', goal: '目标', foreshadowHook: '伏笔' });
-      example.details.push({ id: exit?.to ?? '下格ID', title: '标题', situation: '局势', script: '剧本', goal: '目标', foreshadowHook: '伏笔' });
-      example.choices.push({ id: exit?.id ?? '出边ID', actionTitle: '行动标题', actionPrompt: '我…' });
+      for (const exit of exits) {
+        example.details.push({ id: exit?.to ?? '下格ID', title: '标题', situation: '局势', script: '剧本', goal: '目标', foreshadowHook: '伏笔' });
+        example.choices.push({ id: exit?.id ?? '出边ID', actionTitle: '行动标题', actionPrompt: '我…' });
+      }
     }
-    return JSON.stringify(example);
+    return JSON.stringify(example, (key, value) => {
+      if (typeof value !== 'string' || key === 'route' || key === 'type') return value;
+      if (['target', 'id', 'from', 'to'].includes(key) && !value.endsWith('格ID') && value !== '出边ID') return value;
+      return '《SG填写：' + value + '》';
+    });
   }).join('\n');
 }
 
 // Work only on the cleaned request copy. Replay and graph validation remain strict.
 function recoverMove(board, r, raw, edge) {
   const details = Array.isArray(raw.details) ? raw.details : [];
+  const previousExits = new Set(outgoing(board).map(e => e.id));
+  if (Array.isArray(r.choices)) r.choices = r.choices.filter(c => !previousExits.has(c?.id));
   const old = details.filter(d => d?.id === board.currentNodeId);
   check(old.length <= 1, 'details 中旧格重复');
   if (r.route === 'align' && r.target === undefined) {
@@ -393,21 +407,29 @@ function affinityInstructions(roster, chat) {
   ].filter(Boolean).join('\n');
 }
 
-function cleanAffinity(list, roster) {
-  if (list == null) return [];
-  check(Array.isArray(list), 'coopAffinity 需要数组');
-  const allowed = new Set(roster.map(row => row.id));
-  return list.filter(row => row && allowed.delete(row.id)).map(({ id, delta, reason }) => {
-    check(Number.isSafeInteger(delta) && string(reason), '羁绊好感变动需要整数和正文依据');
-    return { id, delta, reason: reason.trim() };
-  });
-}
-
 export function createDirector(getContext, settings, request = requestJSON) {
   // Capsule batches, chapter creation and repair requests share an operation
   // signal. Never retarget a prompt prepared under an earlier connection.
   const operationSettings = new WeakMap();
+  const pendingAnswers = new WeakMap();
+  // Attach diagnostics only on failure, never to an operation saved in chat.
+  function withDiagnostics(method, signalIndex) {
+    return async (...args) => {
+      const signal = args[signalIndex] ??= new AbortController().signal;
+      try {
+        return await method(...args);
+      } catch (error) {
+        const answer = pendingAnswers.get(signal);
+        if ((answer || error?.cause?.rawReply) && error instanceof Error && Object.isExtensible(error) && !('rawReply' in error))
+          Object.defineProperty(error, 'rawReply', { value: error.cause?.rawReply ?? responsePreview(answer) });
+        throw error;
+      } finally {
+        pendingAnswers.delete(signal);
+      }
+    };
+  }
   async function ask(prompt, signal, prefix = formats, phase = 'decide', slots = [], story = true) {
+    pendingAnswers.delete(signal);
     const ctx = getContext(),
       s = operationSettings.get(signal) ?? { ...settings() };
     if (signal) operationSettings.set(signal, s);
@@ -421,38 +443,112 @@ export function createDirector(getContext, settings, request = requestJSON) {
     const answer = await request(
       ctx,
       s,
-      prefix + '\n' + writingPreferences(entries, phase, slots) +
+      prefix + '\n' + judgeGuidance(s, phase, slots) + writingPreferences(entries, phase, slots) +
         (typeof prompt === 'function' ? prompt(entries, ctx) : prompt) +
         (context ? '\n角色、世界书及近期对话：' + JSON.stringify(context) : ''),
       undefined,
       signal,
     );
     signal?.throwIfAborted();
+    pendingAnswers.set(signal, answer);
+    const output = JSON.stringify(answer, (key, value) =>
+      ['reasoning', 'comment', 'preThink'].includes(key) ? undefined : value);
+    check(!output?.includes('《SG填写：'), '裁判照抄了示例占位符，请重试');
     return answer;
+  }
+  async function completeWriting(board, result, input, signal) {
+    const refresh = result.route === 'refresh';
+    const id = refresh ? board.currentNodeId : result.target;
+    if (!string(id) || !Object.hasOwn(board.nodes, id)) return;
+    const target = board.nodes[id];
+    const exits = outgoing(board, id).filter(e => !['completed', 'missed'].includes(board.nodes[e.to].status));
+    const trial = structuredClone(result);
+    trial.details ??= [];
+    trial.choices ??= [];
+    if (!Array.isArray(trial.details) || !Array.isArray(trial.choices)) return;
+    const gaps = [];
+    function requireText(key, id, keys) {
+      let row = trial[key].find(item => item?.id === id);
+      const missing = keys.filter(k => row?.[k] == null || (typeof row[k] === 'string' && !row[k].trim()));
+      if (!missing.length) return;
+      gaps.push({ key, id, missing, existing: row && { ...row } });
+      if (!row) trial[key].push(row = { id });
+      for (const k of missing) row[k] = '待补写';
+    }
+    const nodes = exits.map(e => board.nodes[e.to]);
+    if (!refresh && (!target.hydrated || target.coop || (target.type === 'mystery' && !target.revealed) ||
+        trial.details.some(d => d?.id === id))) nodes.unshift(target);
+    for (const n of nodes) requireText('details', n.id,
+      !n.hydrated && !['ending', 'wildcard'].includes(n.type) ? narrative : endingExtras);
+    for (const e of exits) requireText('choices', e.id, ['actionTitle', 'actionPrompt']);
+    if (!gaps.length) return;
+
+    // Dry-run every non-writing rule before spending another request. Never commit the trial.
+    transition(board, trial);
+    const scenes = new Map(result.details?.map(d => [d.id, d]));
+    function sceneContext(n) {
+      if (n.id !== id && n.type === 'mystery' && !n.revealed &&
+          !gaps.some(g => g.key === 'details' && g.id === n.id))
+        return { id: n.id, type: n.type, revealed: false };
+      const scene = scenes.get(n.id);
+      return { id: n.id, type: n.type, title: scene?.title ?? n.title,
+        situation: scene?.situation ?? n.situation, goal: scene?.goal ?? n.goal, coop: n.coop?.capsule };
+    }
+    const patch = normalizeReply(await ask([
+      chapterInstructions(board),
+      '仅补写缺失文本。返回 JSON 对象，按 gaps.key 分组到 details 或 choices 数组，每项只写 id 和 missing 列出的非空中文字符串。不得改动路线或既有内容。',
+      'actionPrompt 用玩家第一人称。未知格入口只写可见迹象，不揭底。',
+      JSON.stringify({ input, recap: result.recap, target: id, gaps,
+        nodes: [target, ...exits.map(e => board.nodes[e.to])].map(sceneContext),
+        exits: exits.map(({ id, to, flavor }) => ({ id, to, flavor })) }),
+    ].join('\n'), signal, '只返回单个 JSON 对象。', 'decide', ['node_script', 'node_actions'], false));
+    fields(patch, [], ['details', 'choices'], '补写');
+    for (const key of ['details', 'choices']) {
+      const rows = patch[key] ?? [];
+      const expected = gaps.filter(g => g.key === key);
+      check(Array.isArray(rows) && rows.length === expected.length, '补写 ' + key + ' 数量不符');
+      result[key] ??= [];
+      for (const { id, missing } of expected) {
+        const row = rows.find(item => item?.id === id);
+        const path = '补写 ' + key + '.' + id;
+        fields(row, ['id', ...missing], [], path);
+        let original = result[key].find(item => item.id === id);
+        if (!original) result[key].push(original = { id });
+        for (const k of missing) {
+          check(string(row[k]), path + '.' + k + ' 应为非空文本');
+          original[k] = row[k];
+        }
+      }
+    }
   }
   function settlementInput(options) {
     return playerAction(options?.playerInput ?? getContext().chat.findLast(m => m.is_user && !m.is_system)?.mes ?? '');
   }
   async function resolveAffinity(answer, roster, instructions, input, text, signal, beforeRepair) {
-    const required = roster.some(c => !c.locked);
-    const usable = rows => Array.isArray(rows) && (!rows.length || rows.some(row => roster.some(c => c.id === row?.id)));
-    let rows = answer.coopAffinity;
-    if (required && !usable(rows)) {
+    const { scores, disputed, missing } = inspectScores(answer.coopAffinity, roster);
+    if (roster.some(c => !c.locked) && (missing || disputed.size)) {
       beforeRepair?.();
-      // Keep the chapter verdict intact. Only re-request the missing scores, once.
-      const repair = await ask([instructions, '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
+      const focus = disputed.size ? roster.filter(c => disputed.has(c.id)) : roster;
+      const rules = disputed.size ? affinityInstructions(focus, getContext().chat) +
+        '\n名单中的分数冲突或无效，请逐人重判，无变化也须写 0。' : instructions;
+      const repair = await ask([rules, '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
         '玩家输入：' + input, '本楼正文：' + text].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
-      rows = repair.coopAffinity;
-      check(usable(rows), '补判后仍缺少有效的 coopAffinity，请重试本楼结算');
+      const fixed = inspectScores(repair.coopAffinity, focus);
+      check(!fixed.missing && !fixed.disputed.size && [...disputed].every(id => fixed.scores.has(id)),
+        '补判后仍缺少有效的 coopAffinity，请重试本楼结算' + (disputed.size ? '（' + [...disputed].join('、') + '）' : ''));
+      for (const [id, row] of fixed.scores) scores.set(id, row);
+    } else {
+      check(Array.isArray(answer.coopAffinity), 'coopAffinity 需要数组');
+      check(!disputed.size, 'coopAffinity 好感分数冲突或无效：' + [...disputed].join('、'));
     }
-    return cleanAffinity(rows, roster);
+    return [...scores.values()];
   }
   function knownRelationships(coop) {
     const ctx = getContext();
     return Object.values((coop ?? replay(ctx.chat, undefined, ctx.chatMetadata).coop)?.characters ?? {})
       .filter(c => c.relationship).map(({ name, relationship }) => ({ name, relationship }));
   }
-  return {
+  const api = {
     async prepareCoopCapsule(character, { turns = 3, previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
       const { id, name, notes, aliases, rankPlan, pendingTargetRank: targetRank, relationship, summaries = [], failures = [] } = character;
       check([4, 7, 10].includes(rankPlan) && Number.isInteger(targetRank) && targetRank >= 1 && targetRank <= rankPlan, '人物没有待编入阶级');
@@ -609,6 +705,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             '待补终点：' + JSON.stringify(missingEndings),
           ].filter(Boolean).join('\n'), signal, formats, 'start', ['endings']));
           writingFields(patch, ['nodes'], [], '终点补写');
+          patch.nodes = writingDictionary(patch.nodes, 'nodes');
           retainFields(patch.nodes, ids);
           fields(patch.nodes, ids, [], 'nodes');
           for (const { id, missing } of missingEndings) {
@@ -688,7 +785,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           : '只有最后一轮实际收束才标 completed=true。'),
         '以下是待提取事实的正文：' + text,
       ].filter(Boolean).join('\n');
-      const result = copyModelObject(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', ['node_actions'], false));
+      const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', ['node_actions'], false), 'settlement');
       delete result.coopPlayerResponded;
       if (inEvent) check(object(result.coopEvent), '缺少本轮羁绊演出结算，可在当前事件重试核对');
       else delete result.coopEvent;
@@ -748,8 +845,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
           chapterInstructions(b),
           '一楼一次审查并同时完成下游填活。audit 布尔值表示锚点是否仍成立。',
           'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
-          '仅选一种结构，返回单个 JSON 对象，键名和字符串都用双引号。示例中的占位值、空数组和空对象须按实际要求填充：',
+          '仅选一种结构，返回单个 JSON 对象，键名和字符串都用双引号。示例中的占位值、空数组和空对象须按实际要求填充，必须完整替换《SG填写：…》：',
           decisionExamples(allowedRoutes, b, edge?.to ?? fixedEnding?.target),
+          candidate && '自由 align 只写所选目标及其下游。目标ID → [路线ID,下格ID]：' +
+            JSON.stringify(Object.fromEntries(routes(b).map(e => [e.to, outgoing(b, e.to).map(x => [x.id, x.to])]))),
           allowedRoutes.some(route => route === 'align' || route === 'skip') &&
             '沿路线移动或跳格时，必须在顶层写 target、recap、entryModifier，禁止放进 details。target 只写到达格 ID，details 不得重复提交离开的旧格 ' + current.id + '。',
           ...(candidate ? [
@@ -793,9 +892,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
         ].filter(Boolean).join('\n'),
         signal, formats, 'decide', ['node_script', 'node_actions', ...(candidate || mayReachEnding ? ['endings'] : [])],
       );
-      const r = cleanDecision(answer);
+      const normalized = normalizeReply(answer, 'decision');
+      const r = cleanDecision(normalized);
       if (performing) check(r.route === 'stay', '羁绊格演出中只能 stay');
-      const receivedRoute = answer.route;
+      const receivedRoute = normalized.route;
       if (!freeRoutes.includes(r.route) && r.route !== 'refresh') {
         const received = typeof receivedRoute === 'string' ? JSON.stringify(receivedRoute.slice(0, 64))
           : receivedRoute === undefined ? '缺少 route 字段' : 'route 不是字符串';
@@ -816,7 +916,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         const filled = fillSkeleton(candidate, part, b.genre, false);
         r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors };
       }
-      if (r.route === 'align' || r.route === 'skip') recoverMove(b, r, answer, edge);
+      if (r.route === 'align' || r.route === 'skip') recoverMove(b, r, normalized, edge);
       if (fixedEnding) {
         check(r.route === fixedEnding.route && r.target === fixedEnding.target, '重新结算不能更改已选终点');
         if (fixedEnding.edgeId) r.edgeId = fixedEnding.edgeId;
@@ -827,6 +927,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         r.edgeId = edge.id;
         r.entryModifier = input;
       }
+      let supplemented = false;
       if (r.route === 'skip' && reachableNodes?.has(r.target) && b.nodes[r.target].layer > current.layer + 1) {
         // A free input can jump beyond the capsules exposed to the first judgment.
         // Only after it picks the destination do we reveal those events to the writer.
@@ -834,6 +935,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         const needed = [arrived, ...outgoing(b, arrived.id).map(e => b.nodes[e.to])]
           .filter(n => n.coop && !nearby.has(n.id));
         if (needed.length) {
+          supplemented = true;
           const ids = new Set(needed.map(n => n.id));
           const patch = await ask([
             '【跳格后的羁绊现场填活】跳格目标已锁定。本次只写 {details:[{id,title,situation,script,goal,foreshadowHook}]}。每个列出的羁绊格写一次，保留胶囊内核，结合真实时间、地点、物品与同行者安排演出，不强制瞬移。',
@@ -848,6 +950,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }
       if (!edge && r.route === 'align' && !r.entryModifier) r.entryModifier = input;
       check(refresh ? r.route === 'refresh' : r.route !== 'refresh', '路由类型与请求不符');
+      if (!supplemented && operationSettings.get(signal)?.repairWriting === true &&
+          ['align', 'skip', 'refresh'].includes(r.route)) {
+        await completeWriting(b, r, input, signal);
+      }
       const next = transition(b, r);
       if (['align', 'skip'].includes(r.route) && next.nodes[next.currentNodeId].coop)
         check(r.details.some(d => d.id === next.currentNodeId), '踏入羁绊格需要填活本格现场');
@@ -858,14 +964,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
         check(
           r.route === 'wildcard' ||
             children.every((e) => r.choices.some((c) => c.id === e.id)),
-          '裁判遗漏直连路线行动',
+          '裁判遗漏直连路线行动：' + children.filter(e => !r.choices.some(c => c.id === e.id)).map(e => e.id).join('、'),
         );
         check(
           children.every((e) => r.details.some((d) => d.id === e.to)),
-          '裁判遗漏直连格子伏笔',
+          '裁判遗漏直连格子伏笔：' + children.filter(e => !r.details.some(d => d.id === e.to)).map(e => e.to).join('、'),
         );
       }
       return r;
     },
+  };
+  return {
+    prepareCoopCapsule: withDiagnostics(api.prepareCoopCapsule, 2),
+    recommend: withDiagnostics(api.recommend, 1),
+    start: withDiagnostics(api.start, 1),
+    settleIdle: withDiagnostics(api.settleIdle, 2),
+    settleReply: withDiagnostics(api.settleReply, 2),
+    decide: withDiagnostics(api.decide, 4),
   };
 }

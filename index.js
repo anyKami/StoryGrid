@@ -1,4 +1,4 @@
-import { DEFAULTS, GENRES, SAVE_VERIFICATION, check, normalizeLayers, shouldVerifySave } from './src/types.js';
+import { DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, shouldVerifySave } from './src/types.js';
 import { createDirector, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
 import { append, cacheSettlement, metadata, operationId, replay, resettlementReply, unsettledReply, unsettledTurn, rollbackOperation, sameSettlementText, usableReply, writeMetadata } from './src/state.js';
@@ -72,6 +72,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     maxPerLayer: [5, 6, 7].includes(hostSettings.storyGrid?.maxPerLayer) ? hostSettings.storyGrid.maxPerLayer : DEFAULTS.maxPerLayer,
     endings: [2, 3, 4].includes(hostSettings.storyGrid?.endings) ? hostSettings.storyGrid.endings : DEFAULTS.endings,
     genre: Object.hasOwn(GENRES, hostSettings.storyGrid?.genre) ? hostSettings.storyGrid.genre : DEFAULTS.genre,
+    narrativeMode: Object.hasOwn(NARRATIVE_MODES, hostSettings.storyGrid?.narrativeMode)
+      ? hostSettings.storyGrid.narrativeMode : DEFAULTS.narrativeMode,
     genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },
     recommendChapters: typeof hostSettings.storyGrid?.recommendChapters === 'boolean'
       ? hostSettings.storyGrid.recommendChapters : DEFAULTS.recommendChapters,
@@ -186,7 +188,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     onSettlementError(error, details) {
       const stage = details.phase === 'save' ? '结算保存失败：' : '结算请求或结果校验失败：';
       const message = stage + error.message;
-      automaticSettlementFailure = { ...details, chatId: owner(context()), failed: true, automatic: true, message };
+      automaticSettlementFailure = { ...details, chatId: owner(context()), failed: true, automatic: true, message, rawReply: error.rawReply };
       notice(message);
     },
     changed(route) {
@@ -322,7 +324,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
     return JSON.stringify([
       chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
-      s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars,
+      s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode,
     ]);
   }
   async function recommend(options, signal) {
@@ -782,6 +784,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       await manual('retryTurn', { progress });
       feedback.message = '本楼路线已补判。';
     } catch (error) {
+      feedback.rawReply = error?.rawReply;
       feedback.message = error?.unverified ? error.message : '补判失败：' + (error?.message || String(error));
       feedback.failed = true;
     } finally {
@@ -807,6 +810,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     } catch (error) {
       if (resettleFeedback !== feedback) return;
       if (error?.unverified) resettleFeedback = null;
+      feedback.rawReply = error.rawReply;
       feedback.message = '章间好感结算失败：' + error.message;
       feedback.failed = true;
       if (error?.unverified) idleRetries.delete(key);
@@ -840,6 +844,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     } catch (error) {
       if (resettleFeedback === feedback) {
         if (error?.unverified) report(error);
+        feedback.rawReply = error?.rawReply;
         feedback.message = (missing ? '补结算失败：' : '重新结算失败：') + (error?.message || String(error));
         feedback.failed = true;
       }

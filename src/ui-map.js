@@ -2,7 +2,7 @@ import { getGenre, getNodeMeta, inertModelText, LAYER_RANGES, normalizeLayers } 
 import { routes, visibleEnding } from './board.js';
 import { generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
-import { el, button, notice } from './dom.js';
+import { el, button, notice, replyDetails } from './dom.js';
 import { chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
@@ -321,7 +321,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const generationStatus = el('p', 'rec-loading');
     generationStatus.setAttribute('role', 'status');
     generationStatus.hidden = true;
-    const generationError = el('p', 'rec-error');
+    const generationError = el('div', 'rec-error');
     generationError.setAttribute('role', 'alert');
     generationError.hidden = true;
     let recommended = recommendEnabled && drawer !== 'new-manual';
@@ -395,11 +395,12 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       result.replaceChildren(grid);
       updateControls();
     }
-    function showRecommendationError(message) {
+    function showRecommendationError(message, error) {
       const box = el('div', 'rec-error');
       const detail = el('p', null, message);
       detail.setAttribute('role', 'status');
       box.append(detail, button('重新推荐', () => loadRecommendations(retryTitles)));
+      replyDetails(box, error);
       result.replaceChildren(box);
       updateControls();
     }
@@ -436,7 +437,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       } catch (error) {
         if (!controller.signal.aborted && modal.open && body.parentNode === content) {
           if (selectionContext().key !== key) checkRecommendationProgress();
-          else showRecommendationError('剧情方向推荐失败。' + error.message);
+          else showRecommendationError('剧情方向推荐失败。' + error.message, error);
         }
       } finally {
         if (recommendationRequest === controller) recommendationRequest = null;
@@ -503,6 +504,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
             : '棋盘生成失败：' + detail;
           generationError.hidden = false;
           notice(generationError.textContent);
+          replyDetails(generationError, error);
         }
       } finally {
         // An older cancelled request must not reset a newer submission's controls.

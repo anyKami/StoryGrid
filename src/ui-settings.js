@@ -1,5 +1,5 @@
 import {
-  SAVE_VERIFICATION, TYPES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
+  SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -130,6 +130,8 @@ export function renderSettings(container, s, {
   const link = group('逻辑裁判');
   add(link, 'enabled', '启用剧情棋盘', 'checkbox');
   add(link, 'postTurn', '回复后自动结算线索与隐藏路线', 'checkbox');
+  add(link, 'repairWriting', '裁判漏写格子或行动时自动补写', 'checkbox');
+  link.append(el('small', null, '默认关闭。沿路线移动、跳格或重推时，仅补写缺失文本，最多额外请求一次。'));
   add(link, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
   link.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
   const { current, names } = chatPresets();
@@ -280,6 +282,8 @@ export function renderSettings(container, s, {
     s.customGenreRule = rule.value;
     save();
   });
+  add(writing, 'narrativeMode', '叙事偏好', 'select', { items: NARRATIVE_MODES });
+  writing.append(el('small', null, '同步影响正文与裁判。互动小说侧重人物和选择，均衡兼顾世界细节，深度设定可展开原理。目标字数不变。'));
   add(writing, 'length', '目标字数', 'select', { items: LENGTHS });
   add(writing, 'notes', '结构与风格补充', 'textarea', {
     placeholder: '例如：使用有限第三人称，保留对话留白。',

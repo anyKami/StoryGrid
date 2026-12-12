@@ -1,4 +1,5 @@
 import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, resolveTemplate, string } from './types.js';
+import { proseGuidance } from './narrative.js';
 import { coopInProgress, routes, visibleEnding } from './board.js';
 
 // Older receipts stored model output and player instructions as one unescaped
@@ -33,6 +34,60 @@ function coopGuidance(n) {
   ];
 }
 
+// Select complete evidence for prose only. The board, receipts and judge still
+// retain the full text. Array order is insertion order, not an update timestamp.
+function historyForProse(board, node, outcome) {
+  const focus = [node.title, node.recap, node.goal, node.situation, node.script, node.entryModifier,
+    node.coop?.characterName, outcome?.summary, ...(outcome?.payoffs ?? [])].filter(Boolean).join('\n');
+  const conditions = new Set(board.edges.filter(e => e.from === node.id).map(e => e.conditionFlag));
+  const pairs = /(?=([\p{L}\p{N}]{2}))/gu;
+  const terms = new Set([...focus.matchAll(pairs)].map(match => match[1]));
+  function relevance(text) {
+    const hits = new Set();
+    for (const [, pair] of text.matchAll(pairs)) {
+      if (terms.has(pair)) hits.add(pair);
+      if (hits.size === 5) break;
+    }
+    return hits.size;
+  }
+  function select(cost, budget, limit) {
+    const rows = board.flags.filter(f => (f.kind === 'cost') === cost);
+    const unique = new Map();
+    for (const [index, flag] of rows.entries()) {
+      const text = flag.text.trim();
+      const key = text.replace(/\s+/g, '').replace(/[。；;]+$/, '');
+      const priority = conditions.has(flag.id) ? 20 :
+        flag.kind === 'hidden_key' || flag.id.startsWith('coop_boon_') ? 12 : flag.kind === 'clue' ? 3 : 0;
+      unique.set(key, { text, index, priority: Math.max(priority, unique.get(key)?.priority ?? 0) });
+    }
+    const items = [...unique.values()];
+    if (items.length > limit || items.reduce((size, row) => size + row.text.length + 1, 0) > budget) {
+      for (const row of items) {
+        // Prefer whole facts. For a long multi-sentence record use the most relevant sentence.
+        if (row.text.length > 140) {
+          const sentences = row.text.split(/(?<=[。！？])/u).filter(s => s.trim());
+          row.text = sentences.map(text => ({ text, score: relevance(text) }))
+            .sort((a, b) => b.score - a.score)[0].text;
+        }
+        row.priority += relevance(row.text) + (row.index === rows.length - 1 ? 8 : 0);
+      }
+      items.sort((a, b) => b.priority - a.priority || b.index - a.index);
+    }
+    const selected = [];
+    const seen = new Set();
+    for (const row of items) {
+      if (selected.length === limit) break;
+      if (seen.has(row.text) || row.text.length > budget) continue;
+      selected.push(row);
+      seen.add(row.text);
+      budget -= row.text.length + 1;
+    }
+    return selected.sort((a, b) => a.index - b.index).map(row => inertModelText(row.text)).join('；') ||
+      (rows.length ? '详见前情，未在此展开' : '暂无');
+  }
+  return [select(false, 520, 6), select(true, 270, 3)];
+}
+
 export function buildPrompt(b, settings = {}) {
   const n = b.nodes[b.currentNodeId],
     type = getNodeMeta(n.type, b.genre);
@@ -47,12 +102,12 @@ export function buildPrompt(b, settings = {}) {
   const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => visibleEnding(b, n));
   const outcome = b.status === 'completed' ? b.outcome : null;
   const tone = outcome && getOutcomeMeta(outcome.tone);
-  const flagTexts = (isCost) => b.flags.filter((f) => (f.kind === 'cost') === isCost)
-    .map((f) => inertModelText(f.text)).join('；') || '暂无';
+  const [states, costs] = historyForProse(b, n, outcome);
   // Keep player-authored genre rules, notes and templates available to the host's macro engine.
   return [
     '【故事题材与风格红线】',
     genreGuidance(b.genre, b.genreRule),
+    proseGuidance(settings),
     '【本楼单元剧结构与篇幅要求】',
     (LENGTHS[settings.length] ?? LENGTHS.full) + ' 字。' + (settings.notes ?? ''),
     '写成完整单元剧。① 承接入场定调。② 充分展开本格冲突或事件，禁止一笔带过。③ 写至阶段性落点。④ ' +
@@ -70,8 +125,9 @@ export function buildPrompt(b, settings = {}) {
     (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
     ...coopGuidance(n),
     n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),
-    '已获得的状态与线索：' + flagTexts(false),
-    '已背负的未解代价：' + flagTexts(true),
+    '前情摘录仅供承接，省略不代表失效，不逐项复述。',
+    '已获得的状态与线索：' + states,
+    '已背负的未解代价：' + costs,
     ...(tone ? [
       '【本章终局定调与必兑现因果】',
       '结局成色：' + tone.join(' ') + ' —— ' + inertModelText(outcome.summary),
