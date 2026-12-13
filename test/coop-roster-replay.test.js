@@ -119,6 +119,27 @@ test('旧档 turn 后先建档再补写 settle，保留原修订依赖且改字�
   assert.equal(replay(chat).coop.characters.phoebe.affinity, 28);
 });
 
+for (const bind of [false, true]) test('隐藏历史回复保留两次章间判分、新章和后续走格 · ' + (bind ? '绑定正文' : '旧存档'), () => {
+  const chat = [{}, { mes: '分享名录', swipe_id: 0 }, { mes: '一起探路' }, { mes: '新章' }, { mes: '去钟楼' }];
+  append(chat[0], { kind: 'coop', id: 'add', base: null, action: { ...character, initialAffinity: 11 } });
+  append(chat[1], { kind: 'coopIdle', id: 'old', base: 'add', text: '另一版', affinity: change(-1, '旧版') }, bind);
+  append(chat[1], { kind: 'coopIdle', id: 'first', base: 'add', text: chat[1].mes, affinity: change(2, '分享') }, bind);
+  append(chat[2], { kind: 'coopIdle', id: 'second', base: 'first', text: chat[2].mes, affinity: change(1, '同行') }, bind);
+  append(chat[3], { kind: 'start', id: 'chapter', base: 'second', board: fixture() });
+  append(chat[4], turn('move', 'chapter', advance()));
+  const before = replay(chat);
+  assert.equal(before.coop.characters.phoebe.affinity, 14);
+  assert.equal(before.board.currentNodeId, 'watch');
+  for (const i of [1, 2, 3, 4]) {
+    chat[i].is_system = true;
+    assert.deepEqual(replay(structuredClone(chat)), before);
+  }
+  chat[1].swipe_id = 1;
+  assert.equal(replay(chat).coop.characters.phoebe.affinity, 11);
+  chat[1].swipe_id = 0;
+  assert.deepEqual(replay(chat), before);
+});
+
 test('旧闲聊改字只撤回本楼好感；末楼可重算，后续旧开局与花名册可继续回放', () => {
   const chat = [{}, { mes: '交给同伴' }], reply = chat[1];
   append(chat[0], { kind: 'coop', id: 'add', base: null, action: character });

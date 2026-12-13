@@ -87,6 +87,17 @@ test('胶囊逐人生成且同章避重，开局失败重试使用已保存胶�
   assert.deepEqual(h.ctx.chat,before);
 });
 
+test('隐藏楼不触发新的章间好感请求', async t => {
+  let requests = 0;
+  const h = setup(t, { settleIdle: async () => { requests++; return { coopAffinity: [] }; } });
+  await h.add('阿晴', 0);
+  h.ctx.extensionSettings.storyGrid.coopIdleSettlement = true;
+  h.ctx.chat.push({ is_user: true, mes: '同行' }, { mes: '系统通知', is_system: true });
+  await h.events.received(2, 'normal');
+  assert.equal(requests, 0);
+  assert.equal(metadata(h.ctx.chat[2]).ops, undefined);
+});
+
 test('章间好感平时零请求，开启后按正文版本一次结算，失败不残留记录',async t=>{
   let requests=0,id;
   const h=setup(t,{settleIdle:async (_coop,text)=>{requests++;return {coopAffinity:[{id,delta:text==='拒绝'?-5:3,reason:text}]};}});

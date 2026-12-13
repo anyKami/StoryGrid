@@ -407,7 +407,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         continue;
       }
       if (op.kind === 'coopIdle') {
-        if (!matchesBase || msg.is_user || msg.is_system || staleSettlement) continue;
+        // SillyTavern also marks hidden replies as is_system. Hiding a reply
+        // must not invalidate its saved score or the chapter based on it.
+        if (!matchesBase || msg.is_user || staleSettlement) continue;
         if (!matchesText(op)) {
           if (ambiguous(op)) {
             staleSettlement = { index: i, base: revision, ambiguous: true };
