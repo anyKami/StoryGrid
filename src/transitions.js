@@ -312,6 +312,10 @@ function mergeFlags(b, delta) {
   for (const f of delta) {
     if (reserved.has(f.id)) continue; // Only a locally verified archive awards this boon.
     const index = b.flags.findIndex((x) => x.id === f.id);
+    if (b.flags[index]?.kind === 'hidden_key' && f.kind !== 'hidden_key') {
+      b.unlockedKeys ??= [];
+      if (!b.unlockedKeys.includes(f.id)) b.unlockedKeys.push(f.id);
+    }
     if (index >= 0) b.flags[index] = { ...f };
     else b.flags.push({ ...f });
   }

@@ -144,6 +144,58 @@ export const GENRES = {
     flavors: { aggressive: '硬拼', stealth: '巧破', safe: '稳扎', story: '顺势', hidden: '隐藏' },
     ending: '迎来本章试炼、考核或目标的阶段揭晓，兑现人物成长、名声或心态蜕变，并开启更高一级的新舞台。',
   },
+  desire: {
+    id: 'desire', name: '💋 欲望交织', adult: true,
+    rule: '在彼此吸引之外，给两个人各自想要的东西。有人想靠近却不想许诺，有人肯袒露欲望却藏着真心。让他们自己决定说到哪一步。',
+    nodes: {
+      story: ['💋', '升温格', '顺着彼此真实的反应写。平常说得出口的玩笑，今天或许忽然有了分量。'],
+      crisis: ['🔥', '克制格', '写想要与顾虑同时存在的瞬间。坦白、停下或把话说开，都能改变此刻的关系。'],
+      explore: ['🪞', '试探格', '从对方愿意透露的偏好、犹豫或意外的坦率里，发现先前猜错了什么。'],
+      boon: ['🫦', '诱惑格', '让一个合心意的邀请有被接住、改口或婉拒的余地。'],
+      rest: ['🌙', '余韵格', '回到寻常小事，看看刚才的亲近或退让，怎样悄悄改变了两人的相处。'],
+    },
+    flavors: { aggressive: '直言', stealth: '暗示', safe: '留白', story: '顺势', hidden: '隐藏' },
+    ending: '让本章说出口或没说出口的愿望有回音。彼此心动也可以各有打算。',
+  },
+  secret: {
+    id: 'secret', name: '🍷 秘密情缘', adult: true,
+    rule: '写一段只有当事人知道全貌的关系。让公开身份和私下相处彼此映照，保密的缘由和代价随处境变化。',
+    nodes: {
+      story: ['🍷', '私会格', '借一个合乎身份的空隙相见。即使身在众人之间，也可以有只说给对方听的话。'],
+      crisis: ['👁️', '暴露格', '让一处已经留下的痕迹变得要紧。谁在意它，谁愿意解释，谁有理由装作没看见？'],
+      explore: ['🗝️', '窥秘格', '从公开说辞与私下默契的落差里，看清对方在保护什么。'],
+      boon: ['🕯️', '独处格', '给两人一段无需扮演公开身份的时间，容许他们把它用在意想不到的小事上。'],
+      rest: ['⛺', '避风格', '暂时卸下遮掩的疲惫，让相处有几分寻常日子的味道。'],
+    },
+    flavors: { aggressive: '挑明', stealth: '掩护', safe: '静观', story: '默契', hidden: '隐藏' },
+    ending: '回应为秘密付过的代价。公开多少、向谁坦白或依旧保留，都取决于当事人的选择。',
+  },
+  chemistry: {
+    id: 'chemistry', name: '👑 情欲博弈', adult: true,
+    rule: '让旗鼓相当的成年人在相互欣赏中争取主动。挑衅、示弱、坦白都可能改变局面，彼此自愿的游戏随时可以停下。',
+    nodes: {
+      story: ['♟️', '交锋格', '让双方带着各自的目的接招，一句真话也能让原本胸有成竹的人乱了分寸。'],
+      crisis: ['⚖️', '对峙格', '让各自的底线浮出来。有人当真了，另一方会收手、换个提议，还是也认真起来？'],
+      explore: ['🃏', '探底格', '从对方愿意让出的先手，或偏偏不肯拿来开玩笑的事，看出真实在意之处。'],
+      boon: ['🔄', '反转格', '把改变节奏的机会交给先前被动的一方。可以反客为主，也可以大方认输。'],
+      rest: ['🍵', '停战格', '给两人一段不用争输赢的相处，留意谁先露出了平时藏好的那一面。'],
+    },
+    flavors: { aggressive: '出招', stealth: '示弱', safe: '收手', story: '接招', hidden: '隐藏' },
+    ending: '落定这一回合真正改变的事。谁赢了表面上的较量，和谁更愿意交付信任，可以是两回事。',
+  },
+  reverie: {
+    id: 'reverie', name: '🌙 沉溺之夜', adult: true,
+    rule: '把镜头留给一段舍不得结束的相处。借光影、声息、触感和熟悉的习惯写亲密，顺着现场的时间与地点展开。',
+    nodes: {
+      story: ['🌙', '亲近格', '从当下两人都愿意延续的事写起，让亲近发生在彼此的回应里。'],
+      crisis: ['🌊', '波澜格', '用眼前真实的小牵挂打破片刻安逸，给对方顺势说出心里话的机会。'],
+      explore: ['💌', '心事格', '一件寻常物件或一个旧习惯，或许能引出一段平时没机会聊的往事。'],
+      boon: ['✨', '惊喜格', '让被记住的细小偏好有一次回响，心意可以笨拙，也可以很懂对方。'],
+      rest: ['🛋️', '温存格', '放慢下来，留给两人闲谈、依偎或自在共处的时间。安静也有内容。'],
+    },
+    flavors: { aggressive: '邀约', stealth: '逗趣', safe: '陪伴', story: '随心', hidden: '隐藏' },
+    ending: '让这一段时光有个自然的停顿。用道别、日常里的小变化或共同记住的细节留住余温。',
+  },
   custom: {
     id: 'custom', name: '✍️ 自定义题材',
     rule: '按当前角色卡与世界观自然发挥。',
@@ -158,6 +210,11 @@ export const GENRES = {
     ending: '依据本章题材回应已铺设的伏笔和玩家选择。',
   },
 };
+export const ADULT_MODES = { off: '关闭', natural: '自然发展', focus: '重点描写' };
+export const adultEnabled = mode => mode === 'natural' || mode === 'focus';
+export function availableGenres(mode) {
+  return Object.values(GENRES).filter(g => !g.adult || adultEnabled(mode));
+}
 export function getGenre(id) {
   check(Object.hasOwn(GENRES, id), '故事类型无效');
   return GENRES[id];
@@ -179,10 +236,12 @@ export function resolveTemplate(settings, type, genreId) {
   const override = settings.genreTemplates?.[id]?.[type];
   return string(override) ? override.trim() : getDefaultTemplate(type, id);
 }
-export function genreGuidance(id, rule) {
+export function genreTone(id, rule) {
   const preset = getGenre(id);
-  const tone = preset.id === 'custom' && string(rule) ? rule.trim() : preset.rule;
-  return preset.name + '：' + tone + '\n' + chapterEnding;
+  return preset.id === 'custom' && string(rule) ? rule.trim() : preset.rule;
+}
+export function genreGuidance(id, rule) {
+  return getGenre(id).name + '：' + genreTone(id, rule) + '\n' + chapterEnding;
 }
 export const NARRATIVE_MODES = { interactive: '互动小说', balanced: '均衡', detailed: '深度设定' };
 export const LENGTHS = {
@@ -237,6 +296,7 @@ export const DEFAULTS = {
   length: 'full',
   notes: '',
   genre: 'adventure',
+  adultMode: 'off',
   customGenreRule: '',
   genreTemplates: {},
   recommendChapters: true,
@@ -263,6 +323,11 @@ export function string(v) {
 export function inertModelText(value) {
   return String(value ?? '').replaceAll('{{', '｛｛').replaceAll('}}', '｝｝').replaceAll('<%', '＜%');
 }
+// Authored prose preferences and old snapshots can use the host's name substitutions.
+export function proseWithNames(text) {
+  return text.split(/(\{\{(?:user|char)\}\})/i)
+    .map((part, index) => index % 2 ? part : inertModelText(part)).join('');
+}
 // Call only on a private copy of model output. Never coerce required values.
 export function dropBlank(v, optional) {
   if (!object(v)) return;
@@ -275,6 +340,7 @@ export function copyModelObject(raw) {
   const copy = structuredClone(raw);
   delete copy.reasoning;
   delete copy.comment;
+  delete copy.preThink;
   return copy;
 }
 export function id(v) {

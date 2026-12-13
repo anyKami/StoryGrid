@@ -45,7 +45,7 @@ export function metadata(message) {
 }
 export function writeMetadata(message, patch) {
   const value = structuredClone({ ...metadata(message), ...patch, swipe: message.swipe_id ?? 0 });
-  if (Number.isInteger(message.swipe_id)) value.branchId ??= operationId();
+  if (Number.isInteger(message.swipe_id) || patch.turn) value.branchId ??= operationId();
   message.extra = { ...message.extra, storyGridMap: value };
   if (Number.isInteger(message.swipe_id)) {
     message.swipe_info ??= [];
@@ -57,15 +57,49 @@ export function writeMetadata(message, patch) {
     };
   }
 }
-export function append(message, record) {
-  if (!(metadata(message).ops ?? []).some((op) => op.id === record.id))
-    writeMetadata(message, {
-      ops: [...(metadata(message).ops ?? []), record],
-    });
+// Pin a settled reply to the operation on this swipe, not the host's mutable display text.
+// Legacy records without a selection keep their original text-based version matching.
+export function settlementBody(message) {
+  const { bodyId, ops } = metadata(message);
+  if (bodyId === undefined) return message?.mes;
+  const selected = ops?.find(op => op.id === bodyId);
+  return selected?.text ?? selected?.reviewText;
+}
+
+// Called only on a native edit, a continuation, or an explicit recheck.
+// null means a new body is awaiting judgment. undefined preserves legacy matching.
+export function selectReplyBody(message, original) {
+  const { ops = [], bodyId, previousDisplay } = metadata(message);
+  const versions = ops.filter(hasBody);
+  if (!versions.length && !ops.some(op => op.kind === 'turn' || op.control)) return false;
+  const exact = versions.findLast(op => (op.text ?? op.reviewText) === message.mes);
+  const matches = exact ? [exact] : versions.filter(op => sameSettlementText(op.text ?? op.reviewText, message.mes));
+  // Multiple equivalent legacy versions still need the original disambiguation below.
+  const restored = original !== undefined && sameSettlementText(previousDisplay?.text, message.mes) ? previousDisplay.id : null;
+  // A skipped turn can have its own archive, even after another version was judged.
+  const next = matches.length > 1 ? undefined : matches[0]?.id ?? restored ??
+    ops.findLast(op => op.control && sameSettlementText(op.text, message.mes))?.id ?? null;
+  if (next === bodyId) return false;
+  // Keep just the last divergent display a player actually edited, never plugin history.
+  const remember = bodyId && original !== undefined && !sameSettlementText(original, settlementBody(message));
+  writeMetadata(message, { bodyId: next, ...(remember && { previousDisplay: { id: bodyId, text: original } }) });
+  return true;
+}
+
+const hasBody = op => op.kind === 'settle' || op.kind === 'coopIdle' || op.reviewText !== undefined;
+
+export function append(message, record, bindBody = false) {
+  const { ops = [], bodyId } = metadata(message);
+  if (ops.some(op => op.id === record.id)) return;
+  const standaloneControl = record.control && !bodyId && !ops.some(hasBody);
+  writeMetadata(message, {
+    ops: [...ops, record],
+    ...(bindBody && (hasBody(record) || standaloneControl) && { bodyId: record.id }),
+  });
 }
 // The active swipe can change while saveChat is pending. Undo only our write
 // in each copy that still contains it, preserving concurrent metadata changes.
-export function rollbackOperation(message, swipe, id, previousTurn, branchId) {
+export function rollbackOperation(message, swipe, id, previousTurn, branchId, previousBodyId) {
   // A turn ID may be shared by several generated variants. On a late failure
   // roll back only the branch that was actually written, even after a splice.
   const info = branchId ? message.swipe_info?.find(s => s?.extra?.storyGridMap?.branchId === branchId)
@@ -76,6 +110,7 @@ export function rollbackOperation(message, swipe, id, previousTurn, branchId) {
     if (!saved?.ops?.some(op => op.id === id)) continue;
     extra.storyGridMap = {
       ...saved, ops: saved.ops.filter(op => op.id !== id),
+      ...(saved.bodyId === id && { bodyId: previousBodyId }),
       ...(saved.turn?.op?.id === id && { turn: previousTurn }),
     };
     if (previousTurn === undefined && saved.turn?.op?.id === id) delete extra.storyGridMap.turn;
@@ -265,16 +300,17 @@ function rosterTimeline(chat, chatMetadata) {
 // survives branch changes and therefore cannot identify the intended verdict.
 function chooseVersion(versions, op, chat, index, end, selectedBase) {
   const peers = versions.filter(v => v.kind === op.kind && v.base === op.base);
-  const exact = peers.find(v => v.text === chat[index].mes);
+  const body = settlementBody(chat[index]);
+  const exact = peers.find(v => v.text === body);
   if (exact) return exact;
-  const candidates = peers.filter(v => sameSettlementText(v.text, chat[index].mes));
+  const candidates = peers.filter(v => sameSettlementText(v.text, body));
   if (candidates.length < 2) return candidates[0];
   const used = new Set();
   if (candidates.some(v => v.id === selectedBase)) used.add(selectedBase);
   for (let i = index; i <= end; i++) {
     for (const child of metadata(chat[i]).ops ?? []) {
       if (child.kind === 'coopCache' || Number.isInteger(child.rosterAt)) continue;
-      if (child.control && !sameSettlementText(child.text, chat[i].mes)) continue;
+      if (child.control && !sameSettlementText(child.text, settlementBody(chat[i]))) continue;
       if (candidates.some(v => v.id === child.base)) used.add(child.base);
     }
   }
@@ -285,8 +321,9 @@ function chooseVersion(versions, op, chat, index, end, selectedBase) {
 export function previousSettlement(chat, index) {
   const message = chat[index];
   const versions = metadata(message).ops?.filter(o => o.kind === 'settle') ?? [];
-  const candidate = versions.findLast(o => o.text === message.mes) ??
-    versions.findLast(o => sameSettlementText(o.text, message.mes));
+  const body = settlementBody(message);
+  const candidate = versions.findLast(o => o.text === body) ??
+    versions.findLast(o => sameSettlementText(o.text, body));
   return candidate && chooseVersion(versions, candidate, chat, index, chat.length - 1);
 }
 
@@ -389,7 +426,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       } else if (op.kind === 'coop') {
         if (op.control) {
           if (!matchesBase || staleSettlement) continue;
-          if (!sameSettlementText(op.text, msg.mes)) continue;
+          if (!sameSettlementText(op.text, settlementBody(msg))) continue;
           if (!releasedInvitations.has(op.control.nodeId)) {
             const next = applyCoopControl(board, op.control);
             coop = archiveCoop(coop, board, next, i + 1, op.control.reason);
@@ -462,7 +499,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (op.reviewText !== undefined) {
             // With automatic settlement off the original reviewed text has no
             // separate settlement. Other versions must not invalidate it.
-            if (sameSettlementText(op.reviewText, msg.mes)) matchedReview = op.id;
+            if (sameSettlementText(op.reviewText, settlementBody(msg))) matchedReview = op.id;
             else staleSettlement = { index: i, base: op.id };
           }
         } else if (op.kind === 'settle') {

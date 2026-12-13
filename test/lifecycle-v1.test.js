@@ -4,7 +4,7 @@ import { setImmediate as nextTask } from 'node:timers/promises';
 import { parseJSON, requestJSON } from '../src/llm.js';
 import { createDirector } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
-import { append, metadata, replay } from '../src/state.js';
+import { append, metadata, replay, selectReplyBody } from '../src/state.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS } from '../src/types.js';
 import { fixture, edge, detail, wild, verdict, advance, endingOutcome } from './fixture.js';
@@ -379,7 +379,10 @@ test('结算期间切聊天、Swipe、更换正文、写入新 revision 或继�
     const m = await g.receive('得到铜钥匙');
     if (change === 'chat') g.ctx.chatId = 'elsewhere';
     if (change === 'swipe') m.swipe_id++;
-    if (change === 'text') m.mes = '正文被重写';
+    if (change === 'text') {
+      m.mes = '正文被重写';
+      selectReplyBody(m);
+    }
     if (change === 'revision') append(m, { kind: 'undo', id: 'undo', base: g.state().revision });
     if (change === 'next') await g.send('现在离开');
     if (change === 'reset') g.engine.reset();

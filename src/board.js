@@ -3,7 +3,7 @@ import {
   TYPES,
   FLAVORS,
   MAX_NODES_PER_LAYER,
-  GENRES,
+  GENRES, ADULT_MODES, adultEnabled,
   check,
   id,
   object,
@@ -105,7 +105,7 @@ export const outgoing = (b, from = b.currentNodeId) => b.edges.filter((e) => e.f
 // use that exception for new judgments, route previews or unvisited endings.
 export const unlocked = (b, e, fromHistory = false) =>
   e.conditionFlag ? b.flags.some(f => f.id === e.conditionFlag &&
-    (fromHistory || !b.nodes[e.to].hiddenEnding || f.kind === 'hidden_key')) : !e.locked;
+    (fromHistory || !b.nodes[e.to].hiddenEnding || f.kind === 'hidden_key' || b.unlockedKeys?.includes(f.id))) : !e.locked;
 export const routes = (b, fromHistory = false) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
   outgoing(b).filter(
     (e) => unlocked(b, e, fromHistory) && !['completed', 'missed'].includes(b.nodes[e.to].status),
@@ -240,9 +240,11 @@ export function prepareBoard(input) {
       'genre',
       'maxPerLayer',
     ],
-    ['status', 'replanCount', 'genreRule'],
+    ['status', 'replanCount', 'genreRule', 'adultMode'],
   );
   check(Object.hasOwn(GENRES, raw.genre), '故事类型无效');
+  if ('adultMode' in raw) check(Object.hasOwn(ADULT_MODES, raw.adultMode), '成人向偏好无效');
+  if (GENRES[raw.genre].adult) check(adultEnabled(raw.adultMode), '该题材需要开启成人向内容');
   if (raw.genre !== 'custom') delete raw.genreRule;
   else if ('genreRule' in raw) check(typeof raw.genreRule === 'string', '自定义题材规则应为文本');
   check(id(raw.id) && string(raw.title) && string(raw.premise), '副本缺少基本信息');

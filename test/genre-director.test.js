@@ -423,8 +423,28 @@ test('按正文重判发前选定的终点时限制原路线，拒绝模型改�
   assert.equal(example.target,'beacon');
   assert.ok(example.outcome?.payoffs.length);
   assert.doesNotMatch(model.prompts[0], /重绘候选：/);
+  const {target,...withoutTarget}=ending;
+  model.answer = () => withoutTarget;
+  assert.equal((await judge()).target, target);
+  model.answer = () => ({...ending,target:'west'});
+  await assert.rejects(judge(), /不能更改已选终点/);
   model.answer = () => verdict('stay');
   await assert.rejects(judge(), /不能更改已选终点/);
+});
+
+test('重判多出口终点，漏写目标沿用已选路线，明确给出另一条边则拒绝', async () => {
+  const {director,model}=directorMock();
+  const b=transition(prepareBoard(fixture()),verdict('skip',{
+    target:'inn', recap:'抵达驿站', details:['inn','beacon','cove'].map(detail),
+    flags:[{id:'key',kind:'hidden_key',text:'铜钥匙'}],
+  }));
+  assert.equal(routes(b).length,2);
+  const ending=verdict('align',{target:'beacon',edgeId:'inn_beacon',recap:'点亮海灯',outcome:endingOutcome()});
+  const judge=()=>director.decide(b,'出发',null,false,undefined,'海灯亮了。',ending);
+  model.answer=()=>verdict('align',{recap:'点亮海灯',outcome:endingOutcome()});
+  assert.equal((await judge()).target,'beacon');
+  model.answer=()=>verdict('align',{edgeId:'inn_cove',recap:'突然转向',outcome:endingOutcome()});
+  await assert.rejects(judge(),/不能更改已选终点/);
 });
 
 test('奇招先规范路由再清理空条件，保留模型返回的原始文本', async () => {
@@ -867,6 +887,34 @@ test('开局推荐区分左卡正统延续与中右换轨，延续世界观并�
     assert.equal(candidates.length, baseGenre === 'custom' ? 9 : 8);
     assert.ok(candidates.every(({ id, name, rule }) => id !== 'custom' && id !== baseGenre && name && rule));
   }
+});
+
+test('推荐随本章档位过滤题材，关闭时上章的成人题材也不混入基准', async () => {
+  const { director, model } = directorMock({ genre: 'secret', adultMode: 'natural' });
+  const items = ids => ({ recommendations: ids.map(genre => ({genre, title: genre, summary: '沿岸灯光亮起'})) });
+  model.answer = () => items(['secret', 'chemistry', 'daily']);
+  await director.recommend();
+  assert.match(model.prompts.at(-1), /成人向 · 自然发展/);
+  model.answer = () => items(['romance', 'desire', 'daily']);
+  await assert.rejects(director.recommend({ adultMode: 'off' }), /候选流派/);
+  assert.doesNotMatch(model.prompts.at(-1), /成人向|秘密情缘|欲望交织|情欲博弈|沉溺之夜/);
+  await assert.rejects(director.start({ genre: 'secret', adultMode: 'off' }), /请先开启/);
+});
+
+test('成人向随棋盘回放并穿过重绘、结算与正文，旧档不读取新默认', async () => {
+  const { director, model, settings } = directorMock();
+  const msg = {};
+  const board = await director.start({ genre: 'desire', adultMode: 'focus' });
+  append(msg, { kind: 'start', id: 'chapter', board });
+  const restored = replay([msg]).board;
+  assert.equal(restored.adultMode, 'focus');
+  model.answer = redrawAnswer;
+  await director.decide(restored, '换条路线。');
+  model.answer = () => ({ flags: [], recap: '一同启程。' });
+  await director.settleReply(restored, '一同启程。');
+  for (const p of [...model.prompts, buildPrompt(restored, settings)]) assert.match(p, /成人向 · 重点描写/);
+  settings.adultMode = 'focus';
+  assert.doesNotMatch(buildPrompt(prepareBoard(fixture()), settings), /成人向/);
 });
 
 test('开局推荐拒绝数量、流派、字段或内容不合法的模型输出', async () => {

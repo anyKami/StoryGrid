@@ -7,7 +7,7 @@ import { PROMPT_BOOK, promptHash, promptText, rankBlueprint, readPromptEntries, 
 
 const row = (key, content) => ({ comment: '自定义 [' + key + ']', content, disable: false });
 
-test('专属书安装 20 条独立规则，默认关闭且不可触发；再次同步无写入', async () => {
+test('专属书安装 23 条独立规则，默认关闭且不可触发；再次同步无写入', async () => {
   let book, writes = 0;
   const ctx = {
     loadWorldInfo: async name => { assert.equal(name, PROMPT_BOOK); return book; },
@@ -15,7 +15,7 @@ test('专属书安装 20 条独立规则，默认关闭且不可触发；再次�
   };
   assert.equal((await syncPromptWorldbook(ctx)).synced, true);
   const entries = Object.values(book.entries);
-  assert.equal(entries.length, 20);
+  assert.equal(entries.length, 23);
   for (const e of entries) {
     assert.equal(e.disable, true);
     assert.equal(e.constant, false);
@@ -45,7 +45,7 @@ test('升级仅覆盖仍匹配出厂哈希的正文，保留已编辑正文、�
   await syncPromptWorldbook(ctx);
   assert.equal(book.title, '保留元数据');
   assert.deepEqual(book.entries[0], custom);
-  assert.equal(Object.values(book.entries).length, 21);
+  assert.equal(Object.values(book.entries).length, 24);
   assert.equal(book.entries[2].content, promptText([], 'sg_field_start_premise'));
   assert.equal(book.entries[2].sgPromptDefaultHash, promptHash(book.entries[2].content));
   assert.equal(book.entries[2].disable, false);
@@ -195,9 +195,9 @@ test('上下文缺少部分或全部方法时从宿主世界书模块读取、�
   const ctx = { loadWorldInfo(name) { assert.equal(this, ctx); return host.loadWorldInfo(name); } };
   assert.equal((await syncPromptWorldbook(ctx, load)).synced, true);
   assert.equal(lists, 1);
-  assert.equal((await readPromptEntries({}, load)).length, 20);
+  assert.equal((await readPromptEntries({}, load)).length, 23);
   assert.equal(loads, 2);
-  assert.equal((await readPromptEntries(ctx, load)).length, 20);
+  assert.equal((await readPromptEntries(ctx, load)).length, 23);
   assert.equal(loads, 2);
 });
 

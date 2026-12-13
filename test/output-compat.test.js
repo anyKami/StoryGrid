@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCustomParams, parseJSON, requestJSON } from '../src/llm.js';
-import { prepareBoard, routes } from '../src/board.js';
+import { prepareBoard, routes, visibleEnding } from '../src/board.js';
 import { createDirector } from '../src/director.js';
 import { DEFAULTS } from '../src/types.js';
 import { settleBoard, transition } from '../src/transitions.js';
@@ -49,7 +49,7 @@ test('重复 JSON 键在对象各层独立核对，拒绝转义同名键冲突',
 test('留格可清洗布尔字符串、空 flags 与多余小结，绝不放行移动或伪布尔值', async () => {
   const raw = { route: ' STAY ', flags: null, recap: '一句寒暄', audit: { ...audit, stage: ' true ' } };
   const original = structuredClone(raw);
-  const { director } = judge([{ decision: raw }]);
+  const { director } = judge([{ preThink: '交流', decision: raw }]);
   assert.deepEqual(await director.decide(board, '问好'), verdict('stay'));
   assert.deepEqual(raw, original);
   for (const invalid of [{ ...raw, target: 'watch' }, { ...raw, audit: { ...audit, stage: 'yes' } },
@@ -79,7 +79,7 @@ test('裁决按编号还原字典，排除旧出口回显，去重相同行动�
 });
 
 test('结算字典仅更新已有出口，保持条件与角色演出校验', async () => {
-  const { director } = judge([{ settlement: { recap: '渡船靠岸', flags: null,
+  const { director } = judge([{ preThink: '靠岸', settlement: { recap: '渡船靠岸', flags: null,
     choices: { ' dock_watch ': { actionTitle: '去钟楼', actionPrompt: '我走向钟楼。' } } } }]);
   const result = await director.settleReply(board, '渡船靠岸');
   assert.equal(routes(settleBoard(board, result))[0].actionTitle, '去钟楼');
@@ -100,6 +100,17 @@ test('锁定多出口与重推的结构示例列出全部实际编号，直接�
   }
 });
 
+test('同名普通标记不能开隐藏终点，得到钥匙后更新标记不再上锁', () => {
+  const update = (b,kind) => settleBoard(b,{flags:[{id:'key',kind,text:'钥匙状态'}],recap:'核对'});
+  const first = update(board,'state');
+  const opened = update(first,'hidden_key');
+  const changed = update(opened,'state');
+  assert.equal(visibleEnding(first,first.nodes.cove),false);
+  assert.equal(visibleEnding(opened,opened.nodes.cove),true);
+  assert.equal(visibleEnding(changed,changed.nodes.cove),true);
+  assert.equal(changed.flags.find(f=>f.id==='key').kind,'state');
+});
+
 test('局部补写默认关闭，开启只请求缺失文本，保留第一次的行动与裁决', async () => {
   const raw = { ...advance(), details: [{ ...detail('gate'), script: ' ' }], choices: [{ id: 'watch_gate', actionTitle: '原行动' }] };
   const original = structuredClone(raw);
@@ -107,8 +118,8 @@ test('局部补写默认关闭，开启只请求缺失文本，保留第一次�
   const off = judge([raw]);
   await assert.rejects(off.director.decide(board, '前进'), /script/);
   assert.equal(off.calls.length, 1);
-  const m = judge([raw, { details: [{ id: 'gate', script: '共同推门' }],
-    choices: { watch_gate: { actionPrompt: '我推开大门。' } } }], { repairWriting: true });
+  const m = judge([raw, { preThink: '说明', details: [{ id: 'gate', script: '共同推门', comment: '备注' }],
+    choices: { watch_gate: { actionTitle: '原行动', actionPrompt: '我推开大门。', flavor: '额外标签' } } }], { repairWriting: true });
   const result = await m.director.decide(board, '前进');
   assert.equal(m.calls.length, 2);
   assert.match(m.calls[1], /仅补写.*缺失文本/);

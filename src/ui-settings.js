@@ -1,5 +1,5 @@
 import {
-  SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, GENRES, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
+  SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -50,8 +50,17 @@ export function sizeFields(s, defaults = false) {
 }
 
 export function genreFields(label, s) {
-  const genre = field(label, 'select', getGenre(s.genre).id, {
-    items: Object.fromEntries(Object.values(GENRES).map((preset) => [preset.id, preset.name])),
+  const adult = field('🔞 成人向内容', 'select', s.adultMode ?? 'off', { items: ADULT_MODES });
+  const genre = field(label, 'select', s.genre, { items: [] });
+  function updateGenres(selected) {
+    const choices = availableGenres(adult.control.value);
+    setOptions(genre.control, choices.map(g => [g.id, g.name]));
+    genre.control.value = choices.some(g => g.id === selected) ? selected : 'romance';
+  }
+  updateGenres(s.genre);
+  adult.control.addEventListener('change', () => {
+    updateGenres(genre.control.value);
+    showRule();
   });
   const rule = field('自定义题材说明与禁忌', 'textarea', s.customGenreRule ?? '', {
     placeholder: '描述本题材的世界规则、常见冲突和叙事风格',
@@ -64,7 +73,7 @@ export function genreFields(label, s) {
   }
   genre.control.addEventListener('change', showRule);
   showRule();
-  return { wrap, genre: genre.control, rule: rule.control };
+  return { wrap, genre: genre.control, rule: rule.control, adult };
 }
 export function promptBookPanel(bookStatus, refreshBook) {
   const panel = el('section', 'settings-group');
@@ -276,8 +285,8 @@ export function renderSettings(container, s, {
   });
   link.append(probe);
   const writing = group('单元剧篇幅与导演规则');
-  const { wrap: genreWrap, genre, rule } = genreFields('默认故事类型', s);
-  writing.append(genreWrap);
+  const { wrap: genreWrap, genre, rule, adult } = genreFields('默认故事类型', s);
+  writing.append(adult.wrap, el('small', null, '仅限成年人自愿互动。开启后多四种题材，普通题材也可搭配。此处设置新章默认值。'), genreWrap);
   rule.addEventListener('change', () => {
     s.customGenreRule = rule.value;
     save();
@@ -303,11 +312,14 @@ export function renderSettings(container, s, {
     populate();
   }
   updateTypes();
-  genre.addEventListener('change', () => {
+  function saveGenre() {
+    s.adultMode = adult.control.value;
     s.genre = genre.value;
     updateTypes();
     save();
-  });
+  }
+  genre.addEventListener('change', saveGenre);
+  adult.control.addEventListener('change', saveGenre);
   picker.control.addEventListener('change', populate);
   function clearTemplate() {
     delete s.genreTemplates?.[genre.value]?.[picker.control.value];

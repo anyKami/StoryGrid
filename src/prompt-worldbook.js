@@ -1,3 +1,4 @@
+import { adultEnabled, ADULT_MODES } from './types.js';
 import { withDeadline } from './llm.js';
 import { resolveHostModule } from './main-request.js';
 import { COOP_THRESHOLDS } from './coop-model.js';
@@ -175,6 +176,17 @@ export function promptText(entries, key) {
   return entry?.content.trim() ?? defaults.get(key) ?? '';
 }
 
+export function adultGuidance(mode, style) {
+  if (!adultEnabled(mode)) return '';
+  return [
+    '【成人向 · ' + ADULT_MODES[mode] + '】仅限明确成年的角色自愿参与。尊重拒绝与改变心意，留给玩家亲自回应。',
+    mode === 'focus'
+      ? '让欲望与亲密关系成为本章的重要线索。给相互吸引和亲近后的变化留足篇幅，照顾人物原本的目标。'
+      : '顺着已有的吸引和回应自然发展。主线有更紧要的事，或关系不合适，就让眼前的事继续。',
+    style ?? promptText([], 'sg_adult_style'),
+  ].join('\n');
+}
+
 export async function readProsePreferences(ctx, settings, signal) {
   const entries = await withDeadline(() => readPromptEntries(ctx), settings.timeout * 1000,
     '读取正文偏好超时', signal).catch(() => {
@@ -182,6 +194,8 @@ export async function readProsePreferences(ctx, settings, signal) {
     return [];
   });
   return {
+    adultStyle: promptText(entries, 'sg_adult_style'),
+    focus: promptText(entries, 'sg_prose_focus'),
     continuity: promptText(entries, 'sg_prose_continuity'),
     pacing: promptText(entries, 'sg_coop_pacing'),
     boon: promptText(entries, 'sg_coop_boon'),

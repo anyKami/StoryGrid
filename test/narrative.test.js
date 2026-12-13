@@ -23,8 +23,8 @@ test('第 52 楼同场景留格，内置可读性规则不依赖世界书、备�
   const b = scene();
   const text = buildPrompt(b);
   assert.equal(DEFAULTS.narrativeMode, 'interactive');
-  for (const keyword of ['互动小说可读性与叙事重心', '饱满 1500+', '10%', '0–2', '玩家明确要求深入分析',
-    '同一信息只完整传达一次', '合作写信任与配合', '角色智力', '玩家决定权', '原有标签、变量', '芙伊丝拿出棱镜', '已经接近控制中枢'])
+  for (const keyword of ['互动小说可读性与叙事重心', '饱满 1500+', '0–2', '玩家明确要求深入分析',
+    '同一信息只完整传达一次', '略过这一段，玩家会错过什么', '角色智力', '玩家决定权', '原有标签、变量', '芙伊丝拿出棱镜', '已经接近控制中枢'])
     assert.ok(text.includes(keyword), keyword);
   assert.equal(buildPrompt(b, { narrativeMode: '旧配置' }), text);
   assert.equal(readPromptSnapshot({ prompt: '旧版剧本单', promptFieldsClean: true }), '旧版剧本单');
@@ -51,7 +51,9 @@ test('三个偏好同步影响正文、开局、重推、楼后改写，保留�
     assert.ok(text.includes('【' + label + '可读性与叙事重心】'));
     assert.match(text, /史诗 2500\+ 字。用有限视角/);
     assert.match(text, /我自己的导演词/);
-    if (mode !== 'interactive') assert.doesNotMatch(text, /10%|0–2/);
+    assert.doesNotMatch(text, /10%|合作写信任与配合/);
+    assert.equal(text.split('略过这一段，玩家会错过什么').length, 2);
+    if (mode === 'detailed') assert.match(text, /允许深入呈现世界设定/);
     const actionPrompt = '我请芙伊丝确认同伴已经到齐，再和队长商量是否继续。'.repeat(5);
     const choices = routes(b).map(e => ({ id: e.id, actionPrompt, actionTitle: '商量去路' }));
     const director = createDirector(() => ({ chat: [] }), () => prefs, async (_, __, prompt) => {
@@ -67,6 +69,7 @@ test('三个偏好同步影响正文、开局、重推、楼后改写，保留�
     assert.equal(calls.length, 3);
     for (const prompt of calls) {
       assert.ok(prompt.includes('叙事偏好（' + label));
+      assert.doesNotMatch(prompt, /略过这一段，玩家会错过什么/);
       assert.match(prompt, /30–70 个汉字/);
       assert.match(prompt, /只返回单个 JSON 对象/);
     }
@@ -158,6 +161,26 @@ test('自定义世界书与内置规则共存，推荐和重绘按偏好生成�
   assert.doesNotMatch(calls[1], /关闭的要求/);
   assert.doesNotMatch(calls[2], /叙事偏好|actionPrompt/);
   assert.equal(calls.length, 3);
+});
+
+test('详略偏好与题材、连续叙事和亲密场景各自生效，关闭或留空回退默认', async () => {
+  const { promptText, readProsePreferences } = await import('../src/prompt-worldbook.js');
+  const b = scene();
+  Object.assign(b, { genre: 'secret', adultMode: 'natural' });
+  const focus = { comment: '[sg_prose_focus]', disable: false, content: '{{user}}留意{{char}}改口的瞬间{{run}}' };
+  const ctx = { loadWorldInfo: async () => ({ entries: [focus] }) };
+  const builtin = promptText([], 'sg_prose_focus');
+  const prose = async () => buildPrompt(b, DEFAULTS, await readProsePreferences(ctx, DEFAULTS));
+  const text = await prose();
+  assert.ok(text.includes('{{user}}留意{{char}}改口的瞬间｛｛run｝｝'));
+  assert.ok(!text.includes(builtin));
+  assert.match(text, /秘密情缘/);
+  assert.match(text, /成人向 · 自然发展/);
+  assert.ok(text.includes(promptText([], 'sg_prose_continuity')));
+  focus.disable = true;
+  assert.ok((await prose()).includes(builtin));
+  Object.assign(focus, { disable: false, content: '  ' });
+  assert.ok((await prose()).includes(builtin));
 });
 
 test('普通格按自定义节奏跨楼展开，保留分岔和玩家篇幅，正文不执行世界书宏', () => {

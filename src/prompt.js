@@ -1,6 +1,6 @@
-import { LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, resolveTemplate, string } from './types.js';
+import { adultEnabled, LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, proseWithNames, resolveTemplate, string } from './types.js';
 import { coopBeatGuidance } from './coop-prompts.js';
-import { promptText } from './prompt-worldbook.js';
+import { adultGuidance, promptText } from './prompt-worldbook.js';
 import { proseGuidance } from './narrative.js';
 import { activeFlags, coopInProgress, routes, visibleEnding } from './board.js';
 
@@ -9,8 +9,7 @@ import { activeFlags, coopInProgress, routes, visibleEnding } from './board.js';
 export function readPromptSnapshot(entry) {
   const text = entry?.prompt ?? '';
   if (entry?.promptFieldsClean || !text) return text;
-  return text.split(/(\{\{(?:user|char)\}\})/i)
-    .map((part, index) => index % 2 ? part : inertModelText(part)).join('');
+  return proseWithNames(text);
 }
 
 function coopGuidance(n, preferences) {
@@ -95,10 +94,12 @@ export function buildPrompt(b, settings = {}, preferences = {}) {
   return [
     '【故事题材与风格红线】',
     genreGuidance(b.genre, b.genreRule),
+    adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle)),
     proseGuidance(settings),
     '【本楼节奏与篇幅要求】',
     (LENGTHS[settings.length] ?? LENGTHS.full) + ' 字。' + (settings.notes ?? ''),
-    inertModelText(preferences.continuity ?? promptText([], 'sg_prose_continuity')),
+    proseWithNames(preferences.focus ?? promptText([], 'sg_prose_focus')),
+    proseWithNames(preferences.continuity ?? promptText([], 'sg_prose_continuity')),
     b.status === 'completed'
       ? '收束本章，兑现结局。'
       : coopInProgress(n) ? '停在本轮羁绊演出的指定落点，等待玩家下一次回应。'

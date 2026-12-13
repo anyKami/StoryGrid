@@ -1,4 +1,4 @@
-import { inertModelText } from './types.js';
+import { inertModelText, proseWithNames } from './types.js';
 
 export function capsuleGuidance({ general, agency, history, blueprint, forms }) {
   return [general, agency, history, '本阶蓝图：' + blueprint, '事件形式灵感：' + forms].join('\n');
@@ -31,9 +31,9 @@ export function coopBeatGuidance(c, { pacing, boon }) {
     '【羁绊格内演出】',
     inertModelText(c.characterName) + ' · 第 ' + (beat + 1) + '/' + c.totalTurns + ' 轮 · ' + inertModelText(c.capsule.title),
     '只用本轮的计划承接现场的时间、地点、物品和同伴：' + inertModelText(c.capsule.beatPlan[beat]),
-    inertModelText(pacing),
+    proseWithNames(pacing),
     last ? resolution : beat === c.totalTurns - 2 ? handoff : '按现场自然展开，在玩家可以参与处停笔。',
-    last && inertModelText(boon),
+    last && proseWithNames(boon),
     last && c.requiresRelationship && !c.confirmedRelationship &&
       '停在关系选择面前，等玩家在面板确认，不替玩家表态。',
     c.confirmedRelationship && '玩家已点击确认关系：' + (c.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') + '。',

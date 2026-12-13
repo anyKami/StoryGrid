@@ -5,7 +5,7 @@ import { renderSettings } from '../src/ui-settings.js';
 import { chapterCarryOver, fillRoute, renderChoices } from '../src/ui-choices.js';
 import { judgeError, notice } from '../src/dom.js';
 import { mount } from '../index.js';
-import { append, metadata, replay, writeMetadata } from '../src/state.js';
+import { append, metadata, replay, selectReplyBody, writeMetadata } from '../src/state.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
 import * as chatPresets from '../src/presets.js';
@@ -539,6 +539,36 @@ test('棋盘标出本章题材，自定义说明只展示在本章世界记录�
   assert.equal(byText('自定义题材 · 只描写园艺'), undefined);
 });
 
+test('成人向默认关闭，开启后四种题材可选，开局临时关闭不修改默认偏好', async t => {
+  const starts = [];
+  const { map, control, byText, settings } = setup(t, undefined, {
+    start: async options => starts.push(options),
+  });
+  map.open('settings');
+  const mode = control('🔞 成人向内容'), genre = control('默认故事类型');
+  assert.equal(mode.value, 'off');
+  change(mode, 'natural');
+  assert.deepEqual(genre.children.slice(-5, -1).map(o => o.value), ['desire', 'secret', 'chemistry', 'reverie']);
+  change(genre, 'secret');
+  assert.equal(control('类型导演提示词').value, getDefaultTemplate('story', 'secret'));
+  map.start();
+  assert.equal(control('故事类型').value, 'secret');
+  change(control('🔞 成人向内容'), 'off');
+  assert.equal(control('故事类型').value, 'romance');
+  assert.equal(control('故事类型').children.length, 10);
+  byText('生成棋盘').click();
+  await new Promise(setImmediate);
+  assert.equal(starts[0].adultMode, 'off');
+  assert.equal(settings.genre, 'secret');
+  assert.equal(settings.adultMode, 'natural');
+  map.start();
+  change(control('故事类型'), 'intrigue');
+  change(control('🔞 成人向内容'), 'focus');
+  byText('生成棋盘').click();
+  assert.equal(starts[1].genre, 'intrigue');
+  assert.equal(starts[1].adultMode, 'focus');
+});
+
 test('新章节继承全局题材，临时题材、自定义规则和尺寸只提交到本次开局', async (t) => {
   const started = [];
   const { map, control, byText, settings } = setup(t, undefined, {
@@ -558,7 +588,7 @@ test('新章节继承全局题材，临时题材、自定义规则和尺寸只�
   byText('生成棋盘').click();
   await new Promise(setImmediate);
   assert.deepEqual(started[0], {
-    genre: 'custom', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '4',
+    genre: 'custom', adultMode: 'off', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '4',
   });
   map.start();
   assert.equal(control('故事类型').value, 'daily');
@@ -1525,7 +1555,8 @@ function setupRetry(t, input, replyText, director) {
   text.after = bar => body.append(bar);
   const query = document.querySelector;
   document.querySelector = selector => selector.endsWith(' .mes_text') ? text : query(selector);
-  document.addEventListener = () => {};
+  const listeners = {};
+  document.addEventListener = (name, fn) => { (listeners[name] ??= []).push(fn); };
   globalThis.requestAnimationFrame = callback => { callback(); return 1; };
   globalThis.cancelAnimationFrame = () => {};
   t.after(() => {
@@ -1542,7 +1573,7 @@ function setupRetry(t, input, replyText, director) {
   append(ctx.chat[0], { kind: 'start', id: 'start', board: fixture() });
   writeMetadata(reply, { turn: { base: 'start', input, op: null, prompt: '' } });
   const app = mount({ context: () => ctx, director });
-  return { app, ctx, reply, find, events };
+  return { app, ctx, reply, find, events, listeners };
 }
 
 function setupResettle(t, settleReply, decide) {
@@ -1582,12 +1613,15 @@ test('补判后改写正文从原回合之前重判，恢复原文和撤销仍�
   assert.deepEqual(exits(), ['beacon', 'cove']);
   const edited = '船长没有交出钥匙。';
   h.reply.mes = edited;
+  selectReplyBody(h.reply);
   await h.app.manual('resettle');
   assert.deepEqual(exits(), ['beacon']);
   assert.equal(replay(h.ctx.chat).staleSettlement, null);
   h.reply.mes = original;
+  selectReplyBody(h.reply);
   assert.deepEqual(exits(), ['beacon', 'cove']);
   h.reply.mes = edited;
+  selectReplyBody(h.reply);
   assert.deepEqual(exits(), ['beacon']);
   await h.app.manual('undo');
   assert.equal(replay(h.ctx.chat).board.currentNodeId, 'dock');
@@ -1606,6 +1640,7 @@ test('终局被改写时阻止继承旧结局，重结算后成色、因果、�
   });
   await h.app.manual('retryTurn');
   h.reply.mes = revised.summary;
+  selectReplyBody(h.reply);
   h.app.map.open();
   assert.equal(h.find(e => e.className === 'sg-settled'), undefined);
   h.app.map.start();
@@ -1618,6 +1653,7 @@ test('终局被改写时阻止继承旧结局，重结算后成色、因果、�
   assert.equal(chapterCarryOver(state.board).summary, revised.summary);
   assert.equal(chapterCarryOver(state.board).aftermath, '');
   h.reply.mes = old.summary;
+  selectReplyBody(h.reply);
   assert.deepEqual(replay(h.ctx.chat).board.outcome, old);
 });
 
@@ -1643,10 +1679,29 @@ test('旧存档用玩家跳过记录识别补判，续写按新正文重判并�
   assert.equal(state.canUndo, false);
   assert.equal(state.staleSettlement, null);
   h.reply.mes = original;
+  selectReplyBody(h.reply);
   assert.equal(replay(h.ctx.chat).board.currentNodeId, 'inn');
 });
 
-test('关闭楼后结算时补判仍可改写重判，恢复原文不会误报过期', async t => {
+test('补判后追加状态栏，点击补结算只结算一次，沿用判路', async t => {
+  let judgments=0, posts=0;
+  const h=setupRetry(t,'看看周围','我留在码头。',{
+    decide:async()=>++judgments===1?verdict('stay'):advance(),
+    settleReply:async()=>{posts++;return {flags:[],recap:'我留在码头。'};},
+  });
+  h.ctx.extensionSettings.storyGrid.postTurn=false;
+  await h.app.manual('retryTurn');
+  h.reply.mes+='状态栏内容';
+  h.app.map.open();
+  h.find(e=>e.textContent==='补结算本楼').click();
+  await nextTick();
+  assert.equal(judgments,1);
+  assert.equal(posts,1);
+  assert.equal(metadata(h.reply).ops.at(-1).text,'我留在码头。');
+  assert.equal(replay(h.ctx.chat).board.currentNodeId,'dock');
+});
+
+for (const native of [true, false]) test('关闭楼后结算时补判仍可改写重判，恢复原文不会误报过期 · ' + (native ? '手改' : '外部改写'), async t => {
   const original = '我留在码头。';
   const h = setupRetry(t, '看看周围', original, {
     decide: async (_b, _i, _e, _r, _s, text) => text === original ? verdict('stay') : advance(),
@@ -1656,9 +1711,13 @@ test('关闭楼后结算时补判仍可改写重判，恢复原文不会误报�
   await h.app.manual('retryTurn');
   const initial = replay(h.ctx.chat).revision;
   h.reply.mes = '我走去了钟楼。';
-  await h.app.manual('resettle');
+  if (native) selectReplyBody(h.reply);
+  h.app.map.open();
+  h.find(e => e.textContent === '按当前正文重新结算').click();
+  await nextTick();
   assert.equal(replay(h.ctx.chat).board.currentNodeId, 'watch');
   h.reply.mes = original;
+  selectReplyBody(h.reply);
   const restored = replay(h.ctx.chat);
   assert.equal(restored.board.currentNodeId, 'dock');
   assert.equal(restored.revision, initial);
@@ -1848,7 +1907,12 @@ test('末楼重结算期间换 Swipe 或再编辑会中止，迟到结果不会�
     h.app.render();
     h.inBox(h.bar, '按当前正文重新结算').click();
     if (event === 'swiped') h.reply.swipe_id = 1;
-    else h.reply.mes = '第二次改写。';
+    else {
+      const row = {getAttribute: () => '2'};
+      for (const fn of h.listeners.click) fn({target:{closest: () => row}});
+      h.reply.mes = '第二次改写。';
+      for (const fn of h.listeners.input) fn({isTrusted:true,target:{id:'curEditTextarea',value:h.reply.mes,closest:()=>row}});
+    }
     h.events[event](2);
     assert.equal(pending.signal.aborted, true);
     pending.resolve(h.result);
@@ -2240,6 +2304,7 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
     const selected = sampleDirections('custom', 3)[index];
     assert.deepEqual(starts[index], {
       genre: selected.genre,
+      adultMode: 'off',
       direction: { title: selected.title, summary: selected.summary },
       layers: 8,
       maxPerLayer: 6,
@@ -2248,6 +2313,25 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
     });
   }
   assert.equal(requests.length, 3);
+});
+
+test('切换成人向档位立即更新推荐，回到关闭档只复用原先的普通推荐', async t => {
+  const modes = [];
+  const { map, control, byText } = setup(t, undefined, {
+    recommend: async ({ baseGenre, adultMode }) => {
+      modes.push(adultMode);
+      return sampleDirections(baseGenre, modes.length);
+    },
+  });
+  map.start();
+  await nextTick();
+  const mode = control('🔞 成人向内容');
+  change(mode, 'focus');
+  await nextTick();
+  assert.ok(byText('码头旧友2'));
+  change(mode, 'off');
+  assert.ok(byText('码头旧友1'));
+  assert.deepEqual(modes, ['off', 'focus']);
 });
 
 test('推荐可关闭且零调用，失败时可重试或改为手动生成', async (t) => {

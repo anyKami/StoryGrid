@@ -23,6 +23,22 @@ function model(entries = []) {
   return mock;
 }
 
+test('成人向世界书偏好只在开启时参与企划与未演改写', async () => {
+  const m = model([enabled('sg_adult_style', '风格覆写'), enabled('sg_adult_forms', '私下的笑话')]);
+  m.reply = () => capsule;
+  await m.director.prepareCoopCapsule(character);
+  assert.doesNotMatch(m.calls[0], /风格覆写|私下的笑话|成人向/);
+  const options = { adultMode: 'natural', genre: 'custom', genreRule: '故事发生在浮空港' };
+  await m.director.prepareCoopCapsule(character, options);
+  m.reply = () => ({ beatPlan: ['再见', '互道珍重'] });
+  await m.director.prepareCoopCapsule(character, { ...options, currentCapsule: capsule, played: 1 });
+  for (const prompt of m.calls.slice(1)) {
+    assert.match(prompt, /故事发生在浮空港/);
+    assert.match(prompt, /风格覆写/);
+    assert.match(prompt, /私下的笑话/);
+  }
+});
+
 test('胶囊只读该角色、本阶蓝图和同章避重，关系阶由本地决定', async () => {
   const m = model([enabled('sg_coop_forms', '自定义献礼'), enabled('sg_coop_rank_4', '## Rank 2\n相邻阶私文\n## Rank 3\n{{user}} 借灯'),
     enabled('sg_return_prethink_coop', '公开企划一句话'), enabled('sg_field_start_premise', '开局专用文风')]);

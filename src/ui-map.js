@@ -258,7 +258,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const theme = field('主题偏好（可留空）', 'textarea', '', {
       placeholder: '例如：围城前夜，寻找最后一条出港航线',
     });
-    const { wrap: genreWrap, genre, rule } = genreFields('故事类型', s);
+    const { wrap: genreWrap, genre, rule, adult } = genreFields('故事类型', s);
     manualFields.append(genreWrap, theme.wrap);
     const layers = field('副本层数', 'select', normalizeLayers(s.layers), { items: layerItems });
     const { width, ends } = sizeFields(s);
@@ -343,11 +343,12 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
 
     function selectionContext() {
       const current = state().board;
+      const adultMode = adult.control.value;
       const baseGenre = current?.genre ?? s.genre;
       const baseGenreRule = current?.genre === 'custom' ? current.genreRule ?? '' : s.customGenreRule ?? '';
       const carryOver = selectedCarryOver(current);
-      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, carryOver, current?.id]);
-      return { key, options: { baseGenre, baseGenreRule, ...(carryOver && { carryOver }) } };
+      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, adultMode, carryOver, current?.id]);
+      return { key, options: { baseGenre, baseGenreRule, adultMode, ...(carryOver && { carryOver }) } };
     }
 
     function updateControls() {
@@ -356,7 +357,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       submit.disabled = submitting || (recommended && !direction);
       if (inherit) inherit.control.disabled = submitting;
       for (const f of [layers, width, ends]) f.control.disabled = submitting;
-      for (const field of [theme.control, genre, rule, ...directionCards]) field.disabled = submitting;
+      for (const field of [theme.control, genre, rule, adult.control, ...directionCards]) field.disabled = submitting;
       syncPicker();
       describePlan();
       refresh.hidden = !recommended || !batch.length;
@@ -462,6 +463,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         genre: genre.value,
         genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
       };
+      options.adultMode = adult.control.value;
       options.layers = normalizeLayers(layers.control.value);
       options.maxPerLayer = Number(width.control.value);
       options.endings = ends.control.value;
@@ -537,6 +539,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       cancelChapter();
       open('map');
     }));
+    body.append(adult.wrap, el('small', null, '仅限成年人自愿互动。开启后可选另外四种题材，也可沿用当前题材。'));
     if (recommendEnabled) body.append(recommendation);
     body.append(manualFields);
     if (pickerPanel) body.append(pickerPanel);
@@ -565,6 +568,10 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         updateControls();
       },
     };
+    adult.control.addEventListener('change', () => {
+      if (recommended) loadRecommendations();
+      else describePlan();
+    });
     updateControls();
     if (recommendEnabled) {
       inherit?.control.addEventListener('change', () => {
@@ -902,7 +909,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
       : recovery?.pending
-        ? '🗺️ 剧情棋盘（正在重新结算…）'
+        ? '🗺️ 剧情棋盘（' + (recovery.idle ? '正在结算章间好感' : recovery.missing ? '正在结算' : '正在重新结算') + '…）'
         : staleSettlement
           ? '🗺️ 剧情棋盘（结算等待更新）'
           : n
@@ -971,6 +978,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       undoButton = button('撤销本次位移', actions.undo);
       undoButton.disabled = !canUndo || Boolean(staleSettlement);
       tabs.append(undoButton);
+      const reviewBody = (!recovery || (recovery.optional && !recovery.pending)) && actions.reviewBody?.();
+      if (reviewBody) tabs.append(button('按当前正文重新结算', reviewBody));
       if (drawer === null && !chapterView) {
         if (canRecommend()) tabs.append(button('AI 推荐新副本', start));
         tabs.append(button('手动开启新副本', () => open('map', 'new-manual')));

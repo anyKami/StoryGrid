@@ -179,7 +179,8 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
   }
 }
 
-function eventPage(body, coop, nodes, current, board, queue, actions, dispatch, locate) {
+function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate) {
+  const { board } = snapshot;
   if (actions.coopBusy?.()) body.append(actionButton('中断生成', () => dispatch({ type: 'abort' })));
   if (!current) {
     const placed = card('本章已编入的羁绊格');
@@ -229,7 +230,7 @@ function eventPage(body, coop, nodes, current, board, queue, actions, dispatch, 
     const extra = field('额外要求（可留空）', 'textarea', '');
     regenerate.append(extra.wrap, actionButton('生成未演部分', () =>
       dispatch({ type: 'regenerate', id: e.characterId, extra: extra.control.value.trim() }), '已重新生成未演部分'));
-    box.append(retry);
+    box.append(actions.missingSettlement?.(snapshot) ? el('small', null, '请先补结算本楼，再记录失败。') : retry);
     if (e.turnsPlayed < e.totalTurns) box.append(regenerate);
   }
   const boon = board.flags.find(f => f.id === e.boonId);
@@ -462,7 +463,7 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
     };
     rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures);
   }
-  if (view.tab === 'event') eventPage(body, coop, nodes, current, board, queue, actions, dispatch, locate);
+  if (view.tab === 'event') eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate);
   if (view.tab === 'history') historyPage(body, characters, view, dispatch, refresh, snapshot.affinityHistory);
   if (view.tab === 'settings') settingsPage(body, snapshot, settings, actions, dispatch);
 }

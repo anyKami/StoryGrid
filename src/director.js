@@ -2,8 +2,8 @@ import { activeFlags, prepareBoard, outgoing, routes, reachable, visibleEnding, 
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
-  check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
-  copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
+  adultEnabled, availableGenres, check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
+  copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, genreTone, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata, previousSettlement, replay, stripIllustrations } from './state.js';
 import { COOP_THRESHOLDS } from './coop-model.js';
@@ -12,7 +12,7 @@ import { cleanActionText, cleanDecision, cleanSettlement, settleBoard, transitio
 import { judgeGuidance } from './narrative.js';
 import { normalizeReply, inspectScores, writingDictionary } from './model-output.js';
 import { capsuleGuidance, capsuleContext, beatPlanGuidance, affinityInstructions } from './coop-prompts.js';
-import { promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
+import { adultGuidance, promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
 
 const freeRoutes = ['stay', 'align', 'wildcard', 'skip', 'replan'];
 const numberedFlavors = ['aggressive', 'stealth', 'safe', 'story'];
@@ -22,14 +22,15 @@ const formats = [
   '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。标记数组 {id,text,kind}，kind=state/cost/clue/hidden_key。',
   '未知格的入口行动与代价只能写可观察到的外部迹象，禁止提前揭底。局势是客观事实，不预设玩家已做特定动作。',
 ].join('\n');
-function chapterInstructions({ genre, genreRule }) {
+function chapterInstructions({ genre, genreRule, adultMode }, entries) {
   return [
     '【故事题材与风格红线】',
     genreGuidance(genre, genreRule),
+    adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
     '本章终点：' + getGenre(genre).ending,
     'type 使用英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
     '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, genre)[1]).join('、'),
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 function flavorInstructions(genre, scope) {
   return '仅为' + scope + '中的新建公开路线填写 flavor。使用 JSON 整数 ' +
@@ -511,24 +512,25 @@ export function createDirector(getContext, settings, request = requestJSON) {
       return { id: n.id, type: n.type, title: scene?.title ?? n.title,
         situation: scene?.situation ?? n.situation, goal: scene?.goal ?? n.goal, coop: n.coop?.capsule };
     }
-    const patch = normalizeReply(await ask([
-      chapterInstructions(board),
+    const patch = cleanDecision(normalizeReply(await ask(entries => [
+      chapterInstructions(board, entries),
       '仅补写缺失文本。返回 JSON 对象，按 gaps.key 分组到 details 或 choices 数组，每项只写 id 和 missing 列出的非空中文字符串。不得改动路线或既有内容。',
       'actionPrompt 用玩家第一人称。未知格入口只写可见迹象，不揭底。',
       JSON.stringify({ input, recap: result.recap, target: id, gaps,
         nodes: [target, ...exits.map(e => board.nodes[e.to])].map(sceneContext),
         exits: exits.map(({ id, to, flavor }) => ({ id, to, flavor })) }),
-    ].join('\n'), signal, '只返回单个 JSON 对象。', 'decide', ['node_script', 'node_actions'], false));
+    ].join('\n'), signal, '只返回单个 JSON 对象。', 'decide', ['node_script', 'node_actions'], false)));
     fields(patch, [], ['details', 'choices'], '补写');
     for (const key of ['details', 'choices']) {
       const rows = patch[key] ?? [];
       const expected = gaps.filter(g => g.key === key);
       check(Array.isArray(rows) && rows.length === expected.length, '补写 ' + key + ' 数量不符');
       result[key] ??= [];
-      for (const { id, missing } of expected) {
+      for (const { id, missing, existing } of expected) {
         const row = rows.find(item => item?.id === id);
         const path = '补写 ' + key + '.' + id;
-        fields(row, ['id', ...missing], [], path);
+        const repeated = Object.keys(existing ?? {}).filter(k => existing[k] === row?.[k]);
+        fields(row, ['id', ...missing], repeated, path);
         let original = result[key].find(item => item.id === id);
         if (!original) result[key].push(original = { id });
         for (const k of missing) {
@@ -566,16 +568,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
       .filter(c => c.relationship).map(({ name, relationship }) => ({ name, relationship }));
   }
   const api = {
-    async prepareCoopCapsule(character, { turns = 3, chapterIntent = '', previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
+    async prepareCoopCapsule(character, { turns = 3, adultMode, genre, genreRule, chapterIntent = '', previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
       const { id, name, notes, aliases, rankPlan, pendingTargetRank: targetRank, relationship, summaries = [], failures = [] } = character;
       check([4, 7, 10].includes(rankPlan) && Number.isInteger(targetRank) && targetRank >= 1 && targetRank <= rankPlan, '人物没有待编入阶级');
       check(turns === 2 || turns === 3, '羁绊事件需要两轮或三轮');
       const requiresRelationship = targetRank === rankPlan - 1;
+      const intimacy = entries => adultEnabled(adultMode) && [
+        genre && genreTone(genre, genreRule),
+        adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
+        promptText(entries, 'sg_adult_forms'),
+      ].filter(Boolean).join('\n');
       if (currentCapsule) {
         check(Array.isArray(currentCapsule.beatPlan) && currentCapsule.beatPlan.length === turns &&
           Number.isInteger(played) && played >= 0 && played < turns, '没有可重新生成的未演轮次');
         const answer = await ask(entries => [
           promptText(entries, 'sg_coop_general'),
+          intimacy(entries),
           '重新生成当前羁绊事件未演的部分。沿用原胶囊的人物成长目标、形式和争点，已演轮次不可改动。',
           '只返回 {beatPlan:[剩余每轮的短文本]}，数组长度必须为 ' + (turns - played) + '。维持真实现场连续性。以下节奏仅适用于尚未演出的轮次。',
           beatPlanGuidance(turns - played, promptText(entries, 'sg_coop_pacing')),
@@ -597,6 +605,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         'boonIdea 只写可能性。关系确认阶须让玩家亲自回应并点击面板，才能收束。',
         '人物及本阶：' + JSON.stringify({ id, name, aliases, notes, rankPlan, targetRank, relationship, requiresRelationship }),
         planningContext(ctx, s, character, chapterIntent),
+        intimacy(entries),
         '历阶摘要：' + JSON.stringify(summaries),
         '最近两次事件避重：' + JSON.stringify([...summaries, ...failures].sort((a,b) => a.floor - b.floor).slice(-2).map(({form,coreIssue,result,reason}) => ({form,coreIssue,result,reason}))),
         '本章已安排的形式与争点：' + JSON.stringify(previous.map(({form,coreIssue}) => ({form,coreIssue}))),
@@ -619,16 +628,19 @@ export function createDirector(getContext, settings, request = requestJSON) {
     },
     async recommend(options = {}, signal) {
       const s = settings();
-      const baseGenre = getGenre(options.baseGenre ?? s.genre).id;
+      const adultMode = options.adultMode ?? s.adultMode;
+      const base = getGenre(options.baseGenre ?? s.genre);
+      const baseGenre = base.adult && !adultEnabled(adultMode) ? 'romance' : base.id;
       const baseGenreRule = baseGenre === 'custom'
         ? (options.baseGenreRule ?? s.customGenreRule ?? '').trim() : '';
-      const candidates = Object.values(GENRES)
+      const candidates = availableGenres(adultMode)
         .filter(({ id }) => id !== 'custom' && id !== baseGenre)
         .map(({ id, name, rule }) => ({ id, name, rule }));
       const avoidTitles = Array.isArray(options.avoidTitles)
         ? options.avoidTitles.filter(string).map(title => title.trim()) : [];
-      const raw = copyModelObject(await ask([
+      const raw = copyModelObject(await ask(entries => [
         '【开局剧情方向推荐】',
+        adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
         '构思 3 套整章副本主线企划，每套覆盖数幕至十余幕的章节主旋律，严禁写成针对聊天末句的单回合即时反应。',
         '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准。',
         '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
@@ -681,15 +693,17 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const maxPerLayer = Number(preference(options.maxPerLayer, s.maxPerLayer) ?? DEFAULTS.maxPerLayer);
       check([5, 6, 7].includes(maxPerLayer), '每层格子上限应为 5–7');
       check([0, 2, 3, 4].includes(ends), '终点数量应为 2–4，或 0 自动决定');
+      const adultMode = options.adultMode ?? s.adultMode ?? 'off';
       const genre = getGenre(preference(options.genre, s.genre)).id;
+      check(!GENRES[genre].adult || adultEnabled(adultMode), '请先开启成人向内容再选择此题材');
       const genreRule = genre === 'custom' ? (options.genreRule ?? s.customGenreRule ?? '').trim() : '';
       const seed = options.seed ?? randomInteger(0, 0xffffffff);
       const map = generateChapterSkeleton({
         layers: randomInteger(minLayers, maxLayers), width: maxPerLayer,
         endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed, coopSlots: options.coopSlots ?? [],
       });
-      const raw = copyModelObject(await ask([
-        chapterInstructions({ genre, genreRule }), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
+      const raw = copyModelObject(await ask(entries => [
+        chapterInstructions({ genre, genreRule, adultMode }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
         ...(options.carryOver ? [
           '【上一章结局与跨章遗留】',
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
@@ -723,8 +737,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
           .filter(id => !map.nodes[id].hiddenEnding && !ids.includes(id) && endingText.every(key => string(nodes[id]?.[key])))
           .map(id => ({ title: nodes[id].title, situation: nodes[id].situation }));
         try {
-          const patch = copyModelObject(await ask([
-            chapterInstructions({ genre, genreRule }),
+          const patch = copyModelObject(await ask(entries => [
+            chapterInstructions({ genre, genreRule, adultMode }, entries),
             '补写本章缺失的终点文案。只返回 {nodes:{编号:{缺失字段:文本}}}。逐项原样使用 id，只填写 missing 列出的字段。',
             endingDistinction,
             '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors }),
@@ -749,7 +763,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         }
       }
       return prepareBoard({
-        id: 'chapter_' + seed, genre, ...(genre === 'custom' ? { genreRule } : {}),
+        id: 'chapter_' + seed, genre, adultMode, ...(genre === 'custom' ? { genreRule } : {}),
         title: raw.title, premise: raw.premise, anchors: raw.anchors, flags: [],
         maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, { nodes, choices: raw.choices }, genre, true),
       });
@@ -790,7 +804,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         return endingConditions(board, id).map(conditionFlag => ({ id, unlockHint: node.unlockHint, conditionFlag }));
       }) : [];
       const prompt = entries => [
-        chapterInstructions(board),
+        chapterInstructions(board, entries),
         '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + scores + '}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
@@ -874,8 +888,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
       const routeNames = allowedRoutes.join('、');
       const answer = await ask(
-        [
-          chapterInstructions(b),
+        entries => [
+          chapterInstructions(b, entries),
           '一楼一次审查并同时完成下游填活。audit 布尔值表示锚点是否仍成立。',
           'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
           '仅选一种结构，返回单个 JSON 对象，键名和字符串都用双引号。示例中的占位值、空数组和空对象须按实际要求填充，必须完整替换《SG填写：…》：',
@@ -949,6 +963,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         const filled = fillSkeleton(candidate, part, b.genre, false);
         r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors };
       }
+      if (fixedEnding && r.target === undefined && r.edgeId === undefined) r.target = fixedEnding.target;
       if (r.route === 'align' || r.route === 'skip') recoverMove(b, r, normalized, edge);
       if (fixedEnding) {
         check(r.route === fixedEnding.route && r.target === fixedEnding.target, '重新结算不能更改已选终点');
@@ -970,7 +985,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
         if (needed.length) {
           supplemented = true;
           const ids = new Set(needed.map(n => n.id));
-          const patch = await ask([
+          const patch = await ask(entries => [
+            chapterInstructions(b, entries),
             '【跳格后的羁绊现场填活】跳格目标已锁定。本次只写 {details:[{id,title,situation,script,goal,foreshadowHook}]}。每个列出的羁绊格写一次，保留胶囊内核，结合真实时间、地点、物品与同行者安排演出，不强制瞬移。',
             '章节局势：' + JSON.stringify({premise:b.premise, anchors:b.anchors, flags:activeFlags(b), target:r.target, recap:r.recap}),
             '待填羁绊格：' + JSON.stringify(needed), '已确认人物关系：' + JSON.stringify(knownRelationships(coop)),

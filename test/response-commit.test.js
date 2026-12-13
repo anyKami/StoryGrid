@@ -124,7 +124,10 @@ test('新正文读取启用的连续叙事偏好，旧回执原样重用', async
   const ctx = { chatId:'dock', chat:[{mes:'开场'}, user] };
   append(ctx.chat[0], {kind:'start', id:'start', board:fixture()});
   let injected = '', reads = 0;
-  ctx.loadWorldInfo = async () => ({entries:[{comment:'[sg_prose_continuity]', disable:false, content:'用环境声转场'+ ++reads}]});
+  ctx.loadWorldInfo = async () => ({entries:[
+    {comment:'[sg_prose_continuity]', disable:false, content:'用环境声转场'+ ++reads},
+    {comment:'[sg_prose_focus]', disable:false, content:'细写风声'+ reads},
+  ]});
   const engine = createEngine({
     context: () => ctx, settings: () => DEFAULTS, director: {decide:async () => advance()},
     inject: value => { injected = value; }, save: async () => {}, changed() {}, uid: () => 'move',
@@ -132,6 +135,7 @@ test('新正文读取启用的连续叙事偏好，旧回执原样重用', async
   await engine.intercept('normal');
   const first = injected;
   assert.match(first, /用环境声转场1/);
+  assert.match(first, /细写风声1/);
   await engine.intercept('normal');
   assert.equal(injected, first);
   assert.equal(reads, 1);

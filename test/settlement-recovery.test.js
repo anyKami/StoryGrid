@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEngine } from '../src/interceptor.js';
-import { append, metadata, replay } from '../src/state.js';
+import { append, metadata, replay, selectReplyBody } from '../src/state.js';
 import { routes } from '../src/board.js';
 import { DEFAULTS } from '../src/types.js';
 import { detail, endingOutcome, fixture, verdict } from './fixture.js';
@@ -11,7 +11,7 @@ const keyResult = { recap: '船长交付了铜钥匙。', flags: [{ id: 'key', k
 const approach = () => verdict('skip', {
   target: 'inn', recap: '抵达驿站。', details: ['inn', 'beacon', 'cove'].map(detail),
 });
-function game({ postTurn = true, skip = false } = {}) {
+function game({ postTurn = true, skip = false, save = async () => {} } = {}) {
   const ctx = { chatId: 'harbor', chat: [{ mes: '港口开场。', swipe_id: 0 }] };
   append(ctx.chat[0], { kind: 'start', id: 'start', board: fixture() });
   const posts = [], warnings = [];
@@ -22,7 +22,7 @@ function game({ postTurn = true, skip = false } = {}) {
       decide: async () => { decisions++; if (skip) throw Error('跳过'); return approach(); },
       settleReply: (board, text, signal) => new Promise(resolve => posts.push({ board, text, signal, resolve })),
     },
-    inject() {}, save: async () => {}, changed() {},
+    inject() {}, save, changed() {},
     onError: async () => 'skip', onStale: text => warnings.push(text),
     uid: () => 'op-' + ++sequence,
   });
@@ -36,6 +36,58 @@ function game({ postTurn = true, skip = false } = {}) {
   }
   return { ctx, engine, posts, warnings, firstReply, state: () => replay(ctx.chat), decisions: () => decisions };
 }
+
+test('原楼原对象重新生成新正文，保留判路并按新回复结算', async () => {
+  const g = game(), reply = await g.firstReply();
+  g.posts[0].resolve(keyResult);
+  await tick();
+  await g.engine.intercept('regenerate');
+  reply.mes = '这回船长没有来。';
+  await g.engine.received(2, 'regenerate');
+  await tick();
+  assert.equal(g.posts.length, 2);
+  assert.deepEqual(g.posts[1].board.flags, []);
+  g.posts[1].resolve({ recap: '没有见到船长。', flags: [] });
+  await tick();
+  assert.equal(g.state().staleSettlement, null);
+  assert.deepEqual(g.state().board.flags, []);
+  assert.equal(metadata(reply).ops.filter(op => op.kind === 'turn').length, 1);
+});
+
+for (const type of ['continue','appendFinal']) test('删去续写并恢复含插件附文的原文，找回原结算 · '+type, async () => {
+  const g=game(), reply=await g.firstReply();
+  g.posts[0].resolve(keyResult);
+  await tick();
+  const first=g.state().revision;
+  reply.mes+='状态栏';
+  const displayed=reply.mes;
+  await g.engine.intercept('continue');
+  reply.mes+='我把钥匙交还船长。';
+  await g.engine.received(2,type);
+  await tick();
+  g.posts[1].resolve({flags:[],recap:'归还钥匙。'});
+  await tick();
+  const continued=reply.mes;
+  reply.mes=displayed;
+  selectReplyBody(reply,continued);
+  assert.equal(replay(structuredClone(g.ctx.chat)).revision,first);
+  assert.equal(g.state().staleSettlement,null);
+});
+
+test('续写后结算失败，重新载入仍可重算，不恢复旧结果', async () => {
+  let saved;
+  const g = game({save:async()=>{saved=structuredClone(g.ctx.chat);}});
+  const reply = await g.firstReply();
+  g.posts[0].resolve(keyResult);
+  await tick();
+  await g.engine.intercept('continue');
+  reply.mes+='但那只是个梦。';
+  await g.engine.received(2,'continue');
+  await tick();
+  g.posts[1].resolve({});
+  await tick();
+  assert.equal(replay(saved).staleSettlement?.index,2);
+});
 
 test('续写完整正文重新结算，两次续写不重复位移且不会残留旧钥匙', async () => {
   const g = game(), reply = await g.firstReply();
@@ -93,6 +145,7 @@ test('续写失败仅收到生成结束事件时解除等待，不接受迟到�
     g.posts[0].resolve(keyResult);
     await tick();
     reply.mes = '船长拒绝了我的请求。';
+    selectReplyBody(reply);
     await g.engine.intercept('continue');
     assert.equal(g.engine.settlingReply(reply), true);
     if (stream) g.ctx.streamingProcessor = { messageId: 2, isFinished: true, isStopped: true };
@@ -181,6 +234,7 @@ test('先修改已承载后续操作的末楼再续写，仍保护后续记录',
     append(reply, { ...op, id: 'later', base: g.state().revision });
     assert.equal(g.state().revision, 'later');
     reply.mes = '船长没有带钥匙。';
+    selectReplyBody(reply);
     assert.equal(g.state().staleSettlement?.index, 2);
     await g.engine.intercept('continue');
     reply.mes += '我转身离去。';
@@ -189,6 +243,7 @@ test('先修改已承载后续操作的末楼再续写，仍保护后续记录',
     assert.equal(g.posts.length, 1);
     assert.equal(g.state().staleSettlement?.index, 2);
     reply.mes = original;
+    selectReplyBody(reply);
     assert.equal(g.state().revision, 'later');
   });
 });
@@ -206,6 +261,7 @@ test('改回更早的已结算正文后续写，不能越过同楼已有的新�
   await tick();
   append(reply, { kind: 'start', id: 'later', base: g.state().revision, board: fixture() });
   reply.mes = original;
+  selectReplyBody(reply);
   assert.equal(g.state().staleSettlement, null, '原文对应早先的有效结算');
   await g.engine.intercept('continue');
   reply.mes += '我把钥匙交还船长。';
@@ -213,12 +269,14 @@ test('改回更早的已结算正文后续写，不能越过同楼已有的新�
   await tick();
   assert.equal(g.posts.length, 2, '不为已开启新章的楼层发起结算');
   reply.mes = extended;
+  selectReplyBody(reply);
   assert.equal(g.state().revision, 'later');
 });
 
 test('纯换行格式和行尾空白变化复用原结算，不再请求模型', async () => {
   const g = game(), reply = await g.firstReply();
   reply.mes += '\n我将它握在掌心。';
+  selectReplyBody(reply);
   // The first outstanding result belongs to the old text; generate the full-text settlement.
   g.posts[0].resolve(keyResult);
   await tick();
@@ -295,6 +353,7 @@ test('过期结算时不判路或复用旧receipt，明确开启新章才恢复�
   g.posts[0].resolve(keyResult);
   await tick();
   reply.mes = '船长拒绝交出钥匙。';
+  selectReplyBody(reply);
   g.ctx.chat.push({ is_user: true, mes: '我向门口走去。' });
   await g.engine.intercept('normal');
   assert.equal(g.decisions(), 1);

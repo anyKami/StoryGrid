@@ -189,6 +189,7 @@ test('插图移动不触发重复结算；兼容旧存档同楼多版评分和�
   const later=structuredClone(original);
   later.id='later'; later.text=b; later.result.coopAffinity[0].delta=1;
   ops.push(later);
+  delete metadata(h.reply).bodyId; // Original save predates explicit version selection.
   assert.equal(h.state().revision,'later');
   assert.equal(h.state().coop.characters[h.id].affinity,1);
   h.reply.mes='[igs-img:2]\n'+a;
