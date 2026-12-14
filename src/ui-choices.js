@@ -23,6 +23,11 @@ function highlights(flags, limit, seen) {
   return result;
 }
 
+function chapterRecap(board, ending) {
+  if (board.endedEarly) return ending.recap || '在「' + ending.title + '」主动结束本章。';
+  return board.outcome?.summary || ending.situation;
+}
+
 // A chapter recap may show local accomplishments that should not follow the player.
 function chapterSummary(board, inherit) {
   const ending = board.nodes[board.currentNodeId];
@@ -30,7 +35,7 @@ function chapterSummary(board, inherit) {
   const active = activeFlags(board);
   const byId = new Map(active.map(f => [f.id, f]));
   const picked = board.carryFlagIds?.map(id => byId.get(id)).filter(Boolean);
-  const summary = brief(outcome?.summary || ending.situation, 150);
+  const summary = brief(chapterRecap(board, ending), 150);
   const aftermath = brief(outcome?.aftermath ?? '', 120);
   const seen = new Set(inherit ? [factKey(summary), factKey(aftermath)] : []);
   const rows = inherit
@@ -82,7 +87,7 @@ function endingHistory(board) {
   history.append(el('summary', null, '查看完整结算记录（' + board.flags.length + ' 条标记）'));
   const ending = board.nodes[board.currentNodeId], outcome = board.outcome;
   history.append(el('h4', null, board.title + ' · ' + ending.title),
-    el('p', null, outcome?.summary || ending.situation));
+    el('p', null, chapterRecap(board, ending)));
   if (outcome?.payoffs?.length) history.append(endingGroup('终局兑现的因果', outcome.payoffs));
   if (outcome?.aftermath) history.append(el('p', null, outcome.aftermath));
   const names = { state: '状态', clue: '线索', hidden_key: '钥匙', cost: '代价' };
@@ -97,7 +102,7 @@ function endingReport(board, start) {
   const { endingTitle, tone, summary, aftermath, unresolvedCosts, keyStates } = chapterSummary(board, false);
   const report = el('section', 'ending-report');
   const heading = el('header', 'outcome-head');
-  heading.append(el('strong', null, '👑 本章结局结算'));
+  heading.append(el('strong', null, board.endedEarly ? '本章已主动结束' : '👑 本章结局结算'));
   const badge = outcomeBadge(tone);
   if (badge) heading.append(badge);
   report.append(heading, el('h3', 'ending-title', endingTitle), el('p', null, summary));

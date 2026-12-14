@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mount } from '../index.js';
-import { prepareBoard } from '../src/board.js';
+import { chapterCarryOver } from '../src/ui-choices.js';
+import { prepareBoard, routes } from '../src/board.js';
 import { createDirector, storyContext } from '../src/director.js';
 import { DEFAULTS } from '../src/types.js';
 import { notice } from '../src/dom.js';
@@ -156,6 +157,103 @@ test('同档同题材重开复用羁绊企划，切档或关闭不复用成人�
   for (const adultMode of ['natural', 'natural', 'focus', 'off', 'off'])
     await h.app.manual('start', { genre: 'daily', adultMode, coopIds: [id] });
   assert.deepEqual(calls, ['natural', 'focus', 'off']);
+});
+
+test('主动结章可取消、重载、继承和撤销，不改棋子也不虚构终点', async t => {
+  const h = setup(t, { start: async () => fixture(), decide: async () => advance(),
+    settleReply: async () => ({ recap: '守卫已放行。', flags: [{id:'debt',kind:'cost',text:'欠一份人情'}] }) });
+  await h.app.manual('start');
+  const reply = await deliverTurn(h, '上塔', '守卫已放行。');
+  const before = h.state();
+  h.app.map.open();
+  const previous = globalThis.confirm;
+  t.after(() => { globalThis.confirm = previous; });
+  globalThis.confirm = () => false;
+  byLabel('主动结束本章').click();
+  await tick();
+  assert.deepEqual(h.state(), before);
+  globalThis.confirm = () => true;
+  byLabel('主动结束本章').click();
+  await tick();
+  const saved = replay(structuredClone(h.ctx.chat));
+  assert.equal(saved.completedAt, 2);
+  assert.equal(saved.board.status, 'completed');
+  assert.equal(saved.board.currentNodeId, 'watch');
+  assert.deepEqual(routes(saved.board), []);
+  assert.equal(metadata(reply).ops.at(-1).kind, 'finish');
+  const carry = chapterCarryOver(saved.board);
+  assert.equal(carry.summary, '守卫已放行。');
+  assert.deepEqual(carry.unresolvedCosts, ['渡船会在交涉时离岸。', '欠一份人情']);
+  assert.equal(carry.tone, '');
+  assert.ok(byLabel('开启下一章新副本'));
+  assert.ok(!byLabel('主动结束本章'));
+  await assert.rejects(h.app.manual('finish'), /进行中/);
+  byLabel('撤销结章').click();
+  await tick();
+  assert.deepEqual(h.state().board, before.board);
+  assert.equal(h.state().completedAt, null);
+});
+
+test('主动结章后不再判路，撤销结章保留章间好感，开启下一章清除撤销入口', async t => {
+  const h = setup(t, { start: async () => fixture(), decide: assert.fail,
+    settleIdle: async () => ({ coopAffinity: [{id, delta: 1, reason:'照料'}] }) });
+  const id = await h.add('阿晴', 3);
+  h.ctx.extensionSettings.storyGrid.coopIdleSettlement = true;
+  await h.app.manual('start');
+  await h.app.manual('finish');
+  assert.equal(h.state().canUndo, true);
+  const reply = await deliverTurn(h, '回去休息', '她接过茶。');
+  assert.deepEqual(metadata(reply).ops.map(op=>op.kind), ['coopIdle']);
+  await h.app.manual('undo');
+  assert.equal(h.state().board.status, 'active');
+  assert.equal(h.state().coop.characters[id].affinity, 4);
+  assert.equal(h.state().canUndo, false);
+  await h.app.manual('finish');
+  await h.app.manual('start');
+  assert.equal(h.state().canUndo, false);
+  assert.equal(h.state().board.status, 'active');
+});
+
+test('主动结章失败原地回滚，未完成羁绊可再编入且不升阶', async t => {
+  const h = setup(t, {
+    prepareCoopCapsule: async () => capsule(),
+    start: async ({coopSlots}) => {
+      const map = generateChapterSkeleton({layers:5,width:5,seed:5,coopSlots});
+      const board = fixture();
+      Object.assign(board.nodes.watch, {type:'coop',coop:Object.values(map.nodes).find(n=>n.coop).coop});
+      return board;
+    },
+  });
+  const id = await h.add('阿晴');
+  await h.app.manual('start',{coopIds:[id]});
+  const reply = {mes:'赶到钟楼。'};
+  h.ctx.chat.push(reply);
+  append(reply,{kind:'turn',id:'move',base:h.state().revision,decision:advance()});
+  const before = h.state();
+  h.ctx.saveChat = async () => false;
+  await assert.rejects(h.app.manual('finish'), /保存失败/);
+  assert.deepEqual(h.state(),before);
+  h.ctx.saveChat = async () => true;
+  await h.app.manual('finish');
+  assert.deepEqual(h.state().coop.pendingQueue,[id]);
+  assert.equal(h.state().coop.characters[id].rank,0);
+  assert.equal(h.state().board.nodes.watch.coop.status,'missed');
+  await h.app.manual('undo');
+  assert.deepEqual(h.state().board,before.board);
+  assert.deepEqual(h.state().coop,before.coop);
+});
+
+test('主动结章不打断进行中的结算，也不能跳过已欠的结算', async t => {
+  let fail;
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>verdict('stay'),
+    settleReply:()=>new Promise((_,reject)=>{ fail=reject; })});
+  await h.app.manual('start');
+  await deliverTurn(h,'等待','船没来。');
+  await assert.rejects(h.app.manual('finish'), /等待本轮结算/);
+  fail(Error('超时'));
+  await tick();
+  await assert.rejects(h.app.manual('finish'), /补结算/);
+  assert.equal(h.state().board.status,'active');
 });
 
 test('实际操作回放串起编入、失败重试、绕路和完成，升阶与筹码同次撤销',async t=>{

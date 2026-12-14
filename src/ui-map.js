@@ -870,7 +870,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const detail = saveError.confirmedMissing
         ? '已核对服务器：本次操作未写入存档，请刷新聊天同步。'
         : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
-      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间好感',coopCache:'羁绊计划',undo:'撤销'};
+      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间好感',coopCache:'羁绊计划',finish:'主动结章',undo:'撤销'};
       const label = !saveError.confirmedMissing && !saveError.rolledBack ? (operation[saveError.operation] ?? '棋盘') + ' · ' : '';
       const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + label + detail);
       status.setAttribute('role', 'alert');
@@ -903,7 +903,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       alerts.append(warning);
     }
     const total = b ? Math.max(...Object.values(b.nodes).map((n) => n.layer)) + 1 : 0;
-    const progress = b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
+    const progress = b?.endedEarly ? '本章已主动结束' : b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
     const paused = settings().enabled === false;
     pill.hidden = settings().hideFloatingPill === true;
     pill.dataset.paused = String(paused);
@@ -976,12 +976,22 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     tabs.append(chapterProgressButton);
     if (b && tab === 'map') {
       tabs.append(el('span', 'progress', progress));
-      undoButton = button('撤销本次位移', actions.undo);
+      undoButton = button(b.endedEarly ? '撤销结章' : '撤销本次位移', actions.undo);
       undoButton.disabled = !canUndo || Boolean(staleSettlement);
       tabs.append(undoButton);
       const reviewBody = (!recovery || (recovery.optional && !recovery.pending)) && actions.reviewBody?.();
       if (reviewBody) tabs.append(button('按当前正文重新结算', reviewBody));
       if (drawer === null && !chapterView) {
+        if (b.status === 'active' && actions.finish) {
+          const finish = button('主动结束本章', () => {
+            if (actions.chatKey?.() !== chat || state().revision !== snapshot.revision)
+              return notice('棋盘已改变，请重新打开路线图');
+            if (globalThis.confirm('在当前位置结束《' + b.title + '》？已结算的好感和线索会保留，未完成的羁绊可在下章重新编入。不会自动生成结局。'))
+              actions.finish();
+          });
+          finish.disabled = paused || Boolean(staleSettlement || recovery?.pending);
+          tabs.append(finish);
+        }
         if (canRecommend()) tabs.append(button('AI 推荐新副本', start));
         tabs.append(button('手动开启新副本', () => open('map', 'new-manual')));
       }
@@ -1019,7 +1029,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const { endingTitle, tone, summary, aftermath } = chapterCarryOver(b);
       const card = el('section', 'settled');
       const heading = el('div', 'outcome-head');
-      heading.append(el('strong', null, '👑 本章结局结算 · ' + endingTitle));
+      heading.append(el('strong', null, (b.endedEarly ? '本章已主动结束 · ' : '👑 本章结局结算 · ') + endingTitle));
       const badge = outcomeBadge(tone);
       if (badge) heading.append(badge);
       card.append(heading, el('p', null, summary));

@@ -451,8 +451,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     check(resettle ? recovery : kind === 'start' || !staleSettlement ||
       (kind === 'coopIdle' && canRepairIdle(initial.chat,snapshot)),
       '结算等待更新，请恢复原文或手动开启新副本');
-    if (resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
-    const altersTurn = kind === 'refresh' || (kind === 'coop' &&
+    const finish = kind === 'finish';
+    if (finish) check(board?.status === 'active', '当前没有进行中的章节');
+    if (finish || resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
+    const altersTurn = finish || kind === 'refresh' || (kind === 'coop' &&
       ['confirm','reconsider','regenerate','archive','fail'].includes(options.type));
     if (altersTurn) {
       const entry = metadata(anchor).turn;
@@ -784,6 +786,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       previewCoopImport: text => importCoop(text, owner(context())),
       bookStatus: getPromptWorldbookStatus,
       start: (o, signal) => manual('start', o, signal),
+      finish: () => manual('finish', undefined, undefined, askSkipped).catch(report),
       undo: () => manual('undo').catch(report),
       recommend: typeof director.recommend === 'function' ? recommend : undefined,
       recommendKey,

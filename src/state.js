@@ -1,5 +1,5 @@
 import { prepareBoard } from './board.js';
-import { applyCoopControl, settleBoard, transition } from './transitions.js';
+import { applyCoopControl, finishChapter, settleBoard, transition } from './transitions.js';
 import { id, object, string } from './types.js';
 
 import { applyAffinity, applyCoopAction, archiveCoop, emptyCoop, queuedCoop, reconcileCoopSlots } from './coop-model.js';
@@ -478,7 +478,15 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         if (staleSettlement && !(op.kind === 'settle' && staleSettlement.index === i)) continue;
         if (op.kind === 'undo') {
           if (!moves.length) continue;
-          ({ board, lastReview, completedAt, coop, affinityHistory } = moves.pop());
+          const previous = moves.pop();
+          // Undoing a manual close keeps affinity earned during the interlude.
+          if (!board.endedEarly) ({ coop, affinityHistory } = previous);
+          ({ board, lastReview, completedAt } = previous);
+        } else if (op.kind === 'finish') {
+          if (board.status !== 'active') continue;
+          moves.push({ board, lastReview, completedAt, coop, affinityHistory });
+          board = finishChapter(board);
+          completedAt = i;
         } else if (op.kind === 'turn') {
           // A correction belongs only to its exact body. Resolve it before the
           // move so restoring an old body and undoing a move remain reversible.

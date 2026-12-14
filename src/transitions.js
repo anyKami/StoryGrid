@@ -277,6 +277,19 @@ function replaceFuture(b, r) {
   if (r.entryModifier) current.entryModifier = r.entryModifier;
 
 }
+// Closing here makes no move, awards no ending and leaves earned facts intact.
+export function finishChapter(before) {
+  const board = structuredClone(before);
+  board.status = 'completed';
+  board.endedEarly = true;
+  for (const node of Object.values(board.nodes)) {
+    if (node.status === 'available' || node.status === 'fog') node.status = 'missed';
+    if (node.coop?.status === 'pending' || node.coop?.status === 'active')
+      Object.assign(node.coop, { status: 'missed', stage: 'missed' });
+  }
+  return board;
+}
+
 function settle(b, old, target, selected, r) {
   old.recap ??= r.recap;
   old.status = 'completed';
