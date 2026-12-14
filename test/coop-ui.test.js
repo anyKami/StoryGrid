@@ -616,3 +616,105 @@ test('好感明细区分缺结算、缺字段、明确零分、冻结和有效�
     '冻结 · 实际变化 0，建议 +2','实际变化 +2','已关闭自动结算'].entries())
     assert.ok(byText('第 ' + (i+1) + ' 楼 · ' + label),label);
 });
+
+test('世界书角色导入只读预填，可调整并通过原有建档流程保存', async t => {
+  const reads = [];
+  const data = { entries: {
+    1: { comment: '旧港口', key: ['港口'], content: '这是一个地点。' },
+    2: { comment: '人物 · 公爵芙伊丝', key: ['芙伊丝', '小芙', '小芙', '/正则/i'], content: '姓名：芙伊丝\n<em>谨慎</em>' },
+  } };
+  const original = structuredClone(data);
+  const { map, byText, field, calls, snapshot, find } = setup(t, {
+    roleBookNames: async () => ['人物志', '设定集'],
+    loadRoleBook: async name => { reads.push(name); return data; },
+  });
+  map.open('coop');
+  byText('从世界书导入角色').click();
+  await tick();
+  assert.deepEqual(reads, []);
+  const book = field('选择世界书');
+  book.value = '人物志'; change(book); await tick();
+  assert.deepEqual(reads, ['人物志']);
+  const search = field('搜索标题或关键词');
+  search.value = '小芙'; search.dispatchEvent(new Event('input'));
+  const pick = field('选择人物条目');
+  assert.equal(pick.children.length, 2);
+  assert.equal(pick.children[1].textContent, '人物 · 公爵芙伊丝');
+  pick.value = '1'; change(pick);
+  assert.equal(find(e => e.className === 'sg-role-preview').textContent, data.entries[2].content);
+  byText('填入角色表单').click();
+  assert.equal(field('主名').value, '芙伊丝');
+  assert.equal(field('别名（最多 12 个）').value, '小芙');
+  assert.equal(field('补充设定').value, data.entries[2].content);
+  assert.equal(calls.length, 0);
+  field('初始好感').value = '7';
+  field('补充设定').value = '谨慎';
+  byText('添加角色').click(); await tick();
+  assert.deepEqual(calls, [{ type:'add', name:'芙伊丝', aliases:['小芙'], notes:'谨慎', initialAffinity:7, rankPlan:4 }]);
+  assert.equal(snapshot.coop.characters.p1.name, '芙伊丝');
+  assert.deepEqual(data, original);
+});
+
+test('世界书切换、取消和跨聊天均丢弃迟到结果，保留原草稿', async t => {
+  let resolve;
+  const { map, byText, field, calls, chat } = setup(t, {
+    roleBookNames: async () => ['甲', '乙'],
+    loadRoleBook: name => name === '甲' ? new Promise(done => { resolve = done; }) : { entries: [] },
+  });
+  map.open('coop');
+  field('主名').value = '草稿';
+  byText('从世界书导入角色').click(); await tick();
+  const book = field('选择世界书');
+  const late = () => resolve({ entries: [{ comment: '旧书' }] });
+  book.value = '甲'; change(book);
+  book.value = '乙'; change(book); await tick();
+  late(); await tick();
+  assert.ok(byText('该世界书没有条目。'));
+  assert.equal(field('选择人物条目'), undefined);
+  book.value = '甲'; change(book);
+  byText('取消导入').click();
+  late(); await tick();
+  assert.equal(field('主名').value, '草稿');
+  byText('从世界书导入角色').click(); await tick();
+  const next = field('选择世界书');
+  next.value = '甲'; change(next);
+  chat('new'); late(); await tick();
+  assert.equal(field('选择人物条目'), undefined);
+  assert.deepEqual(calls, []);
+});
+
+test('世界书同名不覆盖已建档角色，失败后可修正', async t => {
+  const { map, add, byText, field, snapshot } = setup(t, {
+    roleBookNames: async () => ['书'],
+    loadRoleBook: async () => ({ entries: [{ comment: '菲碧', content: '来自书中' }] }),
+  });
+  add('old', '菲碧');
+  map.open('coop');
+  byText('从世界书导入角色').click(); await tick();
+  const book = field('选择世界书');
+  book.value = '书'; change(book); await tick();
+  const pick = field('选择人物条目');
+  pick.value = '0'; change(pick);
+  byText('填入角色表单').click();
+  byText('添加角色').click(); await tick();
+  assert.ok(byText('姓名或别名已由其他角色使用'));
+  assert.deepEqual(Object.keys(snapshot.coop.characters), ['old']);
+  field('主名').value = '小菲';
+  byText('添加角色').click(); await tick();
+  assert.equal(Object.keys(snapshot.coop.characters).length, 2);
+});
+
+test('勾选框底色默认松绿，六种预设切换后同步应用于角色管理', t => {
+  const { map, settings, field, find } = setup(t);
+  map.open('settings');
+  const color = field('勾选框选中底色');
+  assert.equal(color.value, 'green');
+  const modal = find(e => e.id === 'sg-board-modal');
+  assert.equal(modal.dataset.checkColor, 'green');
+  assert.deepEqual(color.children.map(o => o.value), ['green', 'blue', 'purple', 'rose', 'amber', 'graphite']);
+  color.value = 'purple';
+  change(color);
+  assert.equal(settings.checkColor, 'purple');
+  map.open('coop');
+  assert.equal(modal.dataset.checkColor, 'purple');
+});

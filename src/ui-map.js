@@ -820,6 +820,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     inspectorToggle.setAttribute('aria-expanded', String(expanded));
   }
   function render(userAction = false, coopTarget = null, snapshot = state()) {
+    modal.dataset.checkColor = settings().checkColor ?? 'green';
     const { board: b, canUndo, lastReview, staleSettlement } = snapshot,
       n = b?.nodes[b.currentNodeId];
     const recovery = settlementStatus?.(snapshot);

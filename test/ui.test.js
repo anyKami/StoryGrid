@@ -10,7 +10,7 @@ import '../index.js';
 test('入口清单、版本、零依赖与移动端断点', async () => {
   const json = async (name) => JSON.parse(await readFile(new URL('../' + name, import.meta.url)));
   const [m, p] = await Promise.all([json('manifest.json'), json('package.json')]);
-  assert.equal(m.version, '1.3.1');
+  assert.equal(m.version, '1.3.2');
   assert.equal(m.version, p.version);
   assert.equal(m.generate_interceptor, 'storyGridInterceptor');
   assert.equal(p.type, 'module');
@@ -117,4 +117,13 @@ test('模态框禁用按钮使用不可操作的光标', async () => {
   const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
   const disabled = css.match(/\.sg-modal button:disabled\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(disabled, /cursor:\s*not-allowed;/);
+});
+
+test('浅深主题下使用独立勾选标记，系统强制配色保留原生控件', async () => {
+  const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /#sg-board-modal :is\(\.sg-check input\[type="checkbox"\].*?\) \{[^}]*background: #fff !important/);
+  assert.match(css, /#sg-board-modal :is\(\.sg-check, \.sg-coop-plan\) input:checked \{[^}]*background: var\(--sg-check-bg, #096454\)/);
+  assert.match(css, /input:checked::after \{[^}]*clip-path: polygon/);
+  assert.match(css, /input\[type="radio"\]:checked::after \{[^}]*clip-path: circle/);
+  assert.match(css, /@media \(forced-colors: active\)[\s\S]*appearance: auto !important/);
 });

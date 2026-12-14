@@ -8,7 +8,7 @@ import { buildPrompt } from './src/prompt.js';
 import { settleBoard, transition } from './src/transitions.js';
 import { routes } from './src/board.js';
 import { applyAffinity, applyCoopAction, chapterCoopIds, exportCoop, importCoop, reachesCoopThreshold } from './src/coop-model.js';
-import { getPromptWorldbookStatus, syncPromptWorldbook, readProsePreferences } from './src/prompt-worldbook.js';
+import { PROMPT_BOOK, getPromptWorldbookStatus, syncPromptWorldbook, readProsePreferences } from './src/prompt-worldbook.js';
 import { applyCoopControl } from './src/transitions.js';
 import { createMap } from './src/ui-map.js';
 import { renderChoices, fillRoute } from './src/ui-choices.js';
@@ -774,6 +774,13 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       missingSettlement: snapshot => settlementCandidate(context().chat, snapshot) === 'missing',
       recheckSave,
       chatKey: () => owner(context()),
+      roleBookNames: async () => {
+        const ctx = context();
+        check(typeof ctx.getWorldInfoNames === 'function' && typeof ctx.loadWorldInfo === 'function',
+          '当前酒馆不支持读取世界书，请手动添加角色。');
+        return (await ctx.getWorldInfoNames()).filter(name => name && name !== PROMPT_BOOK);
+      },
+      loadRoleBook: name => context().loadWorldInfo(name),
       previewCoopImport: text => importCoop(text, owner(context())),
       bookStatus: getPromptWorldbookStatus,
       start: (o, signal) => manual('start', o, signal),

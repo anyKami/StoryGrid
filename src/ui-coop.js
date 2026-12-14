@@ -1,5 +1,6 @@
 import { COOP_THRESHOLDS } from './coop-model.js';
 import { el, button, notice } from './dom.js';
+import { roleImporter } from './ui-role-import.js';
 import { field, promptBookPanel } from './ui-settings.js';
 
 const tabs = [['roles', '管理角色'], ['event', '当前事件'], ['history', '历阶摘要'], ['settings', 'Coop 设置']];
@@ -123,7 +124,15 @@ function profileForm(profile, dispatch, drafts, captures) {
       throw new Error('初始好感须为 0 到 100 的整数');
     return dispatch({ type: 'add', ...data, rankPlan, initialAffinity: affinity });
   }, profile ? '已保存角色修改' : '已添加角色'));
-  return box;
+  function fill(data) {
+    name.control.value = data.name;
+    aliases.control.value = data.aliases;
+    notes.control.value = data.notes;
+    box.open = true;
+    remember();
+    name.control.focus();
+  }
+  return { box, fill, values };
 }
 
 export function coopNodeStatus(node) {
@@ -135,13 +144,14 @@ export function coopNodeStatus(node) {
   return node.status === 'available' ? '可前往' : '迷雾';
 }
 
-function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures) {
+function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions) {
   const create = profileForm(null, dispatch, drafts, captures);
   if (!characters.length) {
-    create.open = true;
+    create.box.open = true;
     body.append(el('p', 'coop-muted', '本聊天尚未添加剧情人物。'));
   }
-  body.append(create, el('small', 'coop-muted', '角色在本聊天生效。互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。'));
+  if (actions.roleBookNames) body.append(roleImporter(actions, create));
+  body.append(create.box, el('small', 'coop-muted', '角色在本聊天生效。互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。'));
   for (const p of characters) {
     const node = nodes.find(n => n.coop.characterId === p.id);
     const box = card(p.name);
@@ -169,7 +179,7 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
     const confirm = actionButton('确认删除角色', () => dispatch({ type: 'delete', id: p.id }), '已删除角色');
     confirm.classList.add('sg-danger');
     remove.append(el('p', null, '从当前聊天的 Coop 档案中移除「' + p.name + '」。'), confirm);
-    box.append(profileForm(p, dispatch, drafts, captures), remove);
+    box.append(profileForm(p, dispatch, drafts, captures).box, remove);
     body.append(box);
     if (p.id === focusCharacter) {
       box.tabIndex = -1;
@@ -461,7 +471,7 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
     view.captureDrafts = except => {
       for (const [key, save] of captures) if (key !== except) save();
     };
-    rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures);
+    rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions);
   }
   if (view.tab === 'event') eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate);
   if (view.tab === 'history') historyPage(body, characters, view, dispatch, refresh, snapshot.affinityHistory);

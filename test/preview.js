@@ -16,6 +16,11 @@ let calls = 0,
 const ctx = {
   chat,
   chatId: 'preview',
+  getWorldInfoNames: () => ['雾港人物志'],
+  loadWorldInfo: async name => name === '雾港人物志' ? { entries: [
+    { comment: '灯塔看守 · 阿澜', key: ['阿澜', '小澜'], content: '熟悉港口的潮汐，常在傍晚巡视栈桥。' },
+    { comment: '邮差', key: ['林舟'], content: '负责递送渡口两岸的信件。' },
+  ] } : null,
   extensionSettings: {},
   eventTypes: new Proxy({}, { get: (_, k) => k }),
   eventSource: {

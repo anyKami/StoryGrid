@@ -1,5 +1,5 @@
 import {
-  SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
+  CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -355,6 +355,7 @@ export function renderSettings(container, s, {
   container.append(promptBookPanel(bookStatus, refreshBook));
   const chapter = group('副本与上下文');
   add(chapter, 'recommendChapters', '开启新副本时推荐 3 条剧情方向（多 1 次轻量请求）', 'checkbox');
+  add(chapter, 'checkColor', '勾选框选中底色', 'select', { items: CHECK_COLORS });
   add(chapter, 'floatingMap', '显示悬浮路线图', 'checkbox');
   add(chapter, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(chapter, 'actionMode', '点击行动选项后', 'select', {

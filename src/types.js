@@ -243,6 +243,9 @@ export function genreTone(id, rule) {
 export function genreGuidance(id, rule) {
   return getGenre(id).name + '：' + genreTone(id, rule) + '\n' + chapterEnding;
 }
+export const CHECK_COLORS = {
+  green: '松绿（默认）', blue: '海蓝', purple: '紫罗兰', rose: '玫红', amber: '琥珀棕', graphite: '石墨黑',
+};
 export const NARRATIVE_MODES = { interactive: '互动小说', balanced: '均衡', detailed: '深度设定' };
 export const LENGTHS = {
   brief: '精炼 800+',
@@ -273,6 +276,7 @@ export function shouldVerifySave(mode, critical, strict) {
 
 export const DEFAULTS = {
   enabled: true,
+  checkColor: 'green',
   floatingMap: true,
   hideFloatingPill: false,
   actionMode: 'draft',
