@@ -897,7 +897,7 @@ test('推荐随本章档位过滤题材，关闭时上章的成人题材也不�
   assert.match(model.prompts.at(-1), /成人向 · 自然发展/);
   model.answer = () => items(['romance', 'desire', 'daily']);
   await assert.rejects(director.recommend({ adultMode: 'off' }), /候选流派/);
-  assert.doesNotMatch(model.prompts.at(-1), /成人向|秘密情缘|欲望交织|情欲博弈|沉溺之夜/);
+  assert.doesNotMatch(model.prompts.at(-1), /成人向|秘密情缘|欲望交织|调教游戏|极乐剧场/);
   await assert.rejects(director.start({ genre: 'secret', adultMode: 'off' }), /请先开启/);
 });
 

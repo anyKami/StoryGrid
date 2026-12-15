@@ -1,3 +1,4 @@
+import { actPhase } from './chapter-plan.js';
 import { adultEnabled, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, proseWithNames, resolveTemplate, string } from './types.js';
 import { coopBeatGuidance } from './coop-prompts.js';
 import { adultGuidance, promptText } from './prompt-worldbook.js';
@@ -77,7 +78,7 @@ function historyForProse(board, node, outcome) {
 
 export function buildPrompt(b, settings = {}, preferences = {}, route) {
   const n = b.nodes[b.currentNodeId],
-    type = getNodeMeta(n.type, b.genre);
+    type = getNodeMeta(n.type, b);
   const staying = route === 'stay' || route === 'replan';
   const act = b.chapterPlan?.acts.find(a => a.from <= n.layer + 1 && a.to >= n.layer + 1);
   const next = routes(b)
@@ -95,12 +96,14 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
   // Keep player-authored genre rules, notes and templates available to the host's macro engine.
   return [
     '【故事题材与风格红线】',
-    genreGuidance(b.genre, b.genreRule),
+    genreGuidance(b, b.genreRule),
+    b.sideStory && '独立番外。角色反差和临时约定仅限本章，不改变正篇身份与长期关系。',
     adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle)),
     proseGuidance(settings),
     '【本楼节奏与篇幅要求】',
     pacing(settings, staying || coopInProgress(n)) + (settings.notes ?? ''),
     !coopInProgress(n) && !staying && '在玩家已决定的行动范围内写足结果，合并无关紧要的赶路与反复确认。需要玩家做新决定就停下，不强制跳时。',
+    act && !staying && !coopInProgress(n) && '本幕节奏：' + actPhase(b.chapterPlan.acts, act) + '。按当前格推进，高潮可以是庆典或情感高点，收束时留下一条自然的后续线索。',
     act && !coopInProgress(n) && '本阶段方向（仅供承接，以已发生的事实为准，不重复已达成的目标）：' + inertModelText(act.goal),
     proseWithNames(preferences.focus ?? promptText([], 'sg_prose_focus')),
     proseWithNames(preferences.continuity ?? promptText([], 'sg_prose_continuity')),
@@ -112,7 +115,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
     '【当前格剧本与类型导演指令】',
     type[1] + ' · ' + inertModelText(n.title),
-    resolveTemplate(settings, n.type, b.genre),
+    resolveTemplate(settings, n.type, b),
     inertModelText(n.situation),
     string(n.recap) && '本格最新进展（以本段为准承接）：' + inertModelText(n.recap),
     inertModelText(n.script),

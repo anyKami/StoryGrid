@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mount } from '../index.js';
 import { outgoing, prepareBoard, routes } from '../src/board.js';
 import { editAct } from '../src/chapter-plan.js';
-import { createDirector } from '../src/director.js';
+import { createDirector, previousAffinityContext, storyContext } from '../src/director.js';
 import { notice } from '../src/dom.js';
 import { buildPrompt } from '../src/prompt.js';
 import { append, metadata, replay, resettlementReply, selectReplyBody, tailAllowsSettlement, unsettledTurn, writeMetadata } from '../src/state.js';
@@ -12,7 +12,8 @@ import { DEFAULTS, LENGTHS, normalizeLength } from '../src/types.js';
 import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { installDOM } from './dom-fixture.js';
-import { advance, detail, fixture, verdict, wild } from './fixture.js';
+import { settlementKey } from '../src/settlement.js';
+import { advance, detail, endingOutcome, fixture, verdict, wild } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
 
 const intent = { chapterGoal: '让失散的船员重聚', endingPreference: '希望和解但可以留有遗憾' };
@@ -41,6 +42,270 @@ function change(input, value) {
   input.dispatchEvent(new Event('change'));
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+
+test('四种题材的重点模式贯穿推荐、开局、正文、改道和结算，普通模式无强制企划', async () => {
+  for (const [genre, theme, peak] of [
+    ['secret', '秘密约会', '暴露危机'], ['desire', '多方邀约', '修罗场'],
+    ['chemistry', '身份、服饰和规则', '最终挑战'], ['reverie', '主题娱乐', '主题盛宴'],
+  ]) {
+    const { director, model, s } = writer({ genre, adultMode: 'focus', length: 'saga' });
+    model.answer = () => ({ recommendations: [{...directions[0], genre}, ...directions.slice(1)] });
+    await director.recommend();
+    assert.match(model.calls[0], /summary 直接写出成年角色/);
+    model.answer = chapterAnswer;
+    const b = await director.start({ seed: 32, layers: 13 });
+    assert.ok(b.chapterPlan.acts[3].goal.includes(peak), '缺失大纲时高点也要保留流派特色');
+    model.answer = p => verdict('replan', { replacement: writeSkeleton(promptSkeleton(p, '重绘候选：'), false),
+      audit:{stage:false, goal:true, bottleneck:true}, recap:'离开会场' });
+    await director.decide(b, '离开会场');
+    model.answer = () => ({ flags:[], recap:'已经离开' });
+    await director.settleReply(b, '出门。');
+    assert.equal(model.calls.length, 4);
+    for (const prompt of [...model.calls, buildPrompt(b, s)]) {
+      assert.ok(prompt.includes(theme), genre);
+      assert.match(prompt, /核心主线/);
+    }
+    for (const p of model.calls.slice(1, 3)) {
+      assert.ok(p.includes(peak));
+      assert.match(p, /各幕 goal 直接点明/);
+      assert.match(p, /不同主要事件.*先后快慢/);
+    }
+  }
+  const {director,model}=writer({genre:'secret', adultMode:'natural',length:'brief'});
+  await director.start({layers:4,seed:5});
+  assert.doesNotMatch(model.calls[0], /核心主线|各幕 goal 直接点明|平行出口尽量/);
+});
+
+test('普通题材搭配重点档时，缺失大纲也能按层数合并亲密主线，正常目标原样保留', async () => {
+  const {director,model}=writer({genre:'daily',adultMode:'focus'});
+  const normal=await director.start({layers:4,seed:12});
+  assert.equal(normal.chapterPlan.acts[0].goal,outline[0].goal);
+  model.answer=chapterAnswer;
+  const fallback=await director.start({layers:4,seed:12});
+  assert.match(fallback.chapterPlan.acts[0].goal,/邀约/);
+  assert.match(fallback.chapterPlan.acts[1].goal,/选择.*下一次相见/);
+});
+
+test('长短章各自安排戏剧节奏，目标与转折分离', async () => {
+  const {director,model,s}=writer();
+  for (const [layers, arc] of [
+    [4,'铺垫与发展 → 高潮与收束'], [7,'铺垫与诱因 → 发展与转折 → 高潮与收束'],
+    [10,'铺垫与诱因 → 发展与转折 → 矛盾爆发 → 结局与余波'],
+    [13,'铺垫与诱因 → 发展与投入 → 中段转折 → 矛盾爆发 → 结局与余波'],
+  ]) {
+    const b = await director.start({layers,seed:12});
+    assert.ok(model.calls.at(-1).includes(arc));
+    assert.match(model.calls.at(-1), /收束本章核心问题并为下一章/);
+    assert.match(buildPrompt(b,s),/本幕节奏：铺垫/);
+    assert.doesNotMatch(buildPrompt(b,s),/幕后甲|幕后乙/);
+    assert.doesNotMatch(buildPrompt(b,s,{},'stay'),/本幕节奏/);
+  }
+});
+
+test('楼后按真实地点纠正当前幕，防止暖房与伙房错位，不能误写历史、别格、手改目标或拓扑', async () => {
+  const b = planned(), {director,model,s}=writer();
+  b.chapterPlan.acts[0].goal='去暖房清点';
+  b.nodes.dock.situation='玻璃暖房';
+  const scene={id:'dock',from:1,situation:'  外庭伙房  ',goal:' 在伙房汇合后启封私库 ',col:6,turn:'不许改'};
+  model.answer=()=>({flags:[],recap:'已修好管家',currentScene:scene});
+  const result=await director.settleReply(b,'已在外庭伙房修好管家。');
+  assert.match(model.calls[0],/currentScene.*普通闲聊省略/);
+  const next=settleBoard(b,result);
+  assert.equal(next.nodes.dock.situation,'外庭伙房');
+  assert.equal(next.chapterPlan.acts[0].goal,'在伙房汇合后启封私库');
+  assert.equal(next.chapterPlan.acts[0].turn,b.chapterPlan.acts[0].turn);
+  assert.equal(next.nodes.dock.col,b.nodes.dock.col);
+  assert.doesNotMatch(buildPrompt(next,s,{},'stay'),/暖房/);
+  assert.equal(b.nodes.dock.situation,'玻璃暖房');
+  for (const invalid of [{id:'watch'}, {from:3}, {situation:'  '}]) {
+    const ignored=settleBoard(b,{...result,currentScene:{...scene,...invalid}});
+    assert.deepEqual(ignored.chapterPlan,b.chapterPlan);
+    assert.equal(ignored.nodes.dock.situation,'玻璃暖房');
+  }
+  const locked=structuredClone(b);
+  locked.chapterPlan.acts[0].edited=true;
+  const updated=settleBoard(locked,result);
+  assert.equal(updated.nodes.dock.situation,'外庭伙房');
+  assert.deepEqual(updated.chapterPlan,locked.chapterPlan);
+  const msg={mes:'已修好管家'};
+  append(msg,{kind:'start',id:'s',board:b});
+  append(msg,{kind:'turn',id:'t',base:'s',decision:verdict('stay')});
+  append(msg,{kind:'settle',id:'r',base:'t',text:msg.mes,result});
+  assert.deepEqual(replay([msg]).board.chapterPlan,next.chapterPlan);
+  msg.mes='仍在原处';
+  assert.deepEqual(replay([msg]).board.chapterPlan,b.chapterPlan);
+});
+
+
+test('番外不开羁绊格、不记录好感、不继承章节，手动关闭后正常纳入正篇', async () => {
+  const { director, model } = writer({ genre:'reverie', adultMode:'focus' });
+  const opening=model.answer;
+  const options={layers:4, seed:5, carryOver:{chapterTitle:'上章私密标记'}};
+  const b=await director.start({...options,coopSlots:[{characterId:'invalid'}]});
+  assert.equal(b.sideStory,true);
+  assert.ok(!Object.values(b.nodes).some(n => n.coop));
+  assert.doesNotMatch(model.calls.at(-1), /上章私密标记/);
+  assert.match(buildPrompt(b), /独立番外/);
+  const score=[{id:'friend',delta:7,reason:'演出'}];
+  model.answer=()=>({flags:[],recap:'散场',coopAffinity:score});
+  const result=await director.settleReply(b,'散场',undefined,{characters:{friend:{id:'friend',name:'小白'}}});
+  assert.equal(result.coopAffinity,undefined);
+  assert.doesNotMatch(model.calls.at(-1), /coopAffinity|小白/);
+  const msg={mes:'散场'};
+  append(msg,{kind:'start',id:'s',board:b});
+  append(msg,{kind:'turn',id:'t',base:'s',decision:verdict('stay')});
+  append(msg,{kind:'settle',id:'p',base:'t',text:msg.mes,result:{...result,coopAffinity:score}});
+  const state=replay([msg]);
+  assert.equal(state.board.sideStory,true);
+  assert.equal(state.replayWarning,null);
+  assert.deepEqual(state.affinityHistory,[]);
+  model.answer=opening;
+  const normal=await director.start({...options,sideStory:false});
+  assert.equal(normal.sideStory,false);
+  assert.match(model.calls.at(-1),/上章私密标记/);
+  const old=structuredClone(normal);
+  delete old.sideStory;
+  assert.equal(prepareBoard(old).sideStory,undefined);
+  for (const [genre,name] of [['chemistry','情欲博弈'],['reverie','沉溺之夜']]) {
+    const saved=prepareBoard({...old,genre});
+    assert.ok(buildPrompt(saved).includes(name));
+    assert.doesNotMatch(buildPrompt(saved),/调教游戏|极乐剧场|临时 OOC/);
+    model.answer=()=>({flags:[],recap:'旧章'});
+    await director.settleReply(saved,'旧章');
+    assert.ok(model.calls.at(-1).includes(name));
+  }
+  assert.throws(()=>prepareBoard({...old,sideStory:'yes'}),/番外/);
+});
+
+function sideChat(close) {
+  const reply = {mes:'番外终局原文'};
+  const chat = [{mes:'正篇锚点'}, {mes:'番外输入', is_user:true}, reply];
+  append(chat[0], {kind:'start', id:'s', board:{...fixture(), genre:'chemistry', adultMode:'focus', sideStory:true}});
+  if (close === 'finish') append(reply, {kind:'finish', id:'f', base:'s'});
+  if (close === 'ending') {
+    const decision = verdict('skip', {target:'beacon', recap:'抵达海灯。', details:[detail('beacon')], outcome:endingOutcome()});
+    append(reply, {kind:'turn', id:'t', base:'s', decision});
+    append(reply, {kind:'settle', id:'f', base:'t', text:reply.mes, result:{flags:[], recap:'番外终局摘要'}});
+  }
+  return chat;
+}
+
+for (const close of ['finish', 'ending']) {
+  test(`番外 ${close} 后，推荐、世界书和下章保留章间铺垫，好感语境与缓存跳过番外原文和摘要`, async () => {
+    const chat = sideChat(close);
+    let scan, prompt, answer;
+    const ctx = {chat, getWorldInfoPrompt:async lines => { scan = lines.join('\n'); return {}; }};
+    const settings = {...DEFAULTS, character:false, lore:true, recent:15, chatPreset:''};
+    const director = createDirector(() => ctx, () => settings, (_ctx, _s, text) => {
+      prompt = text;
+      return answer;
+    });
+    const {board} = replay(chat);
+    assert.equal(board.status, 'completed');
+    answer = {flags:[], recap:'散场', carryFlagIds:['extra']};
+    const result = await director.settleReply(board, chat.at(-1).mes);
+    assert.doesNotMatch(prompt, /carryFlagIds/);
+    assert.equal(result.carryFlagIds, undefined);
+    assert.equal(result.recap, '散场');
+
+    chat.push({mes:'章间输入', is_user:true}, {mes:'章间铺垫'});
+    const coop = {characters:{friend:{id:'friend', name:'小白', rankPlan:4, rank:0, affinity:10}}};
+    const snapshot = {...replay(chat), coop};
+    assert.equal(previousAffinityContext(chat), '正篇锚点');
+    assert.equal(JSON.parse(settlementKey(snapshot, board, chat))[2], '正篇锚点');
+    answer = {coopAffinity:[{id:'friend', delta:0, reason:'无变化'}]};
+    await director.settleIdle(coop, chat.at(-1).mes, undefined, {sideFloors:snapshot.sideFloors});
+    assert.match(prompt, /前楼脉络.*正篇锚点/);
+    assert.doesNotMatch(prompt, /番外终局/);
+
+    answer = {recommendations:directions};
+    await director.recommend();
+    for (const text of [prompt, scan]) {
+      assert.match(text, /章间输入/);
+      assert.match(text, /章间铺垫/);
+      assert.doesNotMatch(text, /番外输入|番外终局/);
+    }
+    append(chat.at(-1), {kind:'start', id:'new', base:'f', board:fixture()});
+    chat.push({is_user:true, mes:'新正篇行动'});
+    const {recent} = await storyContext(ctx, settings, undefined, true);
+    assert.match(recent, /正篇锚点.*章间输入.*章间铺垫.*新正篇行动/s);
+    assert.doesNotMatch(recent + scan, /番外/);
+  });
+}
+
+test('番外补判改为抵达终点时，羁绊企划和实际开局看见随后铺垫，恢复留格原文则重新隔离', async () => {
+  const chat = sideChat();
+  const reply = chat.at(-1);
+  const original = '留在港口。';
+  append(reply, {kind:'turn', id:'t', base:'s', decision:verdict('stay'), reviewText:original});
+  append(reply, {kind:'settle', id:'f', base:'t', text:reply.mes, result:{flags:[], recap:'番外终局摘要'},
+    revisedDecision:verdict('skip', {target:'beacon', recap:'抵达海灯。', details:[detail('beacon')], outcome:endingOutcome()})});
+  chat.push({mes:'正篇重聚'});
+  const prompts = [];
+  const director = createDirector(() => ({chat}), () => DEFAULTS, (_ctx, _s, prompt) => {
+    prompts.push(prompt);
+    return prompts.length === 1 ? {title:'归航', form:'合作', coreIssue:'分工', growthGoal:'信任',
+      promptDirection:'共同修灯', boonIdea:'同行', beatPlan:['询问安排','完成交接']} : chapterAnswer(prompt);
+  });
+  await director.prepareCoopCapsule({id:'friend', name:'小白', rankPlan:4, pendingTargetRank:1}, {turns:2});
+  await director.start({layers:4, seed:5});
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.match(prompt, /正篇重聚/);
+    assert.doesNotMatch(prompt, /番外输入|番外终局/);
+  }
+  reply.mes = original;
+  assert.equal(replay(chat).board.status, 'active');
+  assert.doesNotMatch((await storyContext({chat}, DEFAULTS)).recent, /正篇重聚/);
+});
+
+test('撤销结章后从下一条恢复番外，撤销前的正篇闲聊保持可见', async () => {
+  const chat = sideChat('finish');
+  chat.push({mes:'正篇闲聊'});
+  append(chat.at(-1), {kind:'undo', id:'u', base:'f'});
+  chat.push({mes:'番外续演'});
+  const current = await storyContext({chat}, DEFAULTS, undefined, true);
+  assert.match(current.recent, /番外输入.*番外终局原文.*正篇闲聊.*番外续演/s);
+  const planning = await storyContext({chat}, DEFAULTS);
+  assert.match(planning.recent, /正篇闲聊/);
+  assert.doesNotMatch(planning.recent, /番外/);
+});
+
+test('切换 Swipe 后只采纳该分支生效的开局和结章，不让失效的 start 隔离正篇', async () => {
+  const chat = sideChat();
+  const reply = chat.at(-1);
+  Object.assign(reply, {swipe_id:0, swipes:[reply.mes,'番外另一个分支'], swipe_info:[{},{}]});
+  append(reply, {kind:'finish', id:'f', base:'s'});
+  chat.push({mes:'分支间对话'});
+  append(chat.at(-1), {kind:'start', id:'new', base:'f', board:fixture()});
+  chat.push({mes:'开局后对话'});
+  append(chat.at(-1), {kind:'start', id:'wrong', base:'orphan', board:metadata(chat[0]).ops[0].board});
+  chat.push({mes:'后续消息'});
+  const visible = async () => (await storyContext({chat}, DEFAULTS)).recent;
+  const canon = await visible();
+  assert.match(canon, /分支间对话.*开局后对话.*后续消息/s);
+  assert.doesNotMatch(canon, /番外/);
+  reply.swipe_id = 1;
+  reply.mes = reply.swipes[1];
+  assert.equal(await visible(), '角色：正篇锚点');
+  reply.swipe_id = 0;
+  reply.mes = reply.swipes[0];
+  assert.equal(await visible(), canon);
+});
+
+test('番外只进入本章裁判上下文，切回正篇后略过番外正文及输入，保留开局锚点', async () => {
+  const chat=[{mes:'正篇原文'}, {mes:'番外输入',is_user:true}, {mes:'番外演出'}];
+  append(chat[0],{kind:'start',id:'s',board:{...fixture(),genre:'chemistry',adultMode:'focus',sideStory:true}});
+  const context=async inChapter=>(await storyContext({chat},DEFAULTS,undefined,inChapter)).recent;
+  assert.match(await context(true),/番外输入.*番外演出/s);
+  assert.doesNotMatch(await context(false),/番外/);
+  append(chat[2],{kind:'start',id:'new',base:'s',board:{...fixture(),genre:'daily'}});
+  chat.push({mes:'正篇后续'});
+  const text=await context(true);
+  assert.match(text,/正篇原文.*正篇后续/s);
+  assert.doesNotMatch(text,/番外/);
+});
 
 test('目标字数只有四档，旧代码不换档，自定义说明按字数就近迁移，未知设置默认完整场景', t => {
   const { body, find } = installDOM(t);

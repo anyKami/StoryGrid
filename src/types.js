@@ -146,20 +146,22 @@ export const GENRES = {
   },
   desire: {
     id: 'desire', name: '💋 欲望交织', adult: true,
-    rule: '在彼此吸引之外，给两个人各自想要的东西。有人想靠近却不想许诺，有人肯袒露欲望却藏着真心。让他们自己决定说到哪一步。',
+    rhythm: ['接住或婉拒众人的邀约', '看各方争相表现', '处理约会撞期', '应对争宠引发的修罗场', '回应未赴的约会，留下新的约定'],
+    rule: '多方邀约与争宠喜剧。让几位成年当事人各有偏好，主动示好、争相表现或互相拆台。让相撞的约会和不同的邀请改变局面，不强迫争风吃醋或选定唯一伴侣。',
     nodes: {
-      story: ['💋', '升温格', '顺着彼此真实的反应写。平常说得出口的玩笑，今天或许忽然有了分量。'],
-      crisis: ['🔥', '克制格', '写想要与顾虑同时存在的瞬间。坦白、停下或把话说开，都能改变此刻的关系。'],
+      story: ['💋', '升温格', '让两份各有吸引力的邀约碰在一起，留给玩家选择、另约或拒绝的空间。'],
+      crisis: ['🔥', '争宠格', '让先前的偏心或承诺引发撞期、吃醋或当面拆台，给当事人自行应对的机会。'],
       explore: ['🪞', '试探格', '从对方愿意透露的偏好、犹豫或意外的坦率里，发现先前猜错了什么。'],
       boon: ['🫦', '诱惑格', '让一个合心意的邀请有被接住、改口或婉拒的余地。'],
       rest: ['🌙', '余韵格', '回到寻常小事，看看刚才的亲近或退让，怎样悄悄改变了两人的相处。'],
     },
     flavors: { aggressive: '直言', stealth: '暗示', safe: '留白', story: '顺势', hidden: '隐藏' },
-    ending: '让本章说出口或没说出口的愿望有回音。彼此心动也可以各有打算。',
+    ending: '回收撞期的邀约、争宠的笑料和未赴的约会。让不同选择改变下一次谁会主动找来。',
   },
   secret: {
     id: 'secret', name: '🍷 秘密情缘', adult: true,
-    rule: '写一段只有当事人知道全貌的关系。让公开身份和私下相处彼此映照，保密的缘由和代价随处境变化。',
+    rhythm: ['面对一份秘密邀约', '找到私下相处的机会', '应对意外来客', '化解私会暴露危机', '决定秘密的去向与下次相见的方式'],
+    rule: '秘密约会与暴露风险。写清两人为何必须掩饰亲密关系，让公开身份与私下反差成为乐趣。每次私会牵动一条痕迹、借口或目击线索，逼近是否公开的抉择。',
     nodes: {
       story: ['🍷', '私会格', '借一个合乎身份的空隙相见。即使身在众人之间，也可以有只说给对方听的话。'],
       crisis: ['👁️', '暴露格', '让一处已经留下的痕迹变得要紧。谁在意它，谁愿意解释，谁有理由装作没看见？'],
@@ -170,6 +172,62 @@ export const GENRES = {
     flavors: { aggressive: '挑明', stealth: '掩护', safe: '静观', story: '默契', hidden: '隐藏' },
     ending: '回应为秘密付过的代价。公开多少、向谁坦白或依旧保留，都取决于当事人的选择。',
   },
+  chemistry: {
+    id: 'chemistry', name: '👑 调教游戏', adult: true, sideStoryDefault: true,
+    rhythm: ['商定角色游戏的规则与界限', '试演约好的身份', '选择是否交换角色', '面对最终挑战，决定继续或叫停', '兑现奖励并休场，商量下次的玩法'],
+    warning: '特殊成人题材 · 自愿的支配与服从、身份反转和规则挑战，角色扮演可能出现 OOC。',
+    rule: '以成年人的自愿角色扮演为主线。约定可接受的身份、服饰和规则，再让任务挑战、奖励与交换主导权推动游戏。允许扮演时偏离日常性格（OOC）。每一方随时能叫停、改约或退出，拒绝不受惩罚。',
+    nodes: {
+      story: ['♟️', '立约格', '摆出一项具体的角色游戏和可选规则，先让双方表达意愿。'],
+      crisis: ['⚖️', '挑战格', '用已约定的规则出一道有趣的挑战。给玩家接招、换玩法或暂停的选择。'],
+      explore: ['🃏', '试演格', '通过服饰、称呼或排练探索角色反差，听取双方对玩法的回应。'],
+      boon: ['🔄', '换位格', '一项挑战有了结果，兑现约好的奖励或邀请双方互换身份。'],
+      rest: ['🍵', '休场格', '暂时出戏，放松、确认感受，决定下一轮要保留什么。'],
+    },
+    flavors: { aggressive: '出题', stealth: '换位', safe: '暂停', story: '接招', hidden: '隐藏' },
+    ending: '按双方实际选择结束游戏，兑现约定、卸下身份，留下不同的奖励或下一次邀约。扮演不等于永久服从。',
+  },
+  reverie: {
+    id: 'reverie', name: '🔞 极乐剧场', adult: true, sideStoryDefault: true,
+    rhythm: ['挑选主题造型与入场方式', '尝试首场表演或观赏', '换场体验不同节目', '自选主题盛宴的压轴玩法', '谢幕散场，留下纪念或返场邀约'],
+    warning: '高自由度成人幻想 · 主题派对、造型展示与物化审美，可能出现明显 OOC 和夸张表演。',
+    rule: '以成年参与者自愿的主题娱乐为主线。突出装扮、身材、展示感和观众互动，允许夸张反差与临时 OOC。每幕换一种可参与的节目，如假面舞会、主题换装、双人表演或私人庆典。用新鲜体验带动节奏，避免说教和强加危机。',
+    nodes: {
+      story: ['🎭', '开场格', '开出一个具体节目，交代舞台与邀请，让玩家选择参与方式或旁观。'],
+      crisis: ['🎪', '即兴格', '用临场变化、两场节目撞期或意外搭档制造惊喜，可以换场或谢绝。'],
+      explore: ['🪞', '换装格', '借不同造型、道具和搭档打开全新玩法，尊重参与者愿意展示的范围。'],
+      boon: ['✨', '聚光格', '让愿意登台的人迎来高光，写出造型反差与现场回应。'],
+      rest: ['🛋️', '幕间格', '切到幕后休息区，分享刚才的趣事，让人自由决定是否返场。'],
+    },
+    flavors: { aggressive: '登台', stealth: '变装', safe: '观赏', story: '合演', hidden: '隐藏' },
+    ending: '以不同的压轴节目或私人散场告别，回收先前选过的造型、搭档和邀请，留下一件纪念或下次相约。',
+  },
+  custom: {
+    id: 'custom', name: '✍️ 自定义题材',
+    rule: '按当前角色卡与世界观自然发挥。',
+    nodes: {
+      story: ['💬', '剧情格', '按本章题材推动人物关系或局势，给出一个明确变化。'],
+      crisis: ['⚠️', '冲突格', '从角色目标与现实阻力中展开符合题材的冲突，说明解决它的代价。'],
+      explore: ['🔍', '探索格', '通过观察与尝试揭示符合世界观的新信息。'],
+      boon: ['🎁', '契机格', '给出符合题材的新机会，明确可得到的回报与取舍。'],
+      rest: ['☕', '休整格', '让人物整理经历、平复情绪或为下一步做准备。'],
+    },
+    flavors: { aggressive: '主动', stealth: '迂回', safe: '稳妥', story: '顺势', hidden: '隐藏' },
+    ending: '依据本章题材回应已铺设的伏笔和玩家选择。',
+  },
+};
+export const ADULT_MODES = { off: '关闭', natural: '自然发展', focus: '重点描写' };
+export const adultEnabled = mode => mode === 'natural' || mode === 'focus';
+export function availableGenres(mode) {
+  return Object.values(GENRES).filter(g => !g.adult || adultEnabled(mode));
+}
+export function isSideStory(genre, choice) {
+  return getGenre(genre).sideStoryDefault === true && choice !== false;
+}
+
+// These two ids predate role-play. Only new boards explicitly record
+// sideStory (including false). Old saves keep their original writing rules.
+const legacyGenres = {
   chemistry: {
     id: 'chemistry', name: '👑 情欲博弈', adult: true,
     rule: '让旗鼓相当的成年人在相互欣赏中争取主动。挑衅、示弱、坦白都可能改变局面，彼此自愿的游戏随时可以停下。',
@@ -196,26 +254,13 @@ export const GENRES = {
     flavors: { aggressive: '邀约', stealth: '逗趣', safe: '陪伴', story: '随心', hidden: '隐藏' },
     ending: '让这一段时光有个自然的停顿。用道别、日常里的小变化或共同记住的细节留住余温。',
   },
-  custom: {
-    id: 'custom', name: '✍️ 自定义题材',
-    rule: '按当前角色卡与世界观自然发挥。',
-    nodes: {
-      story: ['💬', '剧情格', '按本章题材推动人物关系或局势，给出一个明确变化。'],
-      crisis: ['⚠️', '冲突格', '从角色目标与现实阻力中展开符合题材的冲突，说明解决它的代价。'],
-      explore: ['🔍', '探索格', '通过观察与尝试揭示符合世界观的新信息。'],
-      boon: ['🎁', '契机格', '给出符合题材的新机会，明确可得到的回报与取舍。'],
-      rest: ['☕', '休整格', '让人物整理经历、平复情绪或为下一步做准备。'],
-    },
-    flavors: { aggressive: '主动', stealth: '迂回', safe: '稳妥', story: '顺势', hidden: '隐藏' },
-    ending: '依据本章题材回应已铺设的伏笔和玩家选择。',
-  },
 };
-export const ADULT_MODES = { off: '关闭', natural: '自然发展', focus: '重点描写' };
-export const adultEnabled = mode => mode === 'natural' || mode === 'focus';
-export function availableGenres(mode) {
-  return Object.values(GENRES).filter(g => !g.adult || adultEnabled(mode));
-}
+
 export function getGenre(id) {
+  if (object(id)) {
+    if (id.sideStory === undefined && Object.hasOwn(legacyGenres, id.genre)) return legacyGenres[id.genre];
+    id = id.genre;
+  }
   check(Object.hasOwn(GENRES, id), '故事类型无效');
   return GENRES[id];
 }
@@ -234,7 +279,7 @@ export function getDefaultTemplate(type, genreId) {
 export function resolveTemplate(settings, type, genreId) {
   const { id } = getGenre(genreId);
   const override = settings.genreTemplates?.[id]?.[type];
-  return string(override) ? override.trim() : getDefaultTemplate(type, id);
+  return string(override) ? override.trim() : getDefaultTemplate(type, genreId);
 }
 export function genreTone(id, rule) {
   const preset = getGenre(id);
@@ -293,6 +338,8 @@ export const DEFAULTS = {
   coopTurns: 3,
   coopAutoSelect: true,
   coopIdleSettlement: false,
+  apiConfigName: '默认配置',
+  savedApiConfigs: [],
   chatPreset: '@oracle',
   mode: 'main',
   profile: '',

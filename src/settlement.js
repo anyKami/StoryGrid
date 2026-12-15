@@ -23,14 +23,14 @@ export function withPlayerResponse(result, board, user, turn) {
 
 // A movement revision is shared by swipes, but not necessarily their roster
 // or event. The event plan is immutable within the same turn and capsule.
-export function settlementKey({ rosterRevision, coop }, board, chat = []) {
+export function settlementKey({ rosterRevision, coop, sideFloors }, board, chat = []) {
   const roles = Object.keys(coop.characters).sort().map(id => {
     const c = coop.characters[id];
     return [id, c.affinity, c.locked, c.rank, c.rankPlan];
   });
   const event = board?.nodes[board.currentNodeId]?.coop;
   if (!roles.length && !rosterRevision && !event) return null;
-  return JSON.stringify([rosterRevision, roles, roles.length && previousAffinityContext(chat), event && [event.capsuleId, event.targetRank,
+  return JSON.stringify([rosterRevision, roles, roles.length && previousAffinityContext(chat, sideFloors), event && [event.capsuleId, event.targetRank,
     event.status, event.turnsPlayed, event.confirmedRelationship]]);
 }
 
@@ -74,7 +74,7 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const expected = info.turn?.input ?? receipt?.input;
   const player = expected === undefined || samePlayerAction(expected, user?.mes) ? user : null;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
-    playerInput: player?.mes ?? '', ...(archiveConfirmed && { archiveConfirmed }),
+    playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, ...(archiveConfirmed && { archiveConfirmed }),
   });
   const result = withPlayerResponse(raw, board, player, revisedDecision ? {decision:revisedDecision} : turn);
   applyAffinity(snapshot.coop, result.coopAffinity, index + 1);

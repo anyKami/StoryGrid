@@ -26,7 +26,7 @@ import {
   validateBoardGraph,
 } from './board.js';
 
-import { actRanges, reviseFuture, writeActs } from './chapter-plan.js';
+import { actRanges, reconcileScene, reviseFuture, writeActs } from './chapter-plan.js';
 
 const requiredDecision = ['route', 'audit', 'flags', 'details', 'choices'];
 const routeFields = {
@@ -46,7 +46,7 @@ const eventRequired = ['progressed', 'completed'];
 const eventOptional = ['summary', 'boon'];
 const archiveFields = ['choice', 'result', 'change', 'openHooks', 'resolvedHooks'];
 const flagLists = ['resolvedFlagIds', 'carryFlagIds'];
-const settlementFields = ['remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
+const settlementFields = ['currentScene', 'remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
 const auditFields = ['stage', 'goal', 'bottleneck'];
 const detailFields = ['id', 'script', 'goal', 'foreshadowHook'];
 const choiceFields = ['id', 'actionTitle', 'actionPrompt'];
@@ -432,7 +432,7 @@ export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
+  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'currentScene', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
   if (typeof r.remainingAftermath !== 'string') delete r.remainingAftermath;
   for (const key of flagLists) {
     if (!(key in r)) continue;
@@ -458,6 +458,8 @@ export function cleanSettlement(result) {
   r.details ??= [];
   r.choices ??= [];
   cleanUpdates(r, { allowCostRemoval: true });
+  if (object(r.currentScene)) retainFields(r.currentScene, ['id', 'from', 'situation', 'goal']);
+  else delete r.currentScene;
   flags(r.flags);
   check(string(r.recap), '缺少本格小结');
   return r;
@@ -468,6 +470,7 @@ export function settleBoard(before, result) {
   const b = structuredClone(before);
   const current = b.nodes[b.currentNodeId];
   applyUpdates(b, current, r, false);
+  reconcileScene(b, r.currentScene);
   reviseFuture(b, r.planUpdates);
   // Archive old facts in place. An explicit update under the same ID reopens it.
   if (r.resolvedFlagIds?.length) {

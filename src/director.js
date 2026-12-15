@@ -2,14 +2,14 @@ import { activeFlags, prepareBoard, outgoing, routes, reachable, visibleEnding, 
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
-  adultEnabled, availableGenres, check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
+  adultEnabled, isSideStory, availableGenres, check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, object, retainFields, string, genreGuidance, genreTone, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata, previousSettlement, replay, stripIllustrations } from './state.js';
 import { COOP_THRESHOLDS } from './coop-model.js';
 import { cleanActionText, cleanDecision, cleanSettlement, settleBoard, transition } from './transitions.js';
 
-import { actRanges, canReviseEnding, chapterIntent, writeActs } from './chapter-plan.js';
+import { actPhase, actRanges, canReviseEnding, chapterIntent, writeActs } from './chapter-plan.js';
 import { judgeGuidance } from './narrative.js';
 import { normalizeReply, inspectScores, writingDictionary } from './model-output.js';
 import { capsuleGuidance, capsuleContext, beatPlanGuidance, affinityInstructions } from './coop-prompts.js';
@@ -23,14 +23,17 @@ const formats = [
   '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。标记数组 {id,text,kind}，kind=state/cost/clue/hidden_key。',
   '未知格的入口行动与代价只能写可观察到的外部迹象，禁止提前揭底。局势是客观事实，不预设玩家已做特定动作。',
 ].join('\n');
-function chapterInstructions({ genre, genreRule, adultMode }, entries) {
+function chapterInstructions(board, entries) {
+  const { genreRule, adultMode, sideStory } = board;
   return [
     '【故事题材与风格红线】',
-    genreGuidance(genre, genreRule),
+    genreGuidance(board, genreRule),
+    sideStory && '独立番外，临时身份与规则仅供本章演出，保留退出空间，不改变正篇或 Coop 关系。',
+    adultMode === 'focus' && '让主动邀约、亲密体验与选择后果在可见目标、路线和不同终点中直接可辨。若抽掉亲密线仍能原样成立，就重想核心事件。仅规划机会，未发生的事不可结算为事实。',
     adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
-    '本章终点：' + getGenre(genre).ending,
+    '本章终点：' + getGenre(board).ending,
     'type 使用英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
-    '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, genre)[1]).join('、'),
+    '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, board)[1]).join('、'),
   ].filter(Boolean).join('\n');
 }
 function flavorInstructions(genre, scope) {
@@ -95,18 +98,25 @@ function intentInstructions(intent) {
     : '';
 }
 
-function outlineInstructions(ranges) {
+function outlineInstructions(ranges, adultMode, genre) {
+  const phases = ranges.map(a => actPhase(ranges, a)).join(' → ');
+  const rhythm = getGenre(genre).rhythm;
+  const focus = adultMode === 'focus' ? '在各幕 goal 直接点明当幕的成人邀约、亲密互动或余韵，不能全藏在 turn 或写成公务清单。' : '';
   return '按题材、玩家意向、篇幅和层数分幕。outline 按以下范围依次写 ' + ranges.length +
     ' 项，每项 {goal,turn}：goal 是玩家可见的无剧透阶段目标，turn 是幕后可能的转折，各一句短文。' +
-    '逐幕改变处境或目标，最后一幕集中兑现选择与因果。短章合并铺垫，不按格逐一复述。层数从 1 算，等于骨架 layer+1。分幕范围：' + JSON.stringify(ranges);
+    '戏剧节奏：' + phases + '。前期从平静日常埋下诱因，发展时让选择产生代价，中段转折改变目标，后期让前面累积的矛盾集中爆发或迎来体验高峰。' +
+    '最后一幕集中兑现选择与因果，收束本章核心问题并为下一章留出自然契机。短章合并相邻功能，重绘承接现有张力，别重新暖场。轻松题材可用庆典或情感高点，不强塞灾难。' +
+    (rhythm ? '本流派按幕压缩或展开：' + rhythm.join(' → ') + '。' : '') + focus +
+    '按每幕层数安排足够的事件和变化，不按格逐一复述。层数从 1 算，等于骨架 layer+1。分幕范围：' + JSON.stringify(ranges);
 }
 
 function planContext(board) {
   if (!board.chapterPlan) return '';
   const layer = board.nodes[board.currentNodeId].layer + 1;
-  const acts = board.chapterPlan.acts.filter(a => a.to >= layer);
+  const all = board.chapterPlan.acts;
+  const acts = all.filter(a => a.to >= layer).map(a => ({ ...a, phase: actPhase(all, a) }));
   return '当前及后续规划：' + JSON.stringify({ ...board.chapterPlan, layer, acts }) +
-    '。规划只指方向，实际行动、现场与已获成果优先。若绕开原办法已达成目标，从后果继续，不重复要求旧步骤。turn 仅供幕后，edited 是玩家调整的目标，规划后续时优先遵守。';
+    '。phase 只指导节奏，修订也要保留铺垫、转折、高点和收束。规划只指方向，实际行动、现场与已获成果优先。若绕开原办法已达成目标，从后果继续，不重复要求旧步骤。turn 仅供幕后，edited 是玩家调整的目标，规划后续时优先遵守。';
 }
 
 function canRevisePlan(board, endings) {
@@ -346,12 +356,20 @@ export function samePlayerAction(original, current) {
     playerAction(original) === playerAction(current);
 }
 
-function recentDialogue(ctx, s) {
-  const turns = ctx.chat
-    .filter((m) => !m.is_system && typeof m.mes === 'string')
+// Only replay when a selected swipe contains a possible side story. Let
+// replay resolve operation bases, undo and revised turns, never raw start ids.
+function dialogueHistory({ chat, chatMetadata }) {
+  if (!chat.some(m => metadata(m).ops?.some(op => op.kind === 'start' && op.board?.sideStory))) return { sideFloors: null };
+  return replay(chat, undefined, chatMetadata);
+}
+
+function recentDialogue(ctx, s, inChapter = false) {
+  const { sideFloors, activeSideStart } = dialogueHistory(ctx);
+  const recent = ctx.chat.filter((m, i) => !m.is_system && typeof m.mes === 'string' &&
+    (!sideFloors?.has(i) || (inChapter && sideFloors.get(i) === activeSideStart)))
     .slice(-Math.max(1, s.recent));
-  const bodies = turns.map(m => m.is_user ? playerAction(m.mes) : m.mes);
-  const lines = turns.map((m, i) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + bodies[i]);
+  const bodies = recent.map(m => m.is_user ? playerAction(m.mes) : m.mes);
+  const lines = recent.map((m, i) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + bodies[i]);
   return { lines, bodies };
 }
 
@@ -367,8 +385,8 @@ function planningContext(ctx, s, character, chapterIntent) {
   });
 }
 
-export async function storyContext(ctx, s, signal) {
-  const { lines, bodies } = recentDialogue(ctx, s);
+export async function storyContext(ctx, s, signal, inChapter = false) {
+  const { lines, bodies } = recentDialogue(ctx, s, inChapter);
   const recent = s.recent ? lines.join('\n').slice(-s.chars) : '';
   const card = s.character || s.lore ? (ctx.getCharacterCardFields?.() ?? {}) : {};
   let lore = '';
@@ -440,17 +458,17 @@ function affinityRoster(coop) {
   }));
 }
 
-export function previousAffinityContext(chat) {
-  // Use only the previous reply on this branch. Never count the same act twice.
-  const index = chat.findLastIndex((m,i) => i < chat.length - 1 && !m.is_user && !m.is_system && string(m.mes));
+export function previousAffinityContext(chat, sideFloors = dialogueHistory({ chat }).sideFloors) {
+  const index = chat.findLastIndex((m, i) => i < chat.length - 1 && !sideFloors?.has(i) &&
+    !m.is_user && !m.is_system && string(m.mes));
   const previous = chat[index];
   const recap = previousSettlement(chat, index)?.result?.recap;
   const context = recap || (previous && (previous.mes.match(/<content>([\s\S]*?)<\/content>/i)?.[1] ?? previous.mes));
   return context ? stripIllustrations(context).trim().slice(-150) : '';
 }
 // Capture one rubric and one prior turn even if a repair narrows the roster.
-function affinityForTurn(chat) {
-  const context = previousAffinityContext(chat);
+function affinityForTurn(ctx, sideFloors = dialogueHistory(ctx).sideFloors) {
+  const context = previousAffinityContext(ctx.chat, sideFloors);
   let rubric;
   return (roster, entries) => {
     rubric ??= promptText(entries, 'sg_coop_affinity');
@@ -485,7 +503,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       s = operationSettings.get(signal) ?? { ...settings() };
     if (signal) operationSettings.set(signal, s);
     const [entries, context] = await withDeadline(
-      readSignal => Promise.all([readPromptEntries(ctx), story ? storyContext(ctx, s, readSignal) : null]),
+      readSignal => Promise.all([readPromptEntries(ctx), story ? storyContext(ctx, s, readSignal, phase === 'decide') : null]),
       Math.max(1, Number(s.timeout)) * 1000,
       '读取酒馆上下文超时',
       signal,
@@ -678,6 +696,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '。按每格叙事幅度估计整章能发生多少事，方向之间的目标、取舍与后果要有差别。',
         intentInstructions(chapterIntent(options)),
         adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
+        adultMode === 'focus' ? '每项 summary 直接写出成年角色自愿的具体邀约或亲密体验，交代它如何推动全章，避免只写暧昧气氛或抽象关系。' : '',
         '构思 3 套整章副本主线企划，每套有贯穿全章的主线，短章可合并阶段，严禁写成针对聊天末句的单回合即时反应。',
         '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准。',
         '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
@@ -734,33 +753,34 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const genre = getGenre(preference(options.genre, s.genre)).id;
       check(!GENRES[genre].adult || adultEnabled(adultMode), '请先开启成人向内容再选择此题材');
       const genreRule = genre === 'custom' ? (options.genreRule ?? s.customGenreRule ?? '').trim() : '';
+      const sideStory = isSideStory(genre, options.sideStory);
       const seed = options.seed ?? randomInteger(0, 0xffffffff);
       const map = generateChapterSkeleton({
         layers: randomInteger(minLayers, maxLayers), width: maxPerLayer,
-        endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed, coopSlots: options.coopSlots ?? [],
+        endings: ends || randomInteger(2, 4), includeHidden: options.includeHidden ?? true, seed, coopSlots: sideStory ? [] : options.coopSlots ?? [],
       });
       const ranges = actRanges(1, map.nodes[map.endingNodeIds[0]].layer + 1);
       const intent = chapterIntent(options);
       const raw = copyModelObject(await ask(entries => [
-        chapterInstructions({ genre, genreRule, adultMode }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
-        ...(options.carryOver ? [
+        chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
+        ...(!sideStory && options.carryOver ? [
           '【上一章结局与跨章遗留】',
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
-        intentInstructions(intent), outlineInstructions(ranges),
+        intentInstructions(intent), outlineInstructions(ranges, adultMode, genre),
         '字段结构示意 {title,premise,anchors,outline,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
         ...(string(options.direction?.title) && string(options.direction?.summary) ? [
           '【已选定剧情方向】',
           '以所选标题和简介作为本章开篇切入点和主基调。继续保留中远层迷雾，并为同章各终点设计不同的实际成果或取舍。',
           JSON.stringify({ title: options.direction.title.trim(), summary: options.direction.summary.trim() }),
         ] : ['主题偏好：' + (options.theme || '自由推演')]),
-        ...(options.coopSlots?.length ? ['羁绊格只用骨架中的人物与简短主题，在开篇局势和世界锚点埋下相遇、同行或传信的契机，具体演出等到临近时再写。'] : []),
+        ...(!sideStory && options.coopSlots?.length ? ['羁绊格只用骨架中的人物与简短主题，在开篇局势和世界锚点埋下相遇、同行或传信的契机，具体演出等到临近时再写。'] : []),
         '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal, formats, 'start', ['start_premise', 'node_script', 'node_actions', 'endings']));
       cleanWriting(raw, true);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');
-      const chapterPlan = { ...intent, acts: writeActs(ranges, raw.outline) };
+      const chapterPlan = { ...intent, acts: writeActs(ranges, raw.outline, getGenre(genre).rhythm, adultMode) };
       const nodes = { ...raw.nodes };
       const missingEndings = map.endingNodeIds.flatMap(id => {
         const scene = nodes[id];
@@ -779,7 +799,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           .map(id => ({ title: nodes[id].title, situation: nodes[id].situation }));
         try {
           const patch = copyModelObject(await ask(entries => [
-            chapterInstructions({ genre, genreRule, adultMode }, entries),
+            chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries),
             '补写本章缺失的终点文案。只返回 {nodes:{编号:{缺失字段:文本}}}。逐项原样使用 id，只填写 missing 列出的字段。',
             endingDistinction,
             '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors, chapterPlan }),
@@ -804,7 +824,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         }
       }
       return prepareBoard({
-        id: 'chapter_' + seed, genre, adultMode, ...(genre === 'custom' ? { genreRule } : {}),
+        id: 'chapter_' + seed, genre, adultMode, ...(GENRES[genre].sideStoryDefault && { sideStory }), ...(genre === 'custom' ? { genreRule } : {}),
         title: raw.title, premise: raw.premise, anchors: raw.anchors, flags: [], chapterPlan,
         maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, { nodes, choices: raw.choices }, genre, true),
       });
@@ -812,7 +832,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
     async settleIdle(coop, replyText, signal, options) {
       const roster = affinityRoster(coop);
       if (!roster.length) return { coopAffinity: [] };
-      const instructions = affinityForTurn(getContext().chat);
+      const instructions = affinityForTurn(getContext(), options?.sideFloors);
       const input = settlementInput(options), text = stripIllustrations(replyText);
       const answer = await ask(entries => [
         instructions(roster, entries), '只输出 {coopAffinity:[{id,delta,reason}]}。',
@@ -823,9 +843,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
     },
     async settleReply(board, replyText, signal, coop, options) {
       const current = board.nodes[board.currentNodeId];
-      const roster = options?.skipAffinity ? [] : affinityRoster(coop);
+      const roster = board.sideStory || options?.skipAffinity ? [] : affinityRoster(coop);
       const inEvent = coopInProgress(current);
-      const instructions = roster.length && affinityForTurn(getContext().chat);
+      const instructions = roster.length && affinityForTurn(getContext(), options?.sideFloors);
       const input = settlementInput(options);
       const text = stripIllustrations(replyText);
       const scores = roster.some(c => !c.locked) ? ',coopAffinity:[{id,delta,reason}]' : '';
@@ -849,13 +869,15 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const prompt = entries => [
         chapterInstructions(board, entries),
         board.status === 'active' && planContext(board),
+        board.status === 'active' && board.chapterPlan && !current.coop &&
+          '仅当正文明确改变当前幕地点或处境，旧设定已与事实矛盾时，另给顶层 currentScene:{id,from,situation,goal?}。id 原样用 current.id，from 用当前幕起始层，situation 写正文结束时的现场。goal 仅纠正当前幕失效的目标，保留未完成事项，无剧透，不改玩家编辑的目标。普通闲聊省略。',
         board.status === 'active' && canRevisePlan(board, distantEndings) && revisionInstructions,
         board.status === 'active' && distantEndings.length && '可调整的远处终点：' + JSON.stringify(distantEndings),
         '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + scores + '}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
         '旧事项已明确结清、用尽、失效或线索已回收且无后续作用时，用 resolvedFlagIds 返回对应的旧标记 id 数组，不再写进 flags。未提及不等于解决。仍有影响的变化用原 id 更新，勿另起重复标记。',
-        board.status === 'completed' && '结章时另给 carryFlagIds 数组，从仍有效的旧标记和本楼新增 flags 中按重要性选出下章仍会影响人物或局势的 id，最多 5 项收获和 3 项未解代价。无遗留给 []。不选已兑现的因果、仅用于本章开锁的钥匙或重复描述。',
+        !board.sideStory && board.status === 'completed' && '结章时另给 carryFlagIds 数组，从仍有效的旧标记和本楼新增 flags 中按重要性选出下章仍会影响人物或局势的 id，最多 5 项收获和 3 项未解代价。无遗留给 []。不选已兑现的因果、仅用于本章开锁的钥匙或重复描述。',
         board.status === 'completed' && board.outcome?.aftermath &&
           '结局预判余波（以实际正文为准）：' + JSON.stringify(board.outcome.aftermath) +
           '。若已全部解决，返回 remainingAftermath:""；如有变化，仅写仍存在的余波。未改变时省略。',
@@ -880,6 +902,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       ].filter(Boolean).join('\n');
       const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', ['node_actions'], false), 'settlement');
       delete result.coopPlayerResponded;
+      if (board.sideStory) delete result.carryFlagIds;
       if (inEvent) check(object(result.coopEvent), '缺少本轮羁绊演出结算，可在当前事件重试核对');
       else delete result.coopEvent;
       const { coopAffinity, ...main } = result;
@@ -949,10 +972,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
             '沿路线移动或跳格时，必须在顶层写 target、recap、entryModifier，禁止放进 details。target 只写到达格 ID，details 不得重复提交离开的旧格 ' + current.id + '。',
           ...(candidate ? [
             '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
-            flavorInstructions(b.genre, 'replan 的 replacement.choices 和 wildcard 的 links'),
+            flavorInstructions(b, 'replan 的 replacement.choices 和 wildcard 的 links'),
             '仅 replan 时返回 replacement:{anchors,outline,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
             '【仅适用于 replan 的 replacement】' + writingInstructions,
-            '重绘只替换尚未发生的部分，保留玩家已取得的成果，沿用仍适用的意向。' + outlineInstructions(futureRanges),
+            '重绘只替换尚未发生的部分，保留玩家已取得的成果，沿用仍适用的意向。' + outlineInstructions(futureRanges, b.adultMode, b),
             '重绘候选：' + compactSkeleton(candidate),
             'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
             'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
@@ -1001,7 +1024,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       if (r.route === 'wildcard' && Array.isArray(r.links)) {
         for (const link of r.links) {
           if (object(link) && (Object.hasOwn(link, 'flavor') || link.conditionFlag))
-            link.flavor = modelFlavor(link.flavor, link, b.genre);
+            link.flavor = modelFlavor(link.flavor, link, b);
         }
       }
       if (r.route === 'replan' && candidate) {
@@ -1010,9 +1033,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
         r.details ??= [];
         r.flags ??= [];
         r.entryModifier = input;
-        const filled = fillSkeleton(candidate, part, b.genre, false);
+        const filled = fillSkeleton(candidate, part, b, false);
         r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors,
-          acts: writeActs(futureRanges, part.outline) };
+          acts: writeActs(futureRanges, part.outline, getGenre(b).rhythm, b.adultMode) };
       }
       if (fixedEnding && r.target === undefined && r.edgeId === undefined) r.target = fixedEnding.target;
       if (r.route === 'align' || r.route === 'skip') recoverMove(b, r, normalized, edge);

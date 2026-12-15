@@ -252,9 +252,11 @@ export function prepareBoard(input) {
       'genre',
       'maxPerLayer',
     ],
-    ['status', 'replanCount', 'genreRule', 'adultMode', 'chapterPlan'],
+    ['status', 'replanCount', 'genreRule', 'adultMode', 'sideStory', 'chapterPlan'],
   );
   check(Object.hasOwn(GENRES, raw.genre), '故事类型无效');
+  if ('sideStory' in raw) check(typeof raw.sideStory === 'boolean' && GENRES[raw.genre].sideStoryDefault &&
+    (!raw.sideStory || (object(raw.nodes) && !Object.values(raw.nodes).some(n => n?.coop))), '番外配置或羁绊格无效');
   if ('adultMode' in raw) check(Object.hasOwn(ADULT_MODES, raw.adultMode), '成人向偏好无效');
   if (GENRES[raw.genre].adult) check(adultEnabled(raw.adultMode), '该题材需要开启成人向内容');
   if (raw.genre !== 'custom') delete raw.genreRule;

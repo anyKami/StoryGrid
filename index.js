@@ -1,4 +1,4 @@
-import { adultEnabled, ADULT_MODES, DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
+import { isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
 import { editAct } from './src/chapter-plan.js';
 import { createDirector, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
@@ -328,7 +328,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
     return JSON.stringify([
       chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
-      s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode, s.length,
+      s.apiConfigName, s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode, s.length,
     ]);
   }
   async function recommend(options, signal) {
@@ -533,7 +533,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       const op = { id: operationId(), base: revision, kind };
       if (editingPlan) Object.assign(op, { from: options.from, goal: options.goal.trim() });
       if (kind === 'start') {
-        const ids = options?.coopIds ?? [];
+        const ids = isSideStory(options?.genre ?? settings().genre, options?.sideStory) ? [] : options?.coopIds ?? [];
         const available = chapterCoopIds(snapshot);
         check(Array.isArray(ids) && new Set(ids).size === ids.length &&
           ids.every(id => available.includes(id)), '所选角色已不在待编入队列');
@@ -588,7 +588,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         check(board?.status !== 'active' &&
           Object.keys(snapshot.coop.characters).length, '没有可结算的章间正文');
         op.text = replyText;
-        const result = await director.settleIdle(snapshot.coop, replyText, controller.signal, { playerInput: userText ?? '' });
+        const result = await director.settleIdle(snapshot.coop, replyText, controller.signal, { playerInput: userText ?? '', sideFloors: snapshot.sideFloors });
         op.affinity = result.coopAffinity;
         check(Array.isArray(op.affinity) || (op.affinity === undefined &&
           Object.values(snapshot.coop.characters).every(c => c.locked)), '缺少好感结算');
@@ -618,7 +618,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             capsuleController = controller;
             render();
             const revised = await director.prepareCoopCapsule(snapshot.coop.characters[action.id], {
-              adultMode: board.adultMode, genre: board.genre, genreRule: board.genreRule, turns:event.totalTurns, previous:[], extra: action.extra ?? '', currentCapsule:event.capsule,
+              adultMode: board.adultMode, genre: board, genreRule: board.genreRule, turns:event.totalTurns, previous:[], extra: action.extra ?? '', currentCapsule:event.capsule,
               played:event.turnsPlayed,
             }, controller.signal);
             control.beatPlan = revised.beatPlan;
@@ -701,7 +701,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         prompt = buildPrompt(next, settings(), preferences, op.decision.route);
         if ((settings().postTurn || next.nodes[next.currentNodeId]?.coop?.status === 'active') && director.settleReply) {
           options?.progress?.('正在按本楼正文结算与更新路线…');
-          const raw = await director.settleReply(next, replyText, controller.signal, snapshot.coop, { playerInput: userText });
+          const raw = await director.settleReply(next, replyText, controller.signal, snapshot.coop, { playerInput: userText, sideFloors: snapshot.sideFloors });
           const result = withPlayerResponse(raw, next, user, op);
           applyAffinity(snapshot.coop, result.coopAffinity, initial.chat.length);
           settleBoard(next, result);
@@ -818,6 +818,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         profiles: () => hostSettings.connectionManager?.profiles ?? [],
         chatPresets: () => chatPresetList(context()),
         loadModels,
+        cancelTest: () => probe?.abort(),
         test: async () => {
           probe?.abort();
           const controller = new AbortController();

@@ -1,5 +1,5 @@
 import {
-  CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
+  DEFAULTS, CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -66,8 +66,11 @@ export function genreFields(label, s) {
     placeholder: '描述本题材的世界规则、常见冲突和叙事风格',
   });
   const wrap = el('div');
-  wrap.append(genre.wrap);
+  const warning = el('small');
+  wrap.append(genre.wrap, warning);
   function showRule() {
+    warning.textContent = getGenre(genre.control.value).warning ?? '';
+    warning.hidden = !warning.textContent;
     if (genre.control.value === 'custom') wrap.append(rule.wrap);
     else rule.wrap.remove();
   }
@@ -99,11 +102,84 @@ export function promptBookPanel(bookStatus, refreshBook) {
   return panel;
 }
 
-export function renderSettings(container, s, {
-  save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }), bookStatus, refreshBook,
-}) {
+// The selected configuration stays in the existing flat settings. Only inactive
+// configurations need a separate copy, so ordinary field edits still autosave.
+const apiFields = ['apiConfigName', 'mode', 'profile', 'url', 'key', 'model', 'customParams',
+  'temperature', 'timeout', 'tokens', 'chatPreset'];
+
+function apiConfig(source) {
+  return Object.fromEntries(apiFields.map(key => [key, source[key] ?? DEFAULTS[key]]));
+}
+
+function apiConfigPicker(s, refresh) {
+  const box = el('div', 'api-config');
+  const active = s.apiConfigName;
+  const others = s.savedApiConfigs;
+  const names = [active, ...others.map(item => item.apiConfigName)].sort((a, b) => a.localeCompare(b));
+  const picker = field('API 配置', 'select', active, { items: names.map(name => [name, name]) });
+  function activate(config, keepCurrent = true) {
+    const remaining = others.filter(item => item !== config);
+    if (keepCurrent) remaining.push(apiConfig(s));
+    Object.assign(s, apiConfig(config), { savedApiConfigs: remaining });
+    refresh();
+  }
+  picker.control.addEventListener('change', () => {
+    const target = others.find(item => item.apiConfigName === picker.control.value);
+    if (target) activate(target);
+  });
+  const tools = el('div', 'model-actions');
+  const editor = el('div');
+  function edit(action) {
+    const rename = action === 'rename';
+    const copy = action === 'copy';
+    const input = field('配置名称', 'text', rename ? active : copy ? active + ' 副本' : '',
+      { placeholder: '例如：日常裁判', autocomplete: 'off' });
+    const submit = () => {
+      const name = input.control.value.trim();
+      if (!name || (names.includes(name) && !(rename && name === active))) {
+        notice(name ? '已有同名配置，请换一个名称' : '请填写配置名称');
+        input.control.focus();
+        return;
+      }
+      if (rename) {
+        s.apiConfigName = name;
+        refresh();
+      } else {
+        const source = copy ? apiConfig(s) : { mode: 'custom', chatPreset: s.chatPreset };
+        activate({ ...source, apiConfigName: name });
+      }
+    };
+    const buttons = el('div', 'model-actions');
+    buttons.append(button('保存配置', submit, 'primary'), button('取消', () => editor.replaceChildren()));
+    editor.replaceChildren(input.wrap, buttons);
+    input.control.focus();
+  }
+  const remove = button('删除配置', () => {
+    const next = others[0];
+    if (next && globalThis.confirm('删除「' + active + '」及其保存的连接信息？将切换到「' + next.apiConfigName + '」。'))
+      activate(next, false);
+  });
+  remove.disabled = !others.length;
+  tools.append(
+    button('新建配置', () => edit('new')),
+    button('复制配置', () => edit('copy')),
+    button('重命名', () => edit('rename')),
+    remove,
+  );
+  box.append(picker.wrap, tools, editor, el('small', null, '修改会自动保存到当前配置。新建时密钥留空，复制会保留密钥。'));
+  return box;
+}
+
+export function renderSettings(container, s, actions) {
+  const { save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }), bookStatus, refreshBook } = actions;
   container.replaceChildren();
   let request = null;
+  function refreshConnection() {
+    request?.abort();
+    actions.cancelTest?.();
+    save();
+    renderSettings(container, s, actions);
+  }
   function group(title) {
     const g = el('fieldset', 'settings-group');
     g.append(el('legend', null, title));
@@ -131,9 +207,8 @@ export function renderSettings(container, s, {
       else if (kind === 'number') s[key] = Number(control.value);
       else if (key === 'layers') s[key] = normalizeLayers(control.value);
       else s[key] = control.value;
-      if (key === 'mode') request?.abort();
-      save();
-      if (key === 'mode') renderSettings(container, s, { save, profiles, test, loadModels, chatPresets, bookStatus, refreshBook });
+      if (key === 'mode') refreshConnection();
+      else save();
     });
     return control;
   }
@@ -144,6 +219,7 @@ export function renderSettings(container, s, {
   link.append(el('small', null, '默认关闭。沿路线移动、跳格或重推时，仅补写缺失文本，最多额外请求一次。'));
   add(link, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
   link.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
+  link.append(apiConfigPicker(s, refreshConnection));
   const { current, names } = chatPresets();
   const items = [
     [ORACLE_PRESET, ORACLE_PRESET_LABEL],
@@ -210,7 +286,7 @@ export function renderSettings(container, s, {
       status.textContent = '正在读取模型…';
       try {
         const loaded = await loadModels(
-          { ...s, url: url.value.trim(), key: key.value.trim() },
+          { ...apiConfig(s), url: url.value.trim(), key: key.value.trim() },
           controller.signal,
         );
         if (controller.signal.aborted || !load.isConnected) return;
@@ -277,9 +353,9 @@ export function renderSettings(container, s, {
     probe.disabled = true;
     try {
       await test();
-      notice('逻辑模型连接成功');
+      if (probe.isConnected) notice('逻辑模型连接成功');
     } catch (e) {
-      notice(e.message);
+      if (probe.isConnected) notice(e.message);
     } finally {
       probe.disabled = false;
     }
@@ -287,7 +363,7 @@ export function renderSettings(container, s, {
   link.append(probe);
   const writing = group('单元剧篇幅与导演规则');
   const { wrap: genreWrap, genre, rule, adult } = genreFields('默认故事类型', s);
-  writing.append(adult.wrap, el('small', null, '仅限成年人自愿互动。开启后多四种题材，普通题材也可搭配。此处设置新章默认值。'), genreWrap);
+  writing.append(adult.wrap, el('small', null, '仅限成年人自愿互动。自然发展随剧情推进，重点描写会把亲密互动写进章节大纲。高 OOC 题材开局默认勾选番外模式。'), genreWrap);
   rule.addEventListener('change', () => {
     s.customGenreRule = rule.value;
     save();

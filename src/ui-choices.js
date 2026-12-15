@@ -29,7 +29,7 @@ function chapterRecap(board, ending) {
 }
 
 // A chapter recap may show local accomplishments that should not follow the player.
-function chapterSummary(board, inherit) {
+export function chapterSummary(board, inherit) {
   const ending = board.nodes[board.currentNodeId];
   const outcome = board.outcome;
   const active = activeFlags(board);
@@ -59,7 +59,7 @@ function chapterSummary(board, inherit) {
 }
 
 export function chapterCarryOver(board) {
-  return board?.status === 'completed' ? chapterSummary(board, true) : null;
+  return board?.status === 'completed' && !board.sideStory ? chapterSummary(board, true) : null;
 }
 
 export function outcomeBadge(tone) {
@@ -112,7 +112,7 @@ function endingReport(board, start) {
   if (payoffs?.length) groups.append(endingGroup('终局兑现的因果', payoffs.map(text => brief(text, 100))));
   if (keyStates.length) groups.append(endingGroup('本章收获', keyStates));
   groups.append(endingGroup(
-    '未解代价与下章余波',
+    board.sideStory ? '番外余波（不继承）' : '未解代价与下章余波',
     unresolvedCosts,
     aftermath || (unresolvedCosts.length ? '' : '本章未留明显隐患'),
   ));
@@ -234,7 +234,7 @@ export function renderChoices(anchor, b, actions) {
         el(
           'span',
           null,
-          '已锁定路线：' + getNodeMeta(b.nodes[selected.to].type, b.genre)[0] + ' ' + selected.actionTitle,
+          '已锁定路线：' + getNodeMeta(b.nodes[selected.to].type, b)[0] + ' ' + selected.actionTitle,
         ),
         button('取消锁定', actions.clearSelection),
       );
@@ -247,11 +247,11 @@ export function renderChoices(anchor, b, actions) {
         card = el('div', 'route-card');
       card.dataset.flavor = edge.flavor;
       const go = button('', () => actions.choose(edge), 'route-go');
-      const flavorName = getFlavorMeta(edge.flavor, b.genre);
+      const flavorName = getFlavorMeta(edge.flavor, b);
       const flavor = el('small', 'route-flavor', flavorName + '路线');
       go.append(
         flavor,
-        el('strong', null, getNodeMeta(n.type, b.genre)[0] + ' ' + edge.actionTitle),
+        el('strong', null, getNodeMeta(n.type, b)[0] + ' ' + edge.actionTitle),
         el('span', 'action-copy', inertModelText(edge.actionPrompt)),
       );
       if (edge.opportunityCost) go.append(el('small', 'cost', '⚠ ' + edge.opportunityCost));

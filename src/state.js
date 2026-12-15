@@ -353,6 +353,10 @@ export function beforeTurn(chat, index, chatMetadata, turn) {
 // until is an inclusive message index. Receipts on user messages never advance the board.
 export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase) {
   const roster = rosterTimeline(chat, chatMetadata);
+  // Classify the message before applying its operations. The opening anchor
+  // belongs to the preceding scene, the closing reply to the side story.
+  const sideFloors = new Map();
+  let chapterStart = null;
   const appliedRoster = new Set(), skippedIdle = new Set();
   const changedIdleAffinity = new Set(), releasedInvitations = new Set();
   let boardRevision = null, rosterRevision = null;
@@ -393,6 +397,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     moves = [];
   const end = !chat.length && roster.size ? 0 : Math.min(chat.length - 1, until);
   for (let i = 0; i <= end; i++) {
+    if (board?.sideStory && board.status === 'active') sideFloors.set(i, chapterStart);
     const msg = chat[i] ?? {};
     const stored = metadata(msg).ops ?? [];
     const scheduled = roster.get(i);
@@ -467,6 +472,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         }
       } else if (op.kind === 'start') {
         if (Object.hasOwn(op, 'base') && !matchesBase) continue;
+        chapterStart = i;
         const snapshot = op.board;
         board = prepareBoard(object(snapshot) && !Object.hasOwn(snapshot, 'genre')
           ? { ...snapshot, genre: 'adventure' } : snapshot);
@@ -518,7 +524,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             moves.push({ board, lastReview, completedAt, coop, affinityHistory });
           if (board.status !== 'completed' && next.status === 'completed') completedAt = i;
           if (decision.route !== 'refresh') {
-            trackAffinity(i + 1, op.id, undefined, undefined, op.postDisabled);
+            if (!board.sideStory) trackAffinity(i + 1, op.id, undefined, undefined, op.postDisabled);
             lastReview = {
               route: decision.route,
               anchors: board.anchors,
@@ -545,8 +551,10 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             continue;
           }
           const next = settleBoard(board, op.result);
-          coop = historyAffinity(op.result.coopAffinity, i + 1, op.base);
-          coop = archiveCoop(coop, board, next, i + 1);
+          if (!board.sideStory) {
+            coop = historyAffinity(op.result.coopAffinity, i + 1, op.base);
+            coop = archiveCoop(coop, board, next, i + 1);
+          }
           board = next;
           staleSettlement = null;
         } else continue;
@@ -557,7 +565,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       skippedIdle.clear();
     }
   }
+  const activeSideStart = board?.sideStory && board.status === 'active' ? chapterStart : null;
   return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !!moves.length,
+    sideFloors, activeSideStart,
     affinityHistory, coop: queuedCoop(coop, board), idleStale: idleStale?.index === until ? idleStale : null };
 }
 export const foldBoardState = (chat, until, chatMetadata) => replay(chat, until, chatMetadata).board;

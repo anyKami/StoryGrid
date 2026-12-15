@@ -4,7 +4,7 @@ import { mount } from '../index.js';
 import { chapterCarryOver } from '../src/ui-choices.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { createDirector, storyContext } from '../src/director.js';
-import { DEFAULTS } from '../src/types.js';
+import { DEFAULTS, getGenre } from '../src/types.js';
 import { notice } from '../src/dom.js';
 import { metadata, replay, append, previousSettlement, resettlementReply, writeMetadata } from '../src/state.js';
 import { applyCoopAction, COOP_THRESHOLDS, emptyCoop, exportCoop } from '../src/coop-model.js';
@@ -213,6 +213,40 @@ test('主动结章后不再判路，撤销结章保留章间好感，开启下�
   assert.equal(h.state().canUndo, false);
   assert.equal(h.state().board.status, 'active');
 });
+
+for (const genre of ['chemistry', 'reverie']) {
+  for (const legacy of [true, false]) {
+    test(`${genre} ${legacy ? '旧档' : '新版正篇'}重写羁绊未演部分时沿用该棋盘的题材规则`, async t => {
+      let prompt;
+      const model = createDirector(() => h.ctx, () => DEFAULTS, (_ctx, _s, text) => {
+        prompt = text;
+        return {beatPlan:['新安排','新交接']};
+      });
+      const h = setup(t, {
+        prepareCoopCapsule: (character, options) => options.currentCapsule
+          ? model.prepareCoopCapsule(character, options) : capsule(),
+        start: async ({coopSlots}) => {
+          const map = generateChapterSkeleton({layers:5, width:5, seed:5, coopSlots});
+          const board = {...fixture(), genre, adultMode:'focus'};
+          if (!legacy) board.sideStory = false;
+          Object.assign(board.nodes.watch, {type:'coop', coop:Object.values(map.nodes).find(n=>n.coop).coop});
+          return board;
+        },
+      });
+      const id = await h.add('阿晴');
+      await h.app.manual('start', {coopIds:[id]});
+      const reply = {mes:'赶到钟楼。'};
+      h.ctx.chat.push(reply);
+      append(reply, {kind:'turn', id:'move', base:h.state().revision, decision:advance()});
+      await h.app.manual('coop', {type:'regenerate', id});
+      const expected = getGenre(legacy ? {genre} : genre);
+      const other = getGenre(legacy ? genre : {genre});
+      assert.ok(prompt.includes(expected.rule));
+      assert.ok(!prompt.includes(other.rule));
+      assert.deepEqual(h.state().board.nodes.watch.coop.capsule.beatPlan, ['新安排','新交接']);
+    });
+  }
+}
 
 test('主动结章失败原地回滚，未完成羁绊可再编入且不升阶', async t => {
   const h = setup(t, {

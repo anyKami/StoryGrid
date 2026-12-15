@@ -9,6 +9,20 @@ export function actRanges(first, last) {
   return Array.from({ length: size }, (_, i) => ({ from: start(i), to: start(i + 1) - 1 }));
 }
 
+const arcs = {
+  2: ['铺垫与发展', '高潮与收束'],
+  3: ['铺垫与诱因', '发展与转折', '高潮与收束'],
+  4: ['铺垫与诱因', '发展与转折', '矛盾爆发', '结局与余波'],
+  5: ['铺垫与诱因', '发展与投入', '中段转折', '矛盾爆发', '结局与余波'],
+};
+
+export function actPhase(acts, act) {
+  const index = acts.indexOf(act);
+  // Replanning may splice a short new arc onto several completed acts.
+  return arcs[acts.length]?.[index] ?? (index === acts.length - 1 ? '结局与余波' :
+    index === acts.length - 2 ? '矛盾爆发' : index === 0 ? '铺垫与诱因' : '发展与转折');
+}
+
 export function chapterIntent(options) {
   const intent = {};
   for (const key of ['chapterGoal', 'endingPreference']) {
@@ -19,7 +33,11 @@ export function chapterIntent(options) {
 
 // Ranges are never taken from model output. If a writer omits a beat, use
 // a broad objective, not a speculative outcome or a hidden node's title.
-export function writeActs(ranges, outline) {
+export function writeActs(ranges, outline, rhythm, adultMode) {
+  const goals = rhythm ?? (adultMode === 'focus' ? [
+    '在当前处境中回应一次私人邀约', '选择彼此愿意尝试的相处方式', '面对亲密愿望与现实安排的冲突',
+    '在亲密邀请和原有承诺之间作出选择', '回应相处后的变化，留下下一次相见的契机',
+  ] : null);
   const phases = [
     ['弄清处境，选择切入点', '从当前局势中找到值得追查的问题'],
     ['尝试第一种办法', '让人物的反应改变可行的办法'],
@@ -30,9 +48,12 @@ export function writeActs(ranges, outline) {
   return ranges.map(({ from, to }, i) => {
     const row = Array.isArray(outline) && outline.length === ranges.length ? outline[i] : null;
     const [goal, turn] = phases[Math.round(i * (phases.length - 1) / (ranges.length - 1))];
+    const first = Math.floor(i * phases.length / ranges.length);
+    const end = Math.floor((i + 1) * phases.length / ranges.length);
+    const fallback = goals?.slice(first, end).join('，') || goal;
     return {
       from, to,
-      goal: string(row?.goal) ? row.goal.trim() : goal,
+      goal: string(row?.goal) ? row.goal.trim() : fallback,
       turn: string(row?.turn) ? row.turn.trim() : turn,
     };
   });
@@ -50,6 +71,18 @@ export function editAct(board, from, goal) {
   if (act.goal.trim() === goal.trim()) return board;
   const acts = board.chapterPlan.acts.map(a => a === act ? { ...a, goal: goal.trim(), turn: '按玩家新目标和现场变化安排转折', edited: true } : a);
   return { ...board, chapterPlan: { ...board.chapterPlan, acts } };
+}
+
+// Only a settlement of actual prose can correct the active scene. A future
+// plan update has no authority to revise an ongoing act or an edited goal.
+export function reconcileScene(board, scene) {
+  const node = board.nodes[board.currentNodeId];
+  if (board.status !== 'active' || node.coop || !object(scene) || scene.id !== node.id) return;
+  const layer = node.layer + 1;
+  const act = board.chapterPlan?.acts.find(a => a.from <= layer && layer <= a.to);
+  if (!act || scene.from !== act.from || !string(scene.situation)) return;
+  node.situation = scene.situation.trim();
+  if (!act.edited && string(scene.goal)) act.goal = scene.goal.trim();
 }
 
 // Corrections are optional. A stale or inapplicable suggestion must not undo a

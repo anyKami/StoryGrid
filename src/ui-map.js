@@ -1,11 +1,11 @@
 import { getGenre, getNodeMeta, inertModelText, LAYER_RANGES, LENGTHS, normalizeLength, normalizeLayers } from './types.js';
-import { chapterIntent } from './chapter-plan.js';
+import { actPhase, chapterIntent } from './chapter-plan.js';
 import { routes, visibleEnding } from './board.js';
 import { chapterCoopIds } from './coop-model.js';
 import { generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice, replyDetails } from './dom.js';
-import { chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
+import { chapterSummary, chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
 const states = {
@@ -33,7 +33,7 @@ export function presentation(b, n) {
   const visited = ['completed', 'current'].includes(n.status);
   const unreachedEnding = n.type === 'ending' && !visited;
   const clear = !unknown && !hidden && !unreachedEnding && (n.hydrated || visited);
-  const [icon, name, color] = getNodeMeta(n.type, b.genre);
+  const [icon, name, color] = getNodeMeta(n.type, b);
   if (n.type === 'coop' && n.coop && (!clear || n.status === 'fog')) {
     const invitee = n.coop.characterName + ' · Rank ' + n.coop.targetRank;
     return {
@@ -261,6 +261,11 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     });
     const { wrap: genreWrap, genre, rule, adult } = genreFields('故事类型', s);
     manualFields.append(genreWrap, theme.wrap);
+    const extra = field('番外模式', 'checkbox', true);
+    const extraPanel = el('section', 'inheritance');
+    const warning = el('small');
+    extraPanel.append(warning, extra.wrap, el('small', null,
+      '勾选后不继承上章结算，不编入羁绊格或结算 Coop 好感，番外结局不传给下章。酒馆聊天记录仍保留。'));
     const layers = field('副本层数', 'select', normalizeLayers(s.layers), { items: layerItems });
     const { width, ends } = sizeFields(s);
     const row = el('div', 'form-row');
@@ -339,22 +344,34 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     let retryTitles;
     let directionCards = [];
     const plan = el('p', 'chapter-summary');
+    function selectedGenre() {
+      const id = recommended ? direction?.genre : genre.value;
+      return id && getGenre(id);
+    }
     function describePlan() {
-      const chosen = picks.filter(p => p.control.checked).length;
+      const preset = selectedGenre();
+      const isolated = preset?.sideStoryDefault && extra.control.checked;
+      extraPanel.hidden = !preset?.sideStoryDefault;
+      warning.textContent = recommended ? preset?.warning ?? '' : '';
+      warning.hidden = !warning.textContent;
+      extra.control.disabled = submitting;
+      if (pickerPanel) pickerPanel.hidden = !!isolated;
+      if (inherit) inherit.control.disabled = submitting || !!isolated;
+      const chosen = isolated ? 0 : picks.filter(p => p.control.checked).length;
       const size = chosen ? plannedMap.layers : layerItems.find(([k]) => String(k) === String(layers.control.value))?.[1];
       const title = recommended ? direction?.title : theme.control.value?.trim() || getGenre(genre.value).name;
-      plan.textContent = [title, inherit?.control.checked ? '继承上章' : '独立开局',
+      plan.textContent = [title, isolated ? '独立番外' : inherit?.control.checked ? '继承上章' : '独立开局',
         typeof size === 'number' ? size + ' 层' : size, width.control.value + ' 列', LENGTHS[normalizeLength(s.length, s.notes)],
         chosen ? '编入 ' + chosen + ' 人，未缓存的事件将逐人生成' : null].filter(Boolean).join(' · ');
     }
-    for (const control of [theme.control, genre, layers.control, width.control, ends.control, inherit?.control, ...picks.map(p => p.control)]) {
+    for (const control of [extra.control, theme.control, genre, layers.control, width.control, ends.control, inherit?.control, ...picks.map(p => p.control)]) {
       control?.addEventListener('change', describePlan);
     }
 
     function selectionContext() {
       const current = state().board;
       const adultMode = adult.control.value;
-      const baseGenre = current?.genre ?? s.genre;
+      const baseGenre = current?.sideStory ? s.genre : current?.genre ?? s.genre;
       const baseGenreRule = current?.genre === 'custom' ? current.genreRule ?? '' : s.customGenreRule ?? '';
       const carryOver = selectedCarryOver(current);
       const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, adultMode, carryOver, current?.id, s.length]);
@@ -365,7 +382,6 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       manualFields.hidden = recommended;
       recommendation.hidden = !recommended;
       submit.disabled = submitting || (recommended && !direction);
-      if (inherit) inherit.control.disabled = submitting;
       applyIntent.hidden = !recommended;
       applyIntent.disabled = submitting;
       chapterGoal.control.disabled = endingPreference.control.disabled = submitting;
@@ -397,7 +413,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         const selected = String(item === direction);
         card.dataset.selected = selected;
         card.setAttribute('aria-pressed', selected);
-        const head = el('span', 'rec-head', getGenre(item.genre).name);
+        const preset = getGenre(item.genre);
+        const head = el('span', 'rec-head', preset.name);
+        if (preset.warning) head.append(el('span', 'rec-tag', '可能 OOC'));
         if (item.continued) head.append(el('span', 'rec-tag', '延续当前'));
         card.append(head, el('strong', 'rec-title', item.title), el('span', 'rec-summary', item.summary));
         return card;
@@ -482,15 +500,16 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       };
       Object.assign(options, intent());
       options.adultMode = adult.control.value;
+      if (selectedGenre()?.sideStoryDefault) options.sideStory = extra.control.checked;
       options.layers = normalizeLayers(layers.control.value);
       options.maxPerLayer = Number(width.control.value);
       options.endings = ends.control.value;
-      if (queue.length) {
+      if (queue.length && !options.sideStory) {
         options.coopIds = picks.filter(p => p.control.checked).map(p => p.id);
         if (options.coopIds.length) Object.assign(options, plannedMap);
       }
       const carryOver = selectedCarryOver(current);
-      if (carryOver) options.carryOver = carryOver;
+      if (!options.sideStory && carryOver) options.carryOver = carryOver;
       const controller = new AbortController();
       chapterRequest = controller;
       chapterView = view;
@@ -560,7 +579,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     body.append(adult.wrap, el('small', null, '仅限成年人自愿互动。开启后可选另外四种题材，也可沿用当前题材。'));
     body.append(preferences);
     if (recommendEnabled) body.append(recommendation);
-    body.append(manualFields);
+    body.append(manualFields, extraPanel);
     if (pickerPanel) body.append(pickerPanel);
     body.append(row, plan, generationError, generationStatus, controls);
     checkRecommendationProgress = () => {
@@ -844,7 +863,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const range = '第 ' + act.from + (act.from === act.to ? '' : '–' + act.to) + ' 层';
       const current = act.from <= layer && layer <= act.to;
       const line = el('div', 'act-row');
-      const label = el('span', null, (current ? '当前 · ' : '') + range + '　' + act.goal +
+      const label = el('span', null, (current ? '当前 · ' : '') + range + ' · ' + actPhase(board.chapterPlan.acts, act) + '　' + act.goal +
         (act.edited ? '（已调整）' : ''));
       line.append(label);
       panel.append(line);
@@ -987,7 +1006,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         : staleSettlement
           ? '🗺️ 剧情棋盘（结算等待更新）'
           : n
-            ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b.genre)[0] + ' ' + n.title
+            ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b)[0] + ' ' + n.title
             : '🗺️ 剧情棋盘';
     positionPill();
     floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
@@ -1028,7 +1047,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const header = el('header', 'header'),
       heading = el('div');
     heading.append(
-      el('small', 'section-label', tab === 'map' && b ? '剧情棋盘 · ' + getGenre(b.genre).name : '剧情棋盘'),
+      el('small', 'section-label', tab === 'map' && b ? '剧情棋盘 · ' + getGenre(b).name + (b.sideStory ? ' · 番外' : '') : '剧情棋盘'),
       el('h2', null, tab === 'coop' ? 'Coop 羁绊' : tab === 'settings' ? '扩展设置' : b?.title || '剧情棋盘'),
     );
     header.append(heading, button('关闭', close, 'close'));
@@ -1104,7 +1123,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     if (b.chapterPlan && b.status === 'active')
       body.append(outlinePanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
     if (b.status === 'completed' && !staleSettlement && !recovery?.pending) {
-      const { endingTitle, tone, summary, aftermath } = chapterCarryOver(b);
+      const { endingTitle, tone, summary, aftermath } = chapterSummary(b, true);
       const card = el('section', 'settled');
       const heading = el('div', 'outcome-head');
       heading.append(el('strong', null, (b.endedEarly ? '本章已主动结束 · ' : '👑 本章结局结算 · ') + endingTitle));

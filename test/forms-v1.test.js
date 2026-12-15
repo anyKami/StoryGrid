@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
+import { requestJSON } from '../src/llm.js';
 import { chapterCarryOver, fillRoute, renderChoices } from '../src/ui-choices.js';
 import { judgeError, notice } from '../src/dom.js';
 import { mount } from '../index.js';
@@ -128,6 +129,121 @@ test('挂载后一并验证魔棒设置入口和生成锁恢复', async (t) => {
   };
   await globalThis.storyGridInterceptor([], 0, () => {}, 'normal');
   await app.manual('start');
+});
+
+function saveNamedConfig(byText, control, action, name) {
+  byText(action).click();
+  control('配置名称').value = name;
+  byText('保存配置').click();
+}
+
+test('多套 API 从原有独立连接开始，切换和重新挂载后分别使用自己的密钥及参数', async t => {
+  const {find} = installDOM(t);
+  document.addEventListener = () => {};
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.storyGridInterceptor;
+    clearTimeout(notice.timer);
+  });
+  const legacy = {mode:'custom', url:'https://one.test/v1', key:'key-one', model:'one',
+    temperature:0, tokens:222, timeout:34, customParams:'{"top_p":0.7}', chatPreset:''};
+  let saved;
+  const ctx = {chatId:'port', chat:[{}], extensionSettings:{storyGrid:{...legacy}},
+    saveSettingsDebounced(){ saved=structuredClone(this.extensionSettings.storyGrid); },
+    eventSource:{on(){}}, eventTypes:{}, setExtensionPrompt(){}};
+  const start = () => mount({context:()=>ctx, director:{}}).map.open('settings');
+  start();
+  const byText = name => find(e=>e.textContent===name);
+  const control = name => byText(name).parentNode.children[1];
+  assert.equal(control('API 配置').value, '默认配置');
+  assert.equal(control('API 地址').value, legacy.url);
+  assert.ok(byText('删除配置').disabled);
+  saveNamedConfig(byText,control,'新建配置','  备用  ');
+  assert.equal(saved.apiConfigName,'备用');
+  for (const key of ['url','key','model','customParams','profile']) assert.equal(saved[key],'');
+  change(control('API 地址'),'https://two.test/v1');
+  change(control('API Key（保存在酒馆扩展设置中）'),'key-two');
+  change(control('模型名'),'two');
+  change(control('温度'),1.2);
+  change(control('最大输出 Token'),777);
+  change(control('超时（秒）'),99);
+  change(control('自定义请求参数（JSON）'),'{"top_p":0.5}');
+  change(control('聊天预设'),'@current');
+  change(control('结构与风格补充'),'这是全局设置');
+  change(control('API 配置'),'默认配置');
+  for (const [k,v] of Object.entries(legacy)) assert.equal(saved[k],v,k);
+  assert.equal(saved.notes,'这是全局设置');
+  await requestJSON(ctx, saved, '裁判任务', async (url, init) => {
+    assert.equal(String(url), 'https://one.test/v1/chat/completions');
+    assert.equal(init.headers.Authorization, 'Bearer key-one');
+    assert.doesNotMatch(init.body, /key-two|two\.test|savedApiConfigs/);
+    const body = JSON.parse(init.body);
+    assert.deepEqual([body.model, body.top_p, body.temperature, body.max_tokens], ['one', 0.7, 0, 222]);
+    return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] });
+  });
+  ctx.extensionSettings.storyGrid=JSON.parse(JSON.stringify(saved));
+  document.body.replaceChildren();
+  start();
+  change(control('API 配置'),'备用');
+  assert.equal(saved.url,'https://two.test/v1');
+  assert.equal(saved.key,'key-two');
+  assert.equal(saved.model,'two');
+  assert.equal(saved.customParams,'{"top_p":0.5}');
+  assert.deepEqual([saved.temperature,saved.tokens,saved.timeout,saved.chatPreset],[1.2,777,99,'@current']);
+  assert.equal(control('API Key（保存在酒馆扩展设置中）').type,'password');
+  assert.equal(control('API 配置').children.some(x=>x.textContent.includes('key-')),false);
+});
+
+test('API 配置复制、重命名、重名拦截、取消和确认删除，切换保留连接方式', t => {
+  const {body,find}=installDOM(t);
+  const s=structuredClone(DEFAULTS);
+  const byText = name => find(e=>e.textContent===name);
+  const control = name => byText(name).parentNode.children[1];
+  renderSettings(body,s,{save(){},profiles:()=>[{id:'provider',name:'服务商'}]});
+  const previous=globalThis.confirm;
+  t.after(()=>{ globalThis.confirm=previous;clearTimeout(notice.timer); });
+  change(control('连接方式'),'profile');
+  change(control('连接配置'),'provider');
+  saveNamedConfig(byText,control,'复制配置','副本');
+  assert.equal(s.profile,'provider');
+  change(control('连接方式'),'main');
+  saveNamedConfig(byText,control,'重命名','默认配置');
+  assert.equal(s.apiConfigName,'副本');
+  control('配置名称').value='主连接';
+  byText('保存配置').click();
+  assert.equal(s.apiConfigName,'主连接');
+  change(control('API 配置'),'默认配置');
+  assert.equal(s.mode,'profile');
+  assert.equal(control('连接配置').value,'provider');
+  globalThis.confirm=()=>false;
+  byText('删除配置').click();
+  assert.equal(s.apiConfigName,'默认配置');
+  globalThis.confirm=()=>true;
+  byText('删除配置').click();
+  assert.equal(s.apiConfigName,'主连接');
+  assert.equal(s.mode,'main');
+  assert.equal(control('API 配置').children.length,1);
+  assert.ok(byText('删除配置').disabled);
+});
+
+test('API 配置切换中止旧模型列表，旧结果不写入新配置',async t=>{
+  let resolve, signal;
+  const {map,byText,control}=setup(t,(_,current)=>{
+    signal=current;
+    return new Promise(done=>{resolve=done;});
+  });
+  map.open('settings');
+  saveNamedConfig(byText,control,'新建配置','备用');
+  byText('读取模型').click();
+  change(control('API 配置'),'默认配置');
+  assert.ok(signal.aborted);
+  resolve(['old-model']);
+  await new Promise(setImmediate);
+  assert.equal(byText('old-model'),undefined);
+  assert.ok(control('可用模型').disabled);
 });
 
 test('自定义 API 可读取模型、下拉保存，修改地址会清除旧列表', async (t) => {
@@ -537,6 +653,60 @@ test('棋盘标出本章题材，自定义说明只展示在本章世界记录�
   map.open('map');
   assert.equal(label(), '剧情棋盘 · 🗡️ 冒险探索');
   assert.equal(byText('自定义题材 · 只描写园艺'), undefined);
+});
+
+
+test('手动开局与预设显示高 OOC 提醒，番外开关默认开启、允许关闭且不会串入普通题材', async t => {
+  const started=[];
+  const {map,control,find,byText}=setup(t,undefined,{start:async o=>started.push(o)});
+  map.open('settings');
+  change(control('🔞 成人向内容'),'focus');
+  change(control('默认故事类型'),'chemistry');
+  assert.ok(find(e=>e.textContent?.includes('特殊成人题材') && !e.hidden));
+  map.start();
+  assert.equal(control('番外模式').checked,true);
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(started[0].sideStory,true);
+  map.start();
+  change(control('故事类型'),'reverie');
+  assert.ok(find(e=>e.textContent?.includes('物化审美') && !e.hidden));
+  control('番外模式').checked=false;
+  control('番外模式').dispatchEvent(new Event('change'));
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(started[1].sideStory,false);
+  map.start();
+  change(control('故事类型'),'daily');
+  assert.equal(control('番外模式').parentNode.parentNode.hidden,true);
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(started[2].sideStory,undefined);
+});
+
+test('推荐切换到高 OOC 题材时有提示，已结束的番外保留报告但不提供跨章遗留', async t => {
+  const starts=[];
+  const {map,control,byText,find,settings,state}=setup(t,undefined,{
+    recommend:async()=>sampleDirections('daily').map((r,i)=>i===1?{...r,genre:'reverie'}:r),
+    start:async o=>starts.push(o),
+  });
+  settings.adultMode='focus';
+  Object.assign(state.board,{genre:'reverie',sideStory:true,adultMode:'focus',status:'completed',outcome:endingOutcome()});
+  assert.equal(chapterCarryOver(state.board),null);
+  map.open('map');
+  assert.ok(byText('开启下一章新副本'));
+  map.start();
+  await nextTick();
+  assert.ok(!control('继承上一章结局与未解遗留'));
+  const panel=control('番外模式').parentNode.parentNode;
+  assert.equal(panel.hidden,true);
+  byText('空船疑云1').parentNode.click();
+  assert.equal(panel.hidden,false);
+  assert.ok(find(e=>e.textContent?.includes('明显 OOC') && !e.hidden));
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[0].sideStory,true);
+  assert.equal(starts[0].carryOver,undefined);
 });
 
 test('成人向默认关闭，开启后四种题材可选，开局临时关闭不修改默认偏好', async t => {

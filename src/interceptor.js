@@ -381,7 +381,7 @@ export function createEngine({
         const verify = shouldVerifySave(settings().saveVerification, critical,
           requiredForEvent || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
           op.result.carryFlagIds || op.result.choices?.length ||
-          op.result.details?.length || op.result.planUpdates || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
+          op.result.details?.length || op.result.planUpdates || op.result.currentScene || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
         phase = 'save';
         await persist(context(), reply, index, op, user);

@@ -673,6 +673,15 @@
 .sg-settings-group .sg-button {
   margin: 4px 8px 0 0;
 }
+.sg-api-config {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--sg-line);
+  border-radius: 8px;
+}
+.sg-api-config .sg-button {
+  margin: 0;
+}
 .sg-model-actions {
   display: flex;
   align-items: center;
