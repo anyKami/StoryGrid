@@ -1,4 +1,17 @@
-import { DEFAULTS, NARRATIVE_MODES } from './types.js';
+import { DEFAULTS, LENGTHS, NARRATIVE_MODES, normalizeLength } from './types.js';
+
+const pace = {
+  brief: '写一次互动、探索、试探或小型转折，让人物或局势有一处可感知的变化。',
+  full: '写出一个场景的起因、发展和结果，带来明确的局势变化。',
+  epic: '完成一个重要事件，可串联多个连续场景、自然转场，写出事件带来的后果。',
+  saga: '展开阶段性大事件，写出发展、转折和阶段性高潮。情势合适时可跨越数日甚至更久。',
+};
+
+export function pacing(settings, limited = false) {
+  const key = normalizeLength(settings.length, settings.notes);
+  if (limited) return LENGTHS[key].split(' · ')[0] + '。按本轮互动展开，不强求完成整件事。';
+  return LENGTHS[key] + '。' + pace[key];
+}
 
 const emphasis = {
   interactive: '以人物、互动、选择与真实后果为中心。大幅压缩工程、机械、能量、魔法、装置构造和操作流程等专业说明。只交代理解处境和选择所需的用途、可见现象、影响与风险，原理通常一句带过或省略。',
@@ -29,6 +42,8 @@ export function judgeGuidance(settings, phase, slots) {
   const mode = preference(settings);
   return [
     '叙事偏好（' + NARRATIVE_MODES[mode] + '，只用于 JSON 内剧情文本，遵守任务字段与玩家自定义要求）：' + emphasis[mode],
+    '普通推进格按正文目标规划：' + pacing(settings) + '这是正文的叙事幅度，裁判 JSON 保持精简。不得按实际字数跳格、强行跳时或代替玩家跨分岔。留格闲聊与多轮羁绊按实际互动推进。',
+    scenes && '把赶路、反复观察、确认等准备合进同一事件，避免拆成数格。每条路线在目标、取舍或实际后果上须有明显区别，不能只换途径或说法。',
     scenes && '每格突出一个主要事件或矛盾，围绕人物处境、事件变化、关系张力和玩家抉择。设施或魔法提供行动条件，简明写用途、障碍与风险。避免连续多格重复检查、分析、校准、解机关。探索要带来发现、互动、立场变化、意外或有意义的选择。保留关键物品、设定和必要因果。',
     actions && (phase === 'settle' || phase === 'decide') && '若任务要求 recap，简述最新处境、变化与未决问题。flags 每项只记一项新事实或变化，保留关键因果，不重复历史和操作过程。',
   ].filter(Boolean).join('\n') + '\n';

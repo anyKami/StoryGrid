@@ -23,7 +23,7 @@ test('第 52 楼同场景留格，内置可读性规则不依赖世界书、备�
   const b = scene();
   const text = buildPrompt(b);
   assert.equal(DEFAULTS.narrativeMode, 'interactive');
-  for (const keyword of ['互动小说可读性与叙事重心', '饱满 1500+', '0–2', '玩家明确要求深入分析',
+  for (const keyword of ['互动小说可读性与叙事重心', '1500 字左右 · 完整场景', '0–2', '玩家明确要求深入分析',
     '同一信息只完整传达一次', '略过这一段，玩家会错过什么', '角色智力', '玩家决定权', '原有标签、变量', '芙伊丝拿出棱镜', '已经接近控制中枢'])
     assert.ok(text.includes(keyword), keyword);
   assert.equal(buildPrompt(b, { narrativeMode: '旧配置' }), text);
@@ -49,7 +49,7 @@ test('三个偏好同步影响正文、开局、重推、楼后改写，保留�
     const b = scene(), calls = [];
     const text = buildPrompt(b, prefs);
     assert.ok(text.includes('【' + label + '可读性与叙事重心】'));
-    assert.match(text, /史诗 2500\+ 字。用有限视角/);
+    assert.match(text, /2500 字左右 · 完整事件。.*用有限视角/);
     assert.match(text, /我自己的导演词/);
     assert.doesNotMatch(text, /10%|合作写信任与配合/);
     assert.equal(text.split('略过这一段，玩家会错过什么').length, 2);
@@ -186,7 +186,7 @@ test('详略偏好与题材、连续叙事和亲密场景各自生效，关闭�
 test('普通格按自定义节奏跨楼展开，保留分岔和玩家篇幅，正文不执行世界书宏', () => {
   const prompt = buildPrompt(scene(), DEFAULTS, { continuity:'半句留白{{run}}', pacing:'仅限羁绊' });
   assert.match(prompt, /半句留白｛｛run｝｝/);
-  assert.match(prompt, /1500\+/);
+  assert.match(prompt, /1500 字左右/);
   assert.match(prompt, /分岔/);
   assert.doesNotMatch(prompt, /完整单元剧|仅限羁绊/);
 });

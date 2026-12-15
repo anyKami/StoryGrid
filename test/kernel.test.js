@@ -95,7 +95,7 @@ test('解锁前拒绝跳入隐藏终点，无法伪造锚点断裂或挪用下�
 test('迷雾、未知格、隐藏结局与远方剧本不会进入正文提示', () => {
   const b = board(),
     p = buildPrompt(b, { genreTemplates: { adventure: { story: '自订导演' } }, length: 'epic', notes: '使用第一人称' });
-  for (const v of ['自订导演', '2500+', '第一人称', '声响watch', '点亮海灯', '严禁替主角决定'])
+  for (const v of ['自订导演', '2500 字左右', '第一人称', '声响watch', '点亮海灯', '严禁替主角决定'])
     assert.ok(p.includes(v));
   for (const v of ['蒙面渡客', '声响ferry', '旧闸门', '沉船密约', '声响gate'])
     assert.ok(!p.includes(v));

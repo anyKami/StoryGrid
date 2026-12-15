@@ -220,6 +220,18 @@ export function validateBoardGraph(b) {
   );
   return true;
 }
+export function validateActs(acts, first, last) {
+  check(Array.isArray(acts) && acts.length > 0, '缺少章节大纲');
+  let next = first;
+  for (const a of acts) {
+    fields(a, ['from', 'to', 'goal', 'turn'], ['edited'], '章节大纲');
+    check(a.from === next && Number.isInteger(a.to) && a.to >= a.from &&
+      string(a.goal) && string(a.turn) && (a.edited === undefined || a.edited === true), '章节大纲范围或内容无效');
+    next = a.to + 1;
+  }
+  check(next === last + 1, '章节大纲没有覆盖全部层数');
+}
+
 export function prepareBoard(input) {
   const raw = copyModelObject(input);
   dropBlank(raw, ['status', 'replanCount']);
@@ -240,7 +252,7 @@ export function prepareBoard(input) {
       'genre',
       'maxPerLayer',
     ],
-    ['status', 'replanCount', 'genreRule', 'adultMode'],
+    ['status', 'replanCount', 'genreRule', 'adultMode', 'chapterPlan'],
   );
   check(Object.hasOwn(GENRES, raw.genre), '故事类型无效');
   if ('adultMode' in raw) check(Object.hasOwn(ADULT_MODES, raw.adultMode), '成人向偏好无效');
@@ -256,6 +268,13 @@ export function prepareBoard(input) {
   validateBoardGraph(b);
   const layers = Math.max(...Object.values(b.nodes).map(n => n.layer)) + 1;
   check(layers >= 4 && layers <= 20, '开局层数必须为 4–20');
+  if (b.chapterPlan !== undefined) {
+    fields(b.chapterPlan, ['acts'], ['chapterGoal', 'endingPreference'], '章节规划');
+    for (const key of ['chapterGoal', 'endingPreference']) {
+      if (key in b.chapterPlan) check(string(b.chapterPlan[key]), '章节偏好应为非空文本');
+    }
+    validateActs(b.chapterPlan.acts, 1, layers);
+  }
   check(Object.values(b.nodes).every(n => n.col < b.maxPerLayer), '开局节点超出生成列数');
   check(b.nodes[b.currentNodeId]?.layer === 0, '开局必须在起点');
   const near = new Set(outgoing(b).map((e) => e.to));

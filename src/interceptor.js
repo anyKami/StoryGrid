@@ -1,4 +1,4 @@
-import { append, beforeTurn, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, tailAllowsSettlement, writeMetadata } from './state.js';
+import { append, beforeTurn, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, settlementBase, tailAllowsSettlement, writeMetadata } from './state.js';
 import { playerAction, samePlayerAction } from './director.js';
 import { readProsePreferences } from './prompt-worldbook.js';
 import { buildPrompt, readPromptSnapshot } from './prompt.js';
@@ -18,17 +18,6 @@ export function hasCompletedReply(ctx, reply, index) {
 const operationIds = (reply) => (metadata(reply).ops ?? []).map(op => op.id).join('\n');
 const replayContext = (ctx, until) => replay(ctx.chat, until, ctx.chatMetadata);
 const activeEvent = board => coopInProgress(board?.nodes[board.currentNodeId]);
-
-// Old message-level roster edits could advance the revision between the turn
-// and its first settlement. Only those edits can be skipped along this chain.
-function followsRosterEdits(reply, revision, base) {
-  const ops = metadata(reply).ops ?? [];
-  for (let i = ops.length - 1; i >= 0 && revision !== base; i--) {
-    const op = ops[i];
-    if (op.id === revision && op.kind === 'coop' && !op.control) revision = op.base;
-  }
-  return revision === base;
-}
 
 const actionWords = (text) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const movement = /改走|改去|改往|改道|改从|另走|前往|赶往|奔向|走向|返回|撤往/u;
@@ -310,7 +299,7 @@ export function createEngine({
           const next = transition(board, decision);
           const preferences = await readProsePreferences(ctx, settings(), signal);
           if (!current()) return;
-          prompt = buildPrompt(next, settings(), preferences);
+          prompt = buildPrompt(next, settings(), preferences, decision.route);
           op = { kind: 'turn', id: uid(), base: revision, decision };
           break;
         } catch (error) {
@@ -349,7 +338,7 @@ export function createEngine({
       text = reply.mes,
       { branchId, bodyId } = metadata(reply),
       swipe = reply.swipe_id ?? 0;
-    if (!usableReply(reply) || !followsRosterEdits(reply, revision, base)) return;
+    if (!usableReply(reply) || settlementBase(reply, revision) !== base) return;
     const controller = new AbortController(),
       signal = controller.signal;
     const current = () => {
@@ -392,7 +381,7 @@ export function createEngine({
         const verify = shouldVerifySave(settings().saveVerification, critical,
           requiredForEvent || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
           op.result.carryFlagIds || op.result.choices?.length ||
-          op.result.details?.length || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
+          op.result.details?.length || op.result.planUpdates || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
         phase = 'save';
         await persist(context(), reply, index, op, user);

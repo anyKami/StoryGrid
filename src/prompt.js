@@ -1,7 +1,7 @@
-import { adultEnabled, LENGTHS, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, proseWithNames, resolveTemplate, string } from './types.js';
+import { adultEnabled, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, proseWithNames, resolveTemplate, string } from './types.js';
 import { coopBeatGuidance } from './coop-prompts.js';
 import { adultGuidance, promptText } from './prompt-worldbook.js';
-import { proseGuidance } from './narrative.js';
+import { pacing, proseGuidance } from './narrative.js';
 import { activeFlags, coopInProgress, routes, visibleEnding } from './board.js';
 
 // Older receipts stored model output and player instructions as one unescaped
@@ -75,9 +75,11 @@ function historyForProse(board, node, outcome) {
   return [select(false, 520, 6), select(true, 270, 3)];
 }
 
-export function buildPrompt(b, settings = {}, preferences = {}) {
+export function buildPrompt(b, settings = {}, preferences = {}, route) {
   const n = b.nodes[b.currentNodeId],
     type = getNodeMeta(n.type, b.genre);
+  const staying = route === 'stay' || route === 'replan';
+  const act = b.chapterPlan?.acts.find(a => a.from <= n.layer + 1 && a.to >= n.layer + 1);
   const next = routes(b)
     .map((e) => b.nodes[e.to])
     .filter((n) => n.hydrated && visibleEnding(b, n));
@@ -97,13 +99,16 @@ export function buildPrompt(b, settings = {}, preferences = {}) {
     adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle)),
     proseGuidance(settings),
     '【本楼节奏与篇幅要求】',
-    (LENGTHS[settings.length] ?? LENGTHS.full) + ' 字。' + (settings.notes ?? ''),
+    pacing(settings, staying || coopInProgress(n)) + (settings.notes ?? ''),
+    !coopInProgress(n) && !staying && '在玩家已决定的行动范围内写足结果，合并无关紧要的赶路与反复确认。需要玩家做新决定就停下，不强制跳时。',
+    act && !coopInProgress(n) && '本阶段方向（仅供承接，以已发生的事实为准，不重复已达成的目标）：' + inertModelText(act.goal),
     proseWithNames(preferences.focus ?? promptText([], 'sg_prose_focus')),
     proseWithNames(preferences.continuity ?? promptText([], 'sg_prose_continuity')),
     b.status === 'completed'
       ? '收束本章，兑现结局。'
       : coopInProgress(n) ? '停在本轮羁绊演出的指定落点，等待玩家下一次回应。'
-        : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。',
+        : staying ? '本楼留在当前局势，按玩家意图继续交谈或处理眼前变化，不为凑字数另开事件，严禁替主角决定或提前跨入下一格。'
+          : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。',
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
     '【当前格剧本与类型导演指令】',
     type[1] + ' · ' + inertModelText(n.title),
@@ -111,6 +116,7 @@ export function buildPrompt(b, settings = {}, preferences = {}) {
     inertModelText(n.situation),
     string(n.recap) && '本格最新进展（以本段为准承接）：' + inertModelText(n.recap),
     inertModelText(n.script),
+    string(n.recap) && '已完成的事从后果续写，旧剧本和目标中已经过时的步骤无需重做。',
     (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
     ...coopGuidance(n, preferences),
     n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),

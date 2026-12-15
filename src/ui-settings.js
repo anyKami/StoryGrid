@@ -1,5 +1,5 @@
 import {
-  CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, resolveTemplate,
+  CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -111,7 +111,8 @@ export function renderSettings(container, s, {
     return g;
   }
   function add(g, key, label, kind, options = {}) {
-    const value = key === 'layers' ? normalizeLayers(s.layers) : s[key];
+    const value = key === 'layers' ? normalizeLayers(s.layers) :
+      key === 'length' ? normalizeLength(s.length, s.notes) : s[key];
     const { wrap, control } = field(label, kind, value, options);
     g.append(wrap);
     control.addEventListener('change', () => {
@@ -294,6 +295,7 @@ export function renderSettings(container, s, {
   add(writing, 'narrativeMode', '叙事偏好', 'select', { items: NARRATIVE_MODES });
   writing.append(el('small', null, '同步影响正文与裁判。互动小说侧重人物和选择，均衡兼顾世界细节，深度设定可展开原理。目标字数不变。'));
   add(writing, 'length', '目标字数', 'select', { items: LENGTHS });
+  writing.append(el('small', null, '同时调整普通格的剧情进度。长篇可以转场，关键选择仍由你决定。闲聊和羁绊互动可以慢慢来。'));
   add(writing, 'notes', '结构与风格补充', 'textarea', {
     placeholder: '例如：使用有限第三人称，保留对话留白。',
   });

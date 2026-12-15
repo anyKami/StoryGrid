@@ -22,8 +22,11 @@ import {
   outgoing,
   reachable,
   routes,
+  validateActs,
   validateBoardGraph,
 } from './board.js';
+
+import { actRanges, reviseFuture, writeActs } from './chapter-plan.js';
 
 const requiredDecision = ['route', 'audit', 'flags', 'details', 'choices'];
 const routeFields = {
@@ -36,7 +39,7 @@ const routeFields = {
 };
 // Keep known control fields for route-specific validation (e.g. stay cannot move).
 const optionalDecision = [...new Set(Object.values(routeFields).flat())];
-const decisionFields = [...requiredDecision, ...optionalDecision];
+const decisionFields = [...requiredDecision, ...optionalDecision, 'planUpdates'];
 const coopSettlementFields = ['coopAffinity', 'coopEvent', 'coopPlayerResponded'];
 const affinityFields = ['id', 'delta', 'reason'];
 const eventRequired = ['progressed', 'completed'];
@@ -52,6 +55,16 @@ export function cleanActionText(action) {
   dropBlank(action, ['actionTitle', 'actionPrompt', 'opportunityCost']);
 }
 function cleanUpdates(r, { allowCostRemoval = false } = {}) {
+  if (object(r.planUpdates)) {
+    const changes = r.planUpdates;
+    retainFields(changes, ['acts', 'endings']);
+    for (const key of ['acts', 'endings']) {
+      if (!Array.isArray(changes[key]) || !changes[key].length) delete changes[key];
+      else for (const row of changes[key])
+        retainFields(row, key === 'acts' ? ['from', 'goal', 'turn'] : ['id', 'title', 'situation']);
+    }
+    if (!Object.keys(changes).length) delete r.planUpdates;
+  } else delete r.planUpdates;
   if (Array.isArray(r.flags)) r.flags.forEach(f => retainFields(f, ['id', 'kind', 'text']));
   if (Array.isArray(r.details)) for (const d of r.details) {
     retainFields(d, [...detailFields, 'title', 'situation']);
@@ -76,6 +89,7 @@ export function cleanDecision(raw) {
     if (!Object.hasOwn(r, 'choices')) r.choices = [];
   }
   cleanUpdates(r);
+  if (!['align', 'skip', 'wildcard'].includes(r.route)) delete r.planUpdates;
   if (object(r.outcome)) {
     retainFields(r.outcome, ['tone', 'summary', 'payoffs', 'aftermath']);
     dropBlank(r.outcome, ['aftermath']);
@@ -217,7 +231,7 @@ function insertWildcard(b, r, fromHistory) {
 }
 function replaceFuture(b, r) {
   const part = r.replacement;
-  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds']);
+  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts']);
   anchors(part.anchors);
   check(Array.isArray(part.nodes) && part.nodes.length && Array.isArray(part.edges), '重绘片段无效');
   check(!r.details.length && !r.choices.length, '重绘内容应写入新的分岔');
@@ -264,6 +278,15 @@ function replaceFuture(b, r) {
     check((e.from === current.id || !history.has(e.from)) && !history.has(e.to),
       '重绘不能修改历史路线');
     b.edges.push(e);
+  }
+  if (b.chapterPlan || part.acts) {
+    const here = current.layer + 1;
+    const end = Math.max(...part.nodes.map(n => n.layer)) + 1;
+    const past = (b.chapterPlan?.acts ?? []).filter(a => a.from <= here)
+      .map(a => ({ ...a, to: Math.min(here, a.to) }));
+    const future = part.acts ?? writeActs(actRanges(here + 1, end));
+    validateActs(future, here + 1, end);
+    b.chapterPlan = { ...b.chapterPlan, acts: [...past, ...future] };
   }
   b.anchors = part.anchors;
   b.endingNodeIds = part.endingNodeIds;
@@ -409,7 +432,7 @@ export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
+  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
   if (typeof r.remainingAftermath !== 'string') delete r.remainingAftermath;
   for (const key of flagLists) {
     if (!(key in r)) continue;
@@ -445,6 +468,7 @@ export function settleBoard(before, result) {
   const b = structuredClone(before);
   const current = b.nodes[b.currentNodeId];
   applyUpdates(b, current, r, false);
+  reviseFuture(b, r.planUpdates);
   // Archive old facts in place. An explicit update under the same ID reopens it.
   if (r.resolvedFlagIds?.length) {
     const resolved = new Set(r.resolvedFlagIds);
@@ -469,7 +493,7 @@ export function transition(before, decision, { fromHistory = false } = {}) {
   check(before?.status === 'active', '本章已结束');
   const r = cleanDecision(decision);
   check(typeof r.route === 'string' && Object.hasOwn(routeFields, r.route), '未知路由');
-  fields(r, requiredDecision, routeFields[r.route]);
+  fields(r, requiredDecision, [...routeFields[r.route], 'planUpdates']);
   fields(r.audit, auditFields, [], 'audit');
   check(
     Object.values(r.audit).every((v) => typeof v === 'boolean'),
@@ -540,6 +564,7 @@ export function transition(before, decision, { fromHistory = false } = {}) {
     settle(b, old, target, selected, r);
   }
   hydrate(b, b.nodes[key], r);
+  reviseFuture(b, r.planUpdates, before);
   validateBoardGraph(b);
   check(b.status === 'completed' || coopInProgress(b.nodes[key]) || routes(b).length, '当前格没有可选出口');
   return b;

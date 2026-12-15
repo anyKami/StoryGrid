@@ -1,3 +1,4 @@
+import { editAct } from './chapter-plan.js';
 import { prepareBoard } from './board.js';
 import { applyCoopControl, finishChapter, settleBoard, transition } from './transitions.js';
 import { id, object, string } from './types.js';
@@ -195,7 +196,8 @@ export function tailAllowsSettlement(reply, base) {
       if (versions.has(op.base)) versions.add(op.id);
       return true;
     }
-    if (op.kind === 'settle' && op.base === base ||
+    if (op.kind === 'outline' && (op.base === base || versions.has(op.base)) ||
+        op.kind === 'settle' && op.base === base ||
         op.kind === 'coop' && op.control && typeof op.text === 'string' && versions.has(op.base)) {
       versions.add(op.id);
       return true;
@@ -211,13 +213,27 @@ export function resettlementReply(chat, { board, revision, staleSettlement }) {
   return tailAllowsSettlement(reply, revision) ? reply : null;
 }
 
+// Outline edits and old message-level roster edits advance the UI revision,
+// but a settlement always belongs to the underlying turn on this swipe.
+export function settlementBase(reply, revision) {
+  const ops = metadata(reply).ops ?? [];
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i];
+    if (op.id !== revision) continue;
+    if (op.kind !== 'outline' && !(op.kind === 'coop' && !op.control)) break;
+    revision = op.base;
+  }
+  return revision;
+}
+
 // A missing settlement still needs recovery while its reply is temporarily a placeholder.
 export function unsettledTurn(chat, { board, revision, staleSettlement }) {
   if (!board || !revision || staleSettlement) return null;
   const reply = chat.at(-1);
   if (!reply || reply.is_user || reply.is_system) return null;
   const ops = metadata(reply).ops ?? [];
-  const turn = ops.find(op => op.kind === 'turn' && op.id === revision);
+  const base = settlementBase(reply, revision);
+  const turn = ops.find(op => op.kind === 'turn' && op.id === base);
   if (!turn || turn.decision.route === 'refresh' || !tailAllowsSettlement(reply, turn.id) ||
       ops.some(op => op.kind === 'settle' && op.base === turn.id)) return null;
   return turn;
@@ -482,6 +498,10 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           // Undoing a manual close keeps affinity earned during the interlude.
           if (!board.endedEarly) ({ coop, affinityHistory } = previous);
           ({ board, lastReview, completedAt } = previous);
+        } else if (op.kind === 'outline') {
+          // Rejudging an edited reply may have passed or replaced this act.
+          if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
+              board.chapterPlan?.acts.some(a => a.from === op.from)) board = editAct(board, op.from, op.goal);
         } else if (op.kind === 'finish') {
           if (board.status !== 'active') continue;
           moves.push({ board, lastReview, completedAt, coop, affinityHistory });
@@ -490,9 +510,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         } else if (op.kind === 'turn') {
           // A correction belongs only to its exact body. Resolve it before the
           // move so restoring an old body and undoing a move remain reversible.
-          const revised = ops.find(s => s.kind === 'settle' && s.base === op.id &&
-            s.revisedDecision && matchesText(s));
-          const decision = revised?.revisedDecision ?? op.decision;
+          const settlement = ops.find(s => s.kind === 'settle' && s.base === op.id &&
+            (s.revisedDecision || op.reviewText !== undefined) && matchesText(s));
+          const decision = settlement?.revisedDecision ?? op.decision;
           const next = transition(board, decision, { fromHistory: true });
           if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
             moves.push({ board, lastReview, completedAt, coop, affinityHistory });
@@ -510,7 +530,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             // With automatic settlement off the original reviewed text has no
             // separate settlement. Other versions must not invalidate it.
             if (sameSettlementText(op.reviewText, settlementBody(msg))) matchedReview = op.id;
-            else staleSettlement = { index: i, base: op.id };
+            // Direct edits made before the first settlement still apply to the
+            // revised turn. Edits based on a particular settlement stay versioned.
+            else if (!settlement) staleSettlement = { index: i, base: op.id };
           }
         } else if (op.kind === 'settle') {
           if (!matchesText(op)) {
@@ -530,7 +552,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         } else continue;
       }
       revision = op.id;
-      if (op.kind !== 'coop' || op.control) boardRevision = revision;
+      // Preserve the original turn as the base for a later first settlement.
+      if (op.kind !== 'outline' && (op.kind !== 'coop' || op.control)) boardRevision = revision;
       skippedIdle.clear();
     }
   }

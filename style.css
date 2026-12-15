@@ -566,9 +566,13 @@
 .sg-log summary {
   cursor: pointer;
 }
-.sg-log p {
+.sg-log p,
+.sg-act-row {
   font-size: 13px;
   margin: 7px 0;
+}
+.sg-act-row > .sg-text-button {
+  margin-inline-start: 6px;
 }
 .sg-route-bar {
   border-top: 1px solid var(--sg-line);

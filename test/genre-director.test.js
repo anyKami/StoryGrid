@@ -866,7 +866,7 @@ test('开局推荐区分左卡正统延续与中右换轨，延续世界观并�
     ]);
     assert.equal(response.recommendations[0].title, base.title);
     const prompt = model.prompts.at(-1);
-    assert.match(prompt, /3 套整章副本主线企划.*数幕至十余幕.*严禁.*单回合即时反应/);
+    assert.match(prompt, /3 套整章副本主线企划.*短章可合并阶段.*严禁.*单回合即时反应/);
     assert.match(prompt, /第 1 项.*genre.*基准流派 id.*紧扣正在发生的事件、眼前矛盾、关键物件与人物处境.*顺势推进整章/);
     assert.match(prompt, /第 2、3 项.*候选流派.*互不相同.*严禁与第 1 项同题换皮/);
     assert.match(prompt, /贴合当前世界观与人物处境的自然逻辑契机.*主舞台、核心矛盾或目标/);

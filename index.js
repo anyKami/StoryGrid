@@ -1,4 +1,5 @@
-import { adultEnabled, ADULT_MODES, DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, shouldVerifySave } from './src/types.js';
+import { adultEnabled, ADULT_MODES, DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
+import { editAct } from './src/chapter-plan.js';
 import { createDirector, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
 import { watchReplyEdits } from './src/reply-edit.js';
@@ -80,6 +81,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       ? hostSettings.storyGrid.recommendChapters : DEFAULTS.recommendChapters,
     saveVerification: Object.hasOwn(SAVE_VERIFICATION, hostSettings.storyGrid?.saveVerification)
       ? hostSettings.storyGrid.saveVerification : DEFAULTS.saveVerification,
+    length: normalizeLength(hostSettings.storyGrid?.length, hostSettings.storyGrid?.notes),
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };
   const settings = () => hostSettings.storyGrid;
@@ -326,7 +328,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
     return JSON.stringify([
       chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
-      s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode,
+      s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode, s.length,
     ]);
   }
   async function recommend(options, signal) {
@@ -453,8 +455,13 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       '结算等待更新，请恢复原文或手动开启新副本');
     const finish = kind === 'finish';
     if (finish) check(board?.status === 'active', '当前没有进行中的章节');
-    if (finish || resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
-    const altersTurn = finish || kind === 'refresh' || (kind === 'coop' &&
+    const editingPlan = kind === 'outline';
+    if (editingPlan) {
+      check(options.revision === revision, '章节进度已改变，请重新调整目标');
+      if (editAct(board, options.from, options.goal) === board) return { unchanged: true };
+    }
+    if (editingPlan || finish || resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
+    const altersTurn = editingPlan || finish || kind === 'refresh' || (kind === 'coop' &&
       ['confirm','reconsider','regenerate','archive','fail'].includes(options.type));
     if (altersTurn) {
       const entry = metadata(anchor).turn;
@@ -524,6 +531,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (usesInput) settlingEdit = { controller, user, userText };
     try {
       const op = { id: operationId(), base: revision, kind };
+      if (editingPlan) Object.assign(op, { from: options.from, goal: options.goal.trim() });
       if (kind === 'start') {
         const ids = options?.coopIds ?? [];
         const available = chapterCoopIds(snapshot);
@@ -534,8 +542,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const genre = options?.genre ?? settings().genre;
         const adultGenre = adultEnabled(adultMode) ? genre : undefined;
         const genreRule = adultGenre === 'custom' ? (options?.genreRule ?? settings().customGenreRule ?? '').trim() : '';
-        const chapterIntent = options?.direction?.title && options.direction.summary
-          ? [options.direction.title, options.direction.summary].join('\n') : options?.theme ?? '';
+        const direction = options?.direction;
+        const chapterIntent = [
+          direction?.title && direction.summary ? direction.title + '\n' + direction.summary : options?.theme,
+          options?.chapterGoal, options?.endingPreference,
+        ].filter(Boolean).join('\n');
         for (const [index, id] of ids.entries()) {
           const character = snapshot.coop.characters[id], targetRank = character.pendingTargetRank;
           let capsule = state().coop.capsules[id];
@@ -687,7 +698,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const next = transition(board, op.decision);
         const preferences = await readProsePreferences(initial, settings(), controller.signal);
         confirmCurrent();
-        prompt = buildPrompt(next, settings(), preferences);
+        prompt = buildPrompt(next, settings(), preferences, op.decision.route);
         if ((settings().postTurn || next.nodes[next.currentNodeId]?.coop?.status === 'active') && director.settleReply) {
           options?.progress?.('正在按本楼正文结算与更新路线…');
           const raw = await director.settleReply(next, replyText, controller.signal, snapshot.coop, { playerInput: userText });
@@ -705,8 +716,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         // An optional catch-up belongs to the reviewed version. Only an explicit
         // recheck selects a different display body and reopens a retrospective move.
         const text = recovery === 'optional' ? settlementBody(anchor) ?? replyText : replyText;
+        op.base = unsettledTurn(initial.chat, snapshot)?.id ?? revision;
         const resolved = await settleText({
-          chat: initial.chat, chatMetadata: initial.chatMetadata, index: initial.chat.length - 1, user, board, base: revision, text,
+          chat: initial.chat, chatMetadata: initial.chatMetadata, index: initial.chat.length - 1, user, board, base: op.base, text,
           director, signal: controller.signal, current: confirmCurrent, recheck: recovery === 'stale',
           keepDecision: recovery !== 'stale',
         });
@@ -719,7 +731,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       const profileOnly = op.action?.type === 'edit' && op.action.name === snapshot.coop.characters[op.action.id]?.name;
       const critical = kind === 'coopIdle' ? !options?.automatic || reachesCoopThreshold(snapshot.coop, op.affinity)
         : kind !== 'refresh' && !profileOnly;
-      const cacheUser = user && samePlayerAction(turn?.input, userText) && (retry || turn.op?.id === revision) ? user : null;
+      const cacheUser = user && samePlayerAction(turn?.input, userText) && (retry || turn.op?.id === op.base) ? user : null;
       try {
         await persistRecord(now, anchor, now.chat.length - 1, op, cacheUser,
           retry ? { ...skipped, op, prompt, promptFieldsClean: true } : null, settlement,
@@ -786,6 +798,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       previewCoopImport: text => importCoop(text, owner(context())),
       bookStatus: getPromptWorldbookStatus,
       start: (o, signal) => manual('start', o, signal),
+      editAct: options => manual('outline', options, undefined, askSkipped),
       finish: () => manual('finish', undefined, undefined, askSkipped).catch(report),
       undo: () => manual('undo').catch(report),
       recommend: typeof director.recommend === 'function' ? recommend : undefined,

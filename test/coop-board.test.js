@@ -67,6 +67,22 @@ test('羁绊槽可同层或相邻层，只占内部格并保留普通退路、�
   assert.throws(() => generated([slots[0], slots[0]]), /角色重复/);
 });
 
+test('4000 字档不在多轮羁绊中强写高潮或跨日，保留本轮落点和玩家回应机会', () => {
+  const opening = withCoop();
+  opening.chapterPlan = { acts: [{ from: 1, to: 4, goal: '远航寻找伙伴', turn: '船员失踪' }] };
+  const first = transition(opening, advance());
+  const next = step(first);
+  for (const [board, route] of [[first, 'align'], [next, 'stay']]) {
+    const prose = buildPrompt(board, { length: 'saga' }, {}, route);
+    assert.match(prose, /4000 字以上.*不强求完成整件事/);
+    assert.match(prose, /本轮羁绊演出的指定落点，等待玩家下一次回应/);
+    assert.doesNotMatch(prose, /数日甚至更久|阶段性高潮|远航寻找伙伴|船员失踪/);
+    assert.equal(board.currentNodeId, 'watch');
+    assert.deepEqual(routes(board), []);
+  }
+  assert.equal(next.nodes.watch.coop.turnsPlayed, 1);
+});
+
 test('羁绊元数据只允许在内部羁绊格，开局不能预写关系或进度', () => {
   const raw = fixture(), c = withCoop().nodes.watch.coop;
   assert.throws(() => nodeSchema({ ...raw.nodes.watch, coop: c }), /只有羁绊格/);

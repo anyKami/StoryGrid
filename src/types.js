@@ -248,11 +248,18 @@ export const CHECK_COLORS = {
 };
 export const NARRATIVE_MODES = { interactive: '互动小说', balanced: '均衡', detailed: '深度设定' };
 export const LENGTHS = {
-  brief: '精炼 800+',
-  full: '饱满 1500+',
-  epic: '史诗 2500+',
-  custom: '按自定义篇幅说明',
+  brief: '800 字左右 · 细腻互动',
+  full: '1500 字左右 · 完整场景',
+  epic: '2500 字左右 · 完整事件',
+  saga: '4000 字以上 · 阶段性大事件',
 };
+export function normalizeLength(value, notes = '') {
+  if (Object.hasOwn(LENGTHS, value)) return value;
+  // Old custom settings had only a free-text instruction, never a numeric limit.
+  const words = value === 'custom' && Number(String(notes).match(/(\d+)\s*\+?\s*(?:个?汉)?字/u)?.[1]);
+  if (!words) return 'full';
+  return words < 1150 ? 'brief' : words < 2000 ? 'full' : words < 3250 ? 'epic' : 'saga';
+}
 export const MAX_NODES_PER_LAYER = 10;
 export const LAYER_RANGES = { short: [4, 7], medium: [7, 10], long: [10, 20] };
 export const LAYER_OPTIONS = {
