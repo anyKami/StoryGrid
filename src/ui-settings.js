@@ -433,9 +433,6 @@ export function renderSettings(container, s, actions) {
   container.append(promptBookPanel(bookStatus, refreshBook));
   const chapter = group('副本与上下文');
   add(chapter, 'recommendChapters', '开启新副本时推荐 3 条剧情方向（多 1 次轻量请求）', 'checkbox');
-  add(chapter, 'checkColor', '勾选框选中底色', 'select', { items: CHECK_COLORS });
-  add(chapter, 'floatingMap', '显示悬浮路线图', 'checkbox');
-  add(chapter, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(chapter, 'actionMode', '点击行动选项后', 'select', {
     items: { send: '直接发送', draft: '填入输入框，手动发送' },
   });
@@ -457,4 +454,9 @@ export function renderSettings(container, s, actions) {
   chapter.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。仅提供扫描接口且无法加载酒馆模块的适配器仍会调用适配器扫描。'));
   add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
   add(chapter, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
+
+  const display = group('界面显示');
+  add(display, 'floatingMap', '显示悬浮路线图', 'checkbox');
+  add(display, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
+  add(display, 'checkColor', '勾选框选中底色', 'select', { items: CHECK_COLORS });
 }
