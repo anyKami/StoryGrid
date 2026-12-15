@@ -14,13 +14,13 @@ const presets = {
   daily: ['💬互动格 🌀乌龙格 🔎闲逛格 🎁小确幸格 ☕惬意格', '热络 机灵 佛系 顺势 隐藏'],
   intrigue: ['💬交锋格 ⚖️博弈格 🕵️打探格 🤝结盟格 🍵筹谋格', '施压 暗度 观望 顺势 隐藏'],
   angst: ['💔摊牌格 🌧️撕扯格 🗝️溯源格 🌙破冰格 🍷独处格', '逼问 试探 克制 顺势 隐藏'],
-  thriller: ['👁️异象格 🩸逼近格 🔦探秘格 🧿护身格 🕯️喘息格', '破禁 隐匿 守规 顺势 隐藏'],
+  thriller: ['👁️异象格 🩸逼近格 🔦探秘格 🧿护身格 🕯️喘息格', '直面 隐匿 谨慎 顺势 隐藏'],
   survival: ['🧭遭遇格 🔥绝境格 🎒搜寻格 🛡️补给格 🏕️扎营格', '强突 避险 固守 顺势 隐藏'],
-  growth: ['📣交手格 ⚡瓶颈格 📖研习格 🌟顿悟格 🍵沉淀格', '硬拼 巧破 稳扎 顺势 隐藏'],
-  desire: ['💋升温格 🔥争宠格 🪞试探格 🫦诱惑格 🌙余韵格', '直言 暗示 留白 顺势 隐藏'],
-  secret: ['🍷私会格 👁️暴露格 🗝️窥秘格 🕯️独处格 ⛺避风格', '挑明 掩护 静观 默契 隐藏'],
-  chemistry: ['♟️立约格 ⚖️挑战格 🃏试演格 🔄换位格 🍵休场格', '出题 换位 暂停 接招 隐藏'],
-  reverie: ['🎭开场格 🎪即兴格 🪞换装格 ✨聚光格 🛋️幕间格', '登台 变装 观赏 合演 隐藏'],
+  growth: ['📣实践格 ⚡瓶颈格 📖研习格 🌟顿悟格 🍵沉淀格', '迎难 巧试 稳扎 顺势 隐藏'],
+  desire: ['💋牵动格 🔥取舍格 🪞试探格 🫦契合格 🌙余韵格', '直言 暗示 留白 顺势 隐藏'],
+  secret: ['🍷默契格 👁️两难格 🗝️窥秘格 🕯️会心格 ⛺缓息格', '挑明 掩护 静观 默契 隐藏'],
+  chemistry: ['♟️主导格 ⚖️张力格 🃏探意格 🔄共鸣格 🍵调息格', '主导 试探 放缓 回应 隐藏'],
+  reverie: ['💫欲念格 🔥激荡格 🪞探趣格 ✨惊艳格 🛋️回味格', '放纵 挑逗 慢享 随兴 隐藏'],
   custom: ['💬剧情格 ⚠️冲突格 🔍探索格 🎁契机格 ☕休整格', '主动 迂回 稳妥 顺势 隐藏'],
 };
 test('十三种内置流派与自定义题材的九类格子和五种路线映射准确，三种路标及颜色保持一致', () => {
@@ -46,6 +46,26 @@ test('十三种内置流派与自定义题材的九类格子和五种路线映�
   }
   assert.match(getDefaultTemplate('ending', 'romance'), /玩家未主动.*告白、定终生/);
 });
+test('十四种创作方向各有五步，题材名称不强制活动，隐藏路线不保证成功', () => {
+  const highPoints = {
+    adventure:'突破', romance:'情感选择', mystery:'验证', daily:'片刻', intrigue:'交锋',
+    angst:'爆发', thriller:'恐惧', survival:'生存抉择', growth:'验证新的做法',
+    desire:'多方欲望', secret:'秘密', chemistry:'主导关系', reverie:'体验高点', custom:'核心事件',
+  };
+  for (const [id, g] of Object.entries(GENRES)) {
+    assert.equal(g.rhythm.length, 5);
+    assert.ok(g.rhythm.every(step => step.trim()));
+    assert.ok(g.rhythm[3].includes(highPoints[id]), id);
+    assert.match(genreGuidance(id), /题材名.*人物动机.*剧情铺垫或玩家指定/);
+    assert.match(getDefaultTemplate('ending', id), /高点.*成败无关.*隐藏终点也可能失败/);
+  }
+  assert.equal(new Set(Object.values(GENRES).map(g => g.rhythm.join())).size, 14);
+  assert.doesNotMatch(JSON.stringify(GENRES), /约会撞期|意外来客|暴露危机|试演|最终挑战|主题派对|假面舞会|压轴|谢幕/);
+  assert.match(GENRES.reverie.rule, /NSFW.*剧场.*比喻.*特殊偏好.*多人互动.*OOC/);
+  assert.match(getGenre({genre:'reverie'}).name, /沉溺之夜/);
+  assert.equal(getGenre({genre:'reverie', sideStory:false}), GENRES.reverie);
+});
+
 test('导演词按题材隔离，自定义说明留空时采用角色世界观', () => {
   const s = { genreTemplates: { adventure: { crisis: '新冒险词' }, romance: { crisis: '摩擦词' } } };
   assert.equal(resolveTemplate(s, 'crisis', 'adventure'), '新冒险词');

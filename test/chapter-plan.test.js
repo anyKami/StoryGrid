@@ -8,7 +8,7 @@ import { notice } from '../src/dom.js';
 import { buildPrompt } from '../src/prompt.js';
 import { append, metadata, replay, resettlementReply, selectReplyBody, tailAllowsSettlement, unsettledTurn, writeMetadata } from '../src/state.js';
 import { settleBoard, transition } from '../src/transitions.js';
-import { DEFAULTS, LENGTHS, normalizeLength } from '../src/types.js';
+import { DEFAULTS, GENRES, LENGTHS, normalizeLength } from '../src/types.js';
 import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { installDOM } from './dom-fixture.js';
@@ -46,8 +46,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 test('四种题材的重点模式贯穿推荐、开局、正文、改道和结算，普通模式无强制企划', async () => {
   for (const [genre, theme, peak] of [
-    ['secret', '秘密约会', '暴露危机'], ['desire', '多方邀约', '修罗场'],
-    ['chemistry', '身份、服饰和规则', '最终挑战'], ['reverie', '主题娱乐', '主题盛宴'],
+    ['secret', '隐秘关系', '这段秘密'], ['desire', '多方欲望', '欲望间的取舍'],
+    ['chemistry', '主导关系', '张力高点'], ['reverie', '极乐故事', '体验高点'],
   ]) {
     const { director, model, s } = writer({ genre, adultMode: 'focus', length: 'saga' });
     model.answer = () => ({ recommendations: [{...directions[0], genre}, ...directions.slice(1)] });
@@ -58,13 +58,21 @@ test('四种题材的重点模式贯穿推荐、开局、正文、改道和结�
     assert.ok(b.chapterPlan.acts[3].goal.includes(peak), '缺失大纲时高点也要保留流派特色');
     model.answer = p => verdict('replan', { replacement: writeSkeleton(promptSkeleton(p, '重绘候选：'), false),
       audit:{stage:false, goal:true, bottleneck:true}, recap:'离开会场' });
-    await director.decide(b, '离开会场');
+    const redraw = await director.decide(b, '离开会场');
+    const next = transition(b, redraw);
+    assert.ok(next.chapterPlan.acts.at(-1).goal.includes(peak));
+    assert.ok(!redraw.replacement.acts.some(a => a.goal.includes(GENRES[genre].rhythm[0])));
+    assert.match(model.calls.at(-1), /承接当前进展与张力，不重演开场/);
     model.answer = () => ({ flags:[], recap:'已经离开' });
     await director.settleReply(b, '出门。');
     assert.equal(model.calls.length, 4);
     for (const prompt of [...model.calls, buildPrompt(b, s)]) {
       assert.ok(prompt.includes(theme), genre);
       assert.match(prompt, /核心主线/);
+      assert.match(prompt, /题材名只提示创作方向/);
+      if (genre === 'reverie') {
+        assert.doesNotMatch(prompt, /仅限明确成年的角色自愿参与|主题派对|压轴|谢幕|换场体验/);
+      }
     }
     for (const p of model.calls.slice(1, 3)) {
       assert.ok(p.includes(peak));
@@ -83,21 +91,23 @@ test('普通题材搭配重点档时，缺失大纲也能按层数合并亲密�
   assert.equal(normal.chapterPlan.acts[0].goal,outline[0].goal);
   model.answer=chapterAnswer;
   const fallback=await director.start({layers:4,seed:12});
-  assert.match(fallback.chapterPlan.acts[0].goal,/邀约/);
-  assert.match(fallback.chapterPlan.acts[1].goal,/选择.*下一次相见/);
+  assert.match(fallback.chapterPlan.acts[0].goal,/身边小事.*亲密互动/);
+  assert.match(fallback.chapterPlan.acts[1].goal,/日常.*亲密体验/);
+  assert.doesNotMatch(JSON.stringify(fallback.chapterPlan), /邀约|下一次相见/);
 });
 
 test('长短章各自安排戏剧节奏，目标与转折分离', async () => {
   const {director,model,s}=writer();
   for (const [layers, arc] of [
-    [4,'铺垫与发展 → 高潮与收束'], [7,'铺垫与诱因 → 发展与转折 → 高潮与收束'],
-    [10,'铺垫与诱因 → 发展与转折 → 矛盾爆发 → 结局与余波'],
-    [13,'铺垫与诱因 → 发展与投入 → 中段转折 → 矛盾爆发 → 结局与余波'],
+    [4,'承接与发展 → 转折、高点与收束'], [7,'承接与诱因 → 发展与深化 → 高点与收束'],
+    [10,'承接与诱因 → 发展与深化 → 高点与抉择 → 兑现与余韵'],
+    [13,'承接与诱因 → 行动发展 → 转折或深化 → 高点与抉择 → 兑现与余韵'],
   ]) {
     const b = await director.start({layers,seed:12});
     assert.ok(model.calls.at(-1).includes(arc));
     assert.match(model.calls.at(-1), /收束本章核心问题并为下一章/);
-    assert.match(buildPrompt(b,s),/本幕节奏：铺垫/);
+    assert.match(model.calls.at(-1), /紧急局势直接开始.*发现、惊喜、理解或体验深化/);
+    assert.match(buildPrompt(b,s),/本幕节奏：承接/);
     assert.doesNotMatch(buildPrompt(b,s),/幕后甲|幕后乙/);
     assert.doesNotMatch(buildPrompt(b,s,{},'stay'),/本幕节奏/);
   }
@@ -363,6 +373,34 @@ test('四档从推荐、开局、临近填活到正文与结算一致，每步�
     assert.match(model.calls[2], /幕后乙/);
     assert.match(model.calls[3], /planUpdates/);
   }
+});
+
+test('每种题材在 2–5 幕中按顺序覆盖五步，漏写时不丢失题材，现成目标不被覆盖', async () => {
+  for (const {id, rhythm, adult} of Object.values(GENRES)) {
+    const {director,model} = writer({genre:id, adultMode:adult ? 'natural' : 'off'});
+    model.answer = chapterAnswer;
+    for (const layers of [4, 6, 9, 13]) {
+      const board = await director.start({layers, seed:17, genreRule:'只写海边生活'});
+      const {acts} = board.chapterPlan;
+      assert.equal(acts.map(a => a.goal).join('，'), rhythm.join('，'), id);
+      assert.ok(model.calls.at(-1).includes(acts.map(a => a.goal).join(' → ')));
+      assert.doesNotMatch(model.calls.at(-1), /前期从平静日常|矛盾集中爆发/);
+      if (id === 'custom') assert.match(model.calls.at(-1), /只写海边生活.*自定义题材依玩家说明推导各幕/s);
+    }
+  }
+});
+
+test('有铺垫的演出可以照常展开，部分空字段仅补缺失值', async () => {
+  const {director,model} = writer({genre:'reverie', adultMode:'natural'});
+  model.answer = p => ({...chapterAnswer(p), outline:[
+    {goal:'按约参加港口演出',turn:''}, {goal:' ',turn:'大雨改变了演出的安排'},
+  ]});
+  const b = await director.start({layers:5, seed:6, theme:'我已约好参加港口演出'});
+  assert.match(model.calls[0], /主题偏好：我已约好参加港口演出/);
+  assert.equal(b.chapterPlan.acts[0].goal,'按约参加港口演出');
+  assert.ok(b.chapterPlan.acts[0].turn);
+  assert.match(b.chapterPlan.acts[1].goal,/实际后果与余韵/);
+  assert.equal(b.chapterPlan.acts[1].turn,'大雨改变了演出的安排');
 });
 
 test('分幕覆盖 4–20 层，短篇合并，模型缺漏时仍有可用大纲且保留迷雾', async () => {

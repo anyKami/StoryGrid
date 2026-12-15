@@ -26,7 +26,7 @@ import {
   validateBoardGraph,
 } from './board.js';
 
-import { actRanges, reconcileScene, reviseFuture, writeActs } from './chapter-plan.js';
+import { actGuides, actRanges, reconcileScene, reviseFuture, writeActs } from './chapter-plan.js';
 
 const requiredDecision = ['route', 'audit', 'flags', 'details', 'choices'];
 const routeFields = {
@@ -284,7 +284,7 @@ function replaceFuture(b, r) {
     const end = Math.max(...part.nodes.map(n => n.layer)) + 1;
     const past = (b.chapterPlan?.acts ?? []).filter(a => a.from <= here)
       .map(a => ({ ...a, to: Math.min(here, a.to) }));
-    const future = part.acts ?? writeActs(actRanges(here + 1, end));
+    const future = part.acts ?? writeActs(actGuides(actRanges(here + 1, end), b, b.adultMode));
     validateActs(future, here + 1, end);
     b.chapterPlan = { ...b.chapterPlan, acts: [...past, ...future] };
   }

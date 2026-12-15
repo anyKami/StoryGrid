@@ -160,6 +160,7 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
   const control = name => byText(name).parentNode.children[1];
   assert.equal(control('API 配置').value, '默认配置');
   assert.equal(control('API 地址').value, legacy.url);
+  assert.equal(control('通过酒馆后端转发请求').checked, false);
   assert.ok(byText('删除配置').disabled);
   saveNamedConfig(byText,control,'新建配置','  备用  ');
   assert.equal(saved.apiConfigName,'备用');
@@ -167,6 +168,9 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
   change(control('API 地址'),'https://two.test/v1');
   change(control('API Key（保存在酒馆扩展设置中）'),'key-two');
   change(control('模型名'),'two');
+  const relay = control('通过酒馆后端转发请求');
+  relay.checked = true;
+  relay.dispatchEvent(new Event('change'));
   change(control('温度'),1.2);
   change(control('最大输出 Token'),777);
   change(control('超时（秒）'),99);
@@ -175,6 +179,7 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
   change(control('结构与风格补充'),'这是全局设置');
   change(control('API 配置'),'默认配置');
   for (const [k,v] of Object.entries(legacy)) assert.equal(saved[k],v,k);
+  assert.equal(saved.viaTavern, false);
   assert.equal(saved.notes,'这是全局设置');
   await requestJSON(ctx, saved, '裁判任务', async (url, init) => {
     assert.equal(String(url), 'https://one.test/v1/chat/completions');
@@ -192,6 +197,19 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
   assert.equal(saved.key,'key-two');
   assert.equal(saved.model,'two');
   assert.equal(saved.customParams,'{"top_p":0.5}');
+  assert.equal(saved.viaTavern, true);
+  assert.equal(control('通过酒馆后端转发请求').checked, true);
+  ctx.getRequestHeaders = () => ({'X-CSRF-Token':'session'});
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(url, '/api/backends/chat-completions/status');
+    assert.deepEqual(opts.headers, ctx.getRequestHeaders());
+    assert.equal(JSON.parse(opts.body).custom_url, saved.url);
+    return Response.json({data:[{id:'via-host'}]});
+  });
+  byText('读取模型').click();
+  await new Promise(setImmediate);
+  assert.ok(byText('已读取 1 个模型'));
+  assert.ok(byText('via-host'));
   assert.deepEqual([saved.temperature,saved.tokens,saved.timeout,saved.chatPreset],[1.2,777,99,'@current']);
   assert.equal(control('API Key（保存在酒馆扩展设置中）').type,'password');
   assert.equal(control('API 配置').children.some(x=>x.textContent.includes('key-')),false);
@@ -244,6 +262,25 @@ test('API 配置切换中止旧模型列表，旧结果不写入新配置',async
   await new Promise(setImmediate);
   assert.equal(byText('old-model'),undefined);
   assert.ok(control('可用模型').disabled);
+});
+
+test('切换酒馆转发中止在途的直连模型读取并丢弃旧结果', async t => {
+  let resolve, signal;
+  const {map, byText, control, settings} = setup(t, (_, current) => {
+    signal = current;
+    return new Promise(done => { resolve = done; });
+  });
+  map.open('settings');
+  byText('读取模型').click();
+  const toggle = control('通过酒馆后端转发请求');
+  toggle.checked = true;
+  toggle.dispatchEvent(new Event('change'));
+  assert.ok(signal.aborted);
+  resolve(['old-model']);
+  await new Promise(setImmediate);
+  assert.ok(control('可用模型').disabled);
+  assert.equal(byText('old-model'), undefined);
+  assert.equal(settings.viaTavern, true);
 });
 
 test('自定义 API 可读取模型、下拉保存，修改地址会清除旧列表', async (t) => {
@@ -2744,6 +2781,9 @@ test('正文重生成和裁判配置更新使推荐缓存失效，界面设置�
   s.narrativeMode = 'detailed';
   await reopen();
   assert.ok(byText('码头旧友7'));
+  s.viaTavern = true;
+  await reopen();
+  assert.ok(byText('码头旧友8'));
 });
 
 test('推演时禁用章节继承，失败后立即移除过时推荐并恢复复选框', async (t) => {

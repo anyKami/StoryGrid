@@ -112,6 +112,86 @@ test('单对象 JSON，主连接、Profile 与独立兼容端点', async () => {
     /401/,
   );
 });
+test('酒馆转发走同源 status 和 generate，模型、测试和裁判共用独立配置', async t => {
+  const old = globalThis.document;
+  globalThis.document = {baseURI:'https://tavern.test/st/'};
+  t.after(() => { if (old === undefined) delete globalThis.document; else globalThis.document = old; });
+  const ctx = {getRequestHeaders: () => ({'Content-Type':'application/json','X-CSRF-Token':'session'})};
+  const s = {...DEFAULTS, mode:'custom', viaTavern:true, url:' http://gateway.test:8787/v1/chat/completions/ ',
+    key:' demo-key ', model:' mock ', temperature:0, chatPreset:'', customParams:'{'};
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.method, 'POST');
+    assert.equal(opts.mode, 'same-origin');
+    assert.equal(opts.credentials, 'same-origin');
+    assert.equal(opts.redirect, 'error');
+    assert.ok(opts.signal instanceof AbortSignal);
+    assert.deepEqual(opts.headers, ctx.getRequestHeaders());
+    const body = JSON.parse(opts.body);
+    assert.equal(body.custom_url, 'http://gateway.test:8787/v1');
+    assert.equal(body.chat_completion_source, 'custom');
+    assert.ok(body.secret_id);
+    assert.deepEqual(JSON.parse(body.custom_include_headers), {Authorization:'Bearer demo-key'});
+    assert.equal(url, 'https://tavern.test/st/api/backends/chat-completions/' + (calls.length ? 'generate' : 'status'));
+    calls.push(body);
+    return Response.json(body.messages ? {choices:[{message:{content:'{"ok":true}'}}]} :
+      {data:[{id:'z'},{id:'a'},{id:'z'}]});
+  });
+  assert.deepEqual(await listModels(s, undefined, fetch, ctx), ['a','z']);
+  assert.ok(!('custom_include_body' in calls[0]));
+  const extra = {top_p:0.95, enable_thinking:false, nested:{stop:['end']}, custom_url:'ignored'};
+  s.customParams = JSON.stringify(extra);
+  await testConnection(ctx, s);
+  assert.match(calls[1].messages[0].content, /"ok":true/);
+  assert.ok(!('max_tokens' in calls[1]));
+  s.tokens = 256;
+  assert.deepEqual(await requestJSON(ctx, s, '裁判任务'), {ok:true});
+  assert.deepEqual(calls[2].messages, [{role:'user',content:'裁判任务'}]);
+  assert.equal(calls[2].max_tokens, 256);
+  for (const body of calls.slice(1)) {
+    assert.deepEqual(JSON.parse(body.custom_include_body), extra);
+    assert.deepEqual([body.model, body.stream, body.temperature], ['mock', false, 0]);
+  }
+  assert.equal(calls.length, 3);
+});
+
+test('转发保留空密钥，酒馆返回 HTTP 200 错误时正确提示且不回退直连', async () => {
+  const ctx = {getRequestHeaders:()=>({'Content-Type':'application/json'})};
+  const s = {...DEFAULTS, mode:'custom', viaTavern:true, url:'http://model.test/v1/models', model:'m', chatPreset:''};
+  let calls = 0;
+  const send = async (url, opts) => {
+    calls++;
+    assert.match(url, /^\/api\/backends\/chat-completions\//);
+    const body = JSON.parse(opts.body);
+    assert.equal(body.custom_url,'http://model.test/v1');
+    assert.deepEqual(JSON.parse(body.custom_include_headers), {Authorization:''});
+    return Response.json(body.messages ? {error:{message:'Bad Request'}} : {error:true,data:{data:[]}});
+  };
+  await assert.rejects(listModels(s, undefined, send, ctx), /读取模型列表.*酒馆后端转发失败/);
+  await assert.rejects(requestJSON(ctx, s, '生成', send), /酒馆后端转发失败.*Bad Request/);
+  await assert.rejects(requestJSON({}, s, '生成', send), /转发请求头/);
+  await assert.rejects(listModels({...s,url:s.url+'?key=123'}, undefined, send, ctx), /查询参数/);
+  await assert.rejects(requestJSON(ctx, {...s,customParams:'{"stream":true}'}, '生成', send), /不能覆盖 stream/);
+  assert.equal(calls, 2);
+});
+
+test('取消转发时中止酒馆请求，主连接与 Profile 不受开关影响', async () => {
+  const ctx = {getRequestHeaders:()=>({})};
+  const s = {...DEFAULTS, viaTavern:true, mode:'custom', model:'m', url:'http://model.test', chatPreset:''};
+  const controller = new AbortController();
+  let pending;
+  const task = requestJSON(ctx, s, '任务', (_url, opts) => {
+    pending = opts.signal;
+    return new Promise(() => {});
+  }, controller.signal);
+  controller.abort();
+  await assert.rejects(task, {name:'AbortError'});
+  assert.ok(pending.aborted);
+  assert.deepEqual(await requestJSON(mainConnection(text => text), {...s, mode:'main'}, '{}'), {});
+  const profile = {ConnectionManagerRequestService:{sendRequest:async ()=>'{}'}};
+  assert.deepEqual(await requestJSON(profile, {...s,mode:'profile',profile:'p'}, '{}'), {});
+});
+
 test('独立 API 的额外参数仅合并到测试连接和正式裁判请求，留空与旧配置一致', async t => {
   const s = { ...DEFAULTS, mode: 'custom', chatPreset: '', model: 'mock', url: 'https://example.test/v1' };
   const bodies = [];

@@ -1,5 +1,5 @@
 import { check, object } from './types.js';
-import { requestMain } from './main-request.js';
+import { requestMain, resolveHostModule } from './main-request.js';
 import { withChatPreset } from './presets.js';
 
 function decode(text, message = '裁判未返回单个合法 JSON 对象') {
@@ -181,6 +181,56 @@ async function checkResponse(response, label) {
   throw new Error(label + ' HTTP ' + response.status + (detail ? '：' + detail.slice(0, 160) : ''));
 }
 
+// Both transports use the same upstream fields. Only the Tavern receives its
+// session headers; custom_include_* are JSON (also valid YAML) for the upstream.
+async function customRequest(ctx, s, fetcher, signal, generation) {
+  const resource = generation ? 'chat/completions' : 'models';
+  const url = endpoint(s.url.trim(), resource);
+  const key = s.key?.trim();
+  const extra = generation ? parseCustomParams(s.customParams) : {};
+  const label = generation ? '逻辑接口' : '读取模型列表失败';
+  if (!s.viaTavern) {
+    const response = await fetcher(url, {
+      method: generation ? 'POST' : 'GET', signal, credentials: 'omit',
+      headers: {
+        ...(generation && { 'Content-Type': 'application/json' }),
+        ...(key && { Authorization: 'Bearer ' + key }),
+      },
+      ...(generation && { body: JSON.stringify({ ...extra, ...generation }) }),
+    });
+    await checkResponse(response, label);
+    return response.json();
+  }
+
+  check(typeof ctx?.getRequestHeaders === 'function', '当前酒馆无法提供转发请求头，请刷新酒馆或改用直连');
+  // The host appends the resource after custom_url, including after any query.
+  check(!url.includes('?'), '酒馆后端转发不支持带查询参数的 API 地址，请使用基础地址或关闭转发');
+  check(!/[\r\n]/.test(key ?? ''), '请检查 API Key 中的换行');
+  const path = '/api/backends/chat-completions/' + (generation ? 'generate' : 'status');
+  const response = await fetcher(resolveHostModule(path), {
+    method: 'POST', signal, mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+    headers: ctx.getRequestHeaders(),
+    body: JSON.stringify({
+      chat_completion_source: 'custom',
+      custom_url: url.slice(0, -(resource.length + 1)),
+      // Never select the active Custom secret, even for a keyless local model.
+      secret_id: 'storygrid-no-host-secret',
+      custom_include_headers: JSON.stringify({ Authorization: key ? 'Bearer ' + key : '' }),
+      ...generation,
+      ...(generation && Object.keys(extra).length && { custom_include_body: JSON.stringify(extra) }),
+    }),
+  });
+  await checkResponse(response, label + '（酒馆后端转发）');
+  const result = await response.json();
+  // SillyTavern can report upstream failures inside an HTTP 200 envelope.
+  if (result?.error) {
+    const detail = result.error.message || (typeof result.error === 'string' && result.error);
+    throw new Error(label + '（酒馆后端转发失败）：' + (detail
+      ? String(detail).slice(0, 160) : '请检查 API 地址、密钥及酒馆服务器到接口的连通性'));
+  }
+  return result;
+}
+
 // Retain a bounded preview only while the parsed response is being validated.
 const rawResponses = new WeakMap();
 export function responsePreview(answer) {
@@ -219,29 +269,15 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
       );
       return typeof response === 'string' ? response : response?.content;
     }
-    const url = s.url?.trim();
-    const key = s.key?.trim();
     const model = s.model?.trim();
-    check(s.mode === 'custom' && url && model, '请填写 API 地址和模型名');
-    const response = await fetcher(endpoint(url), {
-      method: 'POST',
-      signal: requestSignal,
-      credentials: 'omit',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(key ? { Authorization: 'Bearer ' + key } : {}),
-      },
-      body: JSON.stringify({
-        ...parseCustomParams(s.customParams),
-        model,
-        temperature,
-        ...(tokens > 0 ? { max_tokens: tokens } : {}),
-        stream: false,
-        messages: [{ role: 'user', content: requestPrompt }],
-      }),
+    check(s.mode === 'custom' && s.url?.trim() && model, '请填写 API 地址和模型名');
+    const result = await customRequest(ctx, s, fetcher, requestSignal, {
+      model, temperature,
+      ...(tokens > 0 ? { max_tokens: tokens } : {}),
+      stream: false,
+      messages: [{ role: 'user', content: requestPrompt }],
     });
-    await checkResponse(response, '逻辑接口');
-    const choice = (await response.json()).choices?.[0];
+    const choice = result?.choices?.[0];
     finishReason = choice?.finish_reason;
     return choice?.message?.content;
   }
@@ -258,22 +294,12 @@ export async function requestJSON(ctx, s, prompt, fetcher = globalThis.fetch, si
     throw failure;
   }
 }
-export async function listModels(s, signal, fetcher = globalThis.fetch) {
-  const url = s.url?.trim();
-  const key = s.key?.trim();
-  check(url, '请先填写 API 地址');
+export async function listModels(s, signal, fetcher = globalThis.fetch, ctx) {
+  check(s.url?.trim(), '请先填写 API 地址');
   const timeout = Number(s.timeout);
   check(Number.isFinite(timeout) && timeout >= 1 && timeout <= 600, '请检查超时设置');
-  const modelsUrl = endpoint(url, 'models');
   return withDeadline(async (requestSignal) => {
-    const response = await fetcher(modelsUrl, {
-      method: 'GET',
-      signal: requestSignal,
-      credentials: 'omit',
-      headers: key ? { Authorization: 'Bearer ' + key } : {},
-    });
-    await checkResponse(response, '读取模型列表失败');
-    const { data } = (await response.json()) ?? {};
+    const { data } = (await customRequest(ctx, s, fetcher, requestSignal)) ?? {};
     check(Array.isArray(data), '模型列表格式无效');
     const ids = data.map((model) => model?.id).filter((id) => typeof id === 'string' && id.trim());
     check(ids.length > 0, '接口没有返回可选模型');

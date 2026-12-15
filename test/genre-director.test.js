@@ -781,6 +781,36 @@ test('远景多写剧本与行动时只取标题和匹配的风味，冲突风�
   }
 });
 
+test('同一隐藏终点允许成功、落空或重大失败，正文、结算与回放均承接实际结果', async () => {
+  const { director, model, settings } = directorMock();
+  const start = fixture();
+  const approach = verdict('skip', {target:'inn', recap:'抵达驿站',
+    details:['inn','beacon','cove'].map(detail), flags:[{id:'key',kind:'hidden_key',text:'铜钥匙'}]});
+  const b = transition(prepareBoard(start), approach);
+  const selected = routes(b).find(edge => edge.to === 'cove');
+  for (const [tone, summary] of [
+    ['complete','取回了账本。'], ['bittersweet','没找到原件，只带回一页抄本。'], ['turbulent','抢救账本失败，舱室已被淹没。'],
+  ]) {
+    const outcome = {tone, summary, payoffs:['铜钥匙打开了舱门。']};
+    model.answer = () => verdict('align', {target:'cove', recap:'进入沉船。', outcome});
+    const decision = await director.decide(b, selected.actionPrompt, selected);
+    assert.match(model.prompts.at(-1), /隐藏终点也可能失败.*钥匙只保证准入.*失败、意外收获或复杂得失/s);
+    const end = transition(b, decision);
+    assert.equal(end.currentNodeId, 'cove');
+    assert.equal(end.status, 'completed');
+    assert.ok(buildPrompt(end, settings).includes(summary));
+    model.answer = () => ({flags:[], recap:summary});
+    const result = await director.settleReply(end, summary);
+    assert.match(model.prompts.at(-1), /只记正文实际呈现的成败/);
+    const msg = {mes:summary};
+    append(msg, {kind:'start',id:'s',board:start});
+    append(msg, {kind:'turn',id:'t',base:'s',decision:approach});
+    append(msg, {kind:'turn',id:'e',base:'t',decision});
+    append(msg, {kind:'settle',id:'f',base:'e',text:summary,result});
+    assert.deepEqual(replay([msg]).board.outcome, outcome);
+  }
+});
+
 test('已填活终点无快路，锁定路线和自由输入均交由裁判判定成色及因果', async () => {
   const { director, model } = directorMock();
   const b = transition(prepareBoard(fixture()), advance());
@@ -899,6 +929,36 @@ test('推荐随本章档位过滤题材，关闭时上章的成人题材也不�
   await assert.rejects(director.recommend({ adultMode: 'off' }), /候选流派/);
   assert.doesNotMatch(model.prompts.at(-1), /成人向|秘密情缘|欲望交织|调教游戏|极乐剧场/);
   await assert.rejects(director.start({ genre: 'secret', adultMode: 'off' }), /请先开启/);
+});
+
+test('无大纲的旧版成人题材重绘续接原流派，面板与正文不会退回开篇', async () => {
+  const {director, model} = directorMock();
+  model.answer = redrawAnswer;
+  for (const genre of ['chemistry','reverie']) {
+    const original = {...fixture(), genre, adultMode:'focus'};
+    const b = prepareBoard(original);
+    const legacy = getGenre(b);
+    const decision = await director.decide(b, '换条路线。');
+    const next = transition(b, decision);
+    const prompt = model.prompts.at(-1);
+    assert.ok(prompt.includes(legacy.name));
+    assert.doesNotMatch(prompt, /调教游戏|极乐剧场|NSFW/);
+    assert.match(prompt, /戏剧节奏：发展与深化 → 高点与收束/);
+    assert.equal(next.chapterPlan.acts.map(a => a.goal).join('，'), legacy.rhythm.slice(1).join('，'));
+    const target = routes(next)[0].to;
+    const exits = outgoing(next, target);
+    const moved = transition(next, verdict('align', {
+      target, recap:'启程',
+      details:[target, ...new Set(exits.map(e => e.to))].map(detail),
+      choices:exits.map(e => ({id:e.id,actionTitle:'沿河前进',actionPrompt:'我沿河前进。'})),
+    }));
+    assert.match(buildPrompt(moved), /本幕节奏：发展与深化/);
+    const msg = {};
+    append(msg, {kind:'start',id:'s',board:original});
+    append(msg, {kind:'turn',id:'t',base:'s',decision});
+    assert.deepEqual(replay([msg]).board.chapterPlan, next.chapterPlan);
+    assert.equal(original.chapterPlan, undefined);
+  }
 });
 
 test('成人向随棋盘回放并穿过重绘、结算与正文，旧档不读取新默认', async () => {

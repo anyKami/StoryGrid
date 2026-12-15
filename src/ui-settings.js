@@ -104,7 +104,7 @@ export function promptBookPanel(bookStatus, refreshBook) {
 
 // The selected configuration stays in the existing flat settings. Only inactive
 // configurations need a separate copy, so ordinary field edits still autosave.
-const apiFields = ['apiConfigName', 'mode', 'profile', 'url', 'key', 'model', 'customParams',
+const apiFields = ['apiConfigName', 'mode', 'profile', 'url', 'key', 'model', 'customParams', 'viaTavern',
   'temperature', 'timeout', 'tokens', 'chatPreset'];
 
 function apiConfig(source) {
@@ -247,6 +247,8 @@ export function renderSettings(container, s, actions) {
   if (s.mode === 'custom') {
     const url = add(link, 'url', 'API 地址', 'url', { placeholder: 'https://…/v1' });
     const key = add(link, 'key', 'API Key（保存在酒馆扩展设置中）', 'password', { autocomplete: 'off' });
+    const relay = add(link, 'viaTavern', '通过酒馆后端转发请求', 'checkbox');
+    link.append(el('small', null, '浏览器跨域报错时可开启。模型列表、测试和裁判请求将经酒馆服务器发送，密钥也会交给该服务器。请确认服务器可信且能访问 API 地址。'));
     const picker = field('可用模型', 'select', '', { items: {} });
     const model = field('模型名', 'text', s.model, { placeholder: '也可手动填写' });
     const status = el('small', 'model-status');
@@ -302,16 +304,19 @@ export function renderSettings(container, s, actions) {
         }
       }
     });
-    for (const control of [url, key]) {
-      control.addEventListener('input', () => {
-        request?.abort();
-        request = null;
-        load.disabled = false;
-        status.textContent = '';
-        ids = [];
-        updatePicker();
-      });
+    function clearModels() {
+      request?.abort();
+      request = null;
+      load.disabled = false;
+      status.textContent = '';
+      ids = [];
+      updatePicker();
     }
+    for (const control of [url, key]) control.addEventListener('input', clearModels);
+    relay.addEventListener('change', () => {
+      actions.cancelTest?.();
+      clearModels();
+    });
     const modelActions = el('div', 'model-actions');
     modelActions.append(load, status);
     link.append(modelActions, picker.wrap, model.wrap);

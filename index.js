@@ -64,7 +64,7 @@ function containsWrite(file, { index, swipe, id, rosterLocation, branchId }) {
     record.ops?.some(op => op.id === id);
 }
 
-export function mount({ context, director: substitute, connectionTest, loadModels = listModels }) {
+export function mount({ context, director: substitute, connectionTest, loadModels }) {
   const ctx = context();
   const hostSettings = ctx.extensionSettings;
   hostSettings.storyGrid = {
@@ -328,7 +328,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
     return JSON.stringify([
       chatId, chat.length, chat.at(-1)?.swipe_id ?? 0, state().revision, recommendRevision,
-      s.apiConfigName, s.mode, customUrl, s.mode === 'custom' ? s.customParams : undefined, s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode, s.length,
+      s.apiConfigName, s.mode, customUrl, s.mode === 'custom' ? [s.customParams, s.viaTavern] : undefined,
+      s.profile, s.model, s.chatPreset, s.character, s.lore, s.nativeLoreScan, s.recent, s.chars, s.narrativeMode, s.length,
     ]);
   }
   async function recommend(options, signal) {
@@ -817,7 +818,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         refreshBook: () => coopAction({type:'refreshBook'}),
         profiles: () => hostSettings.connectionManager?.profiles ?? [],
         chatPresets: () => chatPresetList(context()),
-        loadModels,
+        loadModels: loadModels ?? ((config, signal) => listModels(config, signal, globalThis.fetch, context())),
         cancelTest: () => probe?.abort(),
         test: async () => {
           probe?.abort();
