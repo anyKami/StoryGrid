@@ -171,7 +171,7 @@ function apiConfigPicker(s, refresh, saveCurrent) {
   return box;
 }
 
-export function renderSettings(container, s, actions) {
+export function renderSettings(container, s, actions, active = '常规') {
   const { save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }), bookStatus, refreshBook } = actions;
   container.replaceChildren();
   let request = null;
@@ -179,12 +179,12 @@ export function renderSettings(container, s, actions) {
     request?.abort();
     actions.cancelTest?.();
     save();
-    renderSettings(container, s, actions);
+    renderSettings(container, s, actions, active);
   }
   function group(title) {
     const g = el('fieldset', 'settings-group');
     g.append(el('legend', null, title));
-    container.append(g);
+
     return g;
   }
   function add(g, key, label, kind, options = {}) {
@@ -213,13 +213,15 @@ export function renderSettings(container, s, actions) {
     });
     return control;
   }
+  const general = group('运行与结算');
+  add(general, 'enabled', '启用剧情棋盘', 'checkbox');
+  add(general, 'postTurn', '回复后自动结算线索与隐藏路线', 'checkbox');
+  add(general, 'repairWriting', '裁判漏写格子或行动时自动补写', 'checkbox');
+  general.append(el('small', null, '默认关闭。沿路线移动、跳格或重推时，仅补写缺失文本，最多额外请求一次。'));
+  add(general, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
+  general.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
+
   const link = group('逻辑裁判');
-  add(link, 'enabled', '启用剧情棋盘', 'checkbox');
-  add(link, 'postTurn', '回复后自动结算线索与隐藏路线', 'checkbox');
-  add(link, 'repairWriting', '裁判漏写格子或行动时自动补写', 'checkbox');
-  link.append(el('small', null, '默认关闭。沿路线移动、跳格或重推时，仅补写缺失文本，最多额外请求一次。'));
-  add(link, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
-  link.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
   let validateParams, paramsInput;
   link.append(apiConfigPicker(s, refreshConnection, () => {
     if (validateParams && !validateParams()) {
@@ -447,8 +449,7 @@ export function renderSettings(container, s, actions) {
       save();
     }),
   );
-  container.append(promptBookPanel(bookStatus, refreshBook));
-  const chapter = group('副本与上下文');
+  const chapter = group('副本设置');
   add(chapter, 'recommendChapters', '开启新副本时推荐 3 条剧情方向（多 1 次轻量请求）', 'checkbox');
   add(chapter, 'actionMode', '点击行动选项后', 'select', {
     items: { send: '直接发送', draft: '填入输入框，手动发送' },
@@ -465,15 +466,42 @@ export function renderSettings(container, s, actions) {
       save();
     });
   }
-  add(chapter, 'character', '读取角色卡', 'checkbox');
-  add(chapter, 'lore', '读取激活的世界书', 'checkbox');
-  add(chapter, 'nativeLoreScan', '使用酒馆原生世界书扫描（高级）', 'checkbox');
-  chapter.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。仅提供扫描接口且无法加载酒馆模块的适配器仍会调用适配器扫描。'));
-  add(chapter, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
-  add(chapter, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
+
+  const context = group('上下文读取');
+  add(context, 'character', '读取角色卡', 'checkbox');
+  add(context, 'lore', '读取激活的世界书', 'checkbox');
+  add(context, 'nativeLoreScan', '使用酒馆原生世界书扫描（高级）', 'checkbox');
+  context.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。仅提供扫描接口且无法加载酒馆模块的适配器仍会调用适配器扫描。'));
+  add(context, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
+  add(context, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
 
   const display = group('界面显示');
   add(display, 'floatingMap', '显示悬浮路线图', 'checkbox');
   add(display, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(display, 'checkColor', '勾选框选中底色', 'select', { items: CHECK_COLORS });
+
+  const tabs = el('div', 'settings-tabs');
+  tabs.setAttribute('role', 'group');
+  tabs.setAttribute('aria-label', '设置分类');
+  const pages = [
+    ['常规', general, display],
+    ['API 连接', link],
+    ['剧情导演', writing],
+    ['副本', chapter],
+    ['上下文', context],
+    ['世界书', promptBookPanel(bookStatus, refreshBook)],
+  ];
+  function select(name) {
+    active = name;
+    pages.forEach(([label, ...groups], i) => {
+      tabs.children[i].setAttribute('aria-pressed', String(label === active));
+      for (const group of groups) group.hidden = label !== active;
+    });
+  }
+  container.append(tabs);
+  for (const [name, ...groups] of pages) {
+    tabs.append(button(name, () => select(name), 'tab'));
+    container.append(...groups);
+  }
+  select(active);
 }

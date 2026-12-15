@@ -566,8 +566,57 @@
 .sg-log summary {
   cursor: pointer;
 }
-.sg-log p,
-.sg-act-row {
+.sg-outline {
+  margin-bottom: 12px;
+  border: 1px solid color-mix(in srgb, var(--sg-accent) 70%, transparent);
+  border-radius: 10px;
+}
+.sg-outline > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 12px;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--sg-accent) 15%, var(--sg-paper));
+  color: var(--sg-ink);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.sg-outline > summary::-webkit-details-marker {
+  display: none;
+}
+.sg-outline > summary::before {
+  content: '';
+  width: 12px;
+  height: 17px;
+  background: var(--sg-accent);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+}
+.sg-outline > summary::after {
+  content: '展开 ▾';
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  color: var(--sg-paper);
+  background: var(--sg-ink);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.sg-outline[open] > summary::after {
+  content: '收起 ▴';
+}
+.sg-outline > summary:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--sg-accent) 25%, var(--sg-paper));
+}
+.sg-outline > :is(p, .sg-act-row) {
+  margin: 10px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.sg-log p {
   font-size: 13px;
   margin: 7px 0;
 }
@@ -658,6 +707,24 @@
 .sg-text-button {
   border: 0;
   font-size: 12px;
+}
+.sg-settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.sg-settings-tabs .sg-tab {
+  padding: 8px 2px;
+  font-size: 14px;
+}
+@media (max-width: 680px) {
+  .sg-settings-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.sg-settings-group[hidden] {
+  display: none;
 }
 .sg-settings-group {
   min-width: 0;

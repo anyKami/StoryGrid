@@ -34,6 +34,30 @@ function change(control, value) {
   control.dispatchEvent(new Event('change'));
 }
 
+test('设置分类只显示当前页，切页保留输入，切换连接方式后留在 API 页', t => {
+  const { map, find, control, byText } = setup(t);
+  map.open('settings');
+  const tabs = () => find(e => e.className === 'sg-settings-tabs').children;
+  const visible = () => document.querySelectorAll('.sg-settings-group').filter(g => !g.hidden);
+  assert.deepEqual(tabs().map(b => b.textContent), ['常规', 'API 连接', '剧情导演', '副本', '上下文', '世界书']);
+  assert.equal(visible().length, 2);
+  for (const tab of tabs().slice(1)) {
+    tab.click();
+    assert.equal(tab['aria-pressed'], 'true');
+    assert.equal(visible().length, 1);
+  }
+  assert.ok([...visible()[0].descendants()].includes(byText('刷新提示词世界书')));
+  tabs()[1].click();
+  byText('新建配置').click();
+  control('配置名称').value = '备用';
+  tabs()[2].click();
+  tabs()[1].click();
+  assert.equal(control('配置名称').value, '备用');
+  change(control('连接方式'), 'main');
+  assert.equal(tabs()[1]['aria-pressed'], 'true');
+  assert.ok([...visible()[0].descendants()].includes(control('连接方式')));
+});
+
 test('逻辑裁判预设下拉默认选择神谕，支持跟随酒馆、指定预设和关闭', (t) => {
   const { body, find } = installDOM(t);
   const settings = { ...DEFAULTS };

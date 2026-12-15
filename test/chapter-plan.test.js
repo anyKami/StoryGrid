@@ -615,6 +615,8 @@ test('真实挂载的大纲面板默认折叠且不输出幕后内容，保存�
   const byText = text => find(e => e.textContent === text);
   app.map.open();
   const panel = byText('章节大纲 · 阶段目标').parentNode;
+  assert.equal(panel.className, 'sg-outline');
+  assert.equal(panel.children[0].tagName, 'SUMMARY');
   assert.ok(!panel.open);
   assert.equal([...body.descendants()].filter(e => e.textContent === '调整目标').length, 1);
   assert.doesNotMatch([...panel.descendants()].map(e => e.textContent).join(''), /幕后|希望和解|沉船密约/);

@@ -852,7 +852,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   }
   let outlineView;
   function outlinePanel(board, revision, editable, chat) {
-    const panel = el('details', 'log');
+    const panel = el('details', 'outline');
     panel.open = Boolean(outlineView?.panel.open);
     const view = { panel, revision, boardId: board.id, editing: 0 };
     outlineView = view;
