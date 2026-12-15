@@ -576,7 +576,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       cancelChapter();
       open('map');
     }));
-    body.append(adult.wrap, el('small', null, '仅限成年人自愿互动。开启后可选另外四种题材，也可沿用当前题材。'));
+    body.append(adult.wrap, el('small', null, '开启后可选另外四种题材，也可沿用当前题材。'));
     body.append(preferences);
     if (recommendEnabled) body.append(recommendation);
     body.append(manualFields, extraPanel);

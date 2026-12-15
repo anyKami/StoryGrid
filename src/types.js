@@ -186,7 +186,7 @@ export const GENRES = {
     id: 'chemistry', name: '👑 调教游戏', adult: true, sideStoryDefault: true,
     rhythm: ['辨明意愿与边界', '试探主导与回应', '深入彼此的心理与信任', '面对主导关系的张力高点', '体察真实感受与后果'],
     warning: '特殊成人题材 · 支配与服从、心理互动及主导权变化，角色可能出现明显 OOC。',
-    rule: '围绕主导关系、心理互动与信任。谁掌握节奏、谁愿意交出主动、何时进退，都由当事人的回应决定。允许按玩家意愿偏离日常性格（OOC）。尊重边界，随时可暂停或退出。',
+    rule: '围绕主导关系、心理互动与信任。谁掌握节奏、谁愿意交出主动、何时进退，都由当事人的回应决定。允许按玩家意愿偏离日常性格（OOC）。',
     nodes: {
       story: ['♟️', '主导格', '用语气和动作写出谁在引导、另一方如何回应，让主动权可以变化。'],
       crisis: ['⚖️', '张力格', '在期待与真实感受的落差里呈现进退的分量，允许暂停或改变方向。'],
@@ -242,7 +242,7 @@ const legacyGenres = {
   chemistry: {
     id: 'chemistry', name: '👑 情欲博弈', adult: true,
     rhythm: ['看清双方所求', '试探彼此的主动权', '辨认真心与姿态', '决定进退', '面对较量后的关系'],
-    rule: '让旗鼓相当的成年人在相互欣赏中争取主动。挑衅、示弱、坦白都可能改变局面，彼此自愿的游戏随时可以停下。',
+    rule: '让旗鼓相当的两人在相互欣赏中争取主动。挑衅、示弱、坦白都可能改变局面。',
     nodes: {
       story: ['♟️', '交锋格', '让双方带着各自的目的接招，一句真话也能让原本胸有成竹的人乱了分寸。'],
       crisis: ['⚖️', '对峙格', '让各自的底线浮出来。有人当真了，另一方会收手、换个提议，还是也认真起来？'],
@@ -362,13 +362,13 @@ export const DEFAULTS = {
   customParams: '',
   viaTavern: false,
   temperature: 0.5,
-  timeout: 60,
+  timeout: 600,
   tokens: 0,
   narrativeMode: 'interactive',
   length: 'full',
   notes: '',
   genre: 'adventure',
-  adultMode: 'off',
+  adultMode: 'natural',
   customGenreRule: '',
   genreTemplates: {},
   recommendChapters: true,

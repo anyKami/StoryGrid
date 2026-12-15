@@ -98,7 +98,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     '【故事题材与风格红线】',
     genreGuidance(b, b.genreRule),
     b.sideStory && '独立番外。角色反差和临时约定仅限本章，不改变正篇身份与长期关系。',
-    adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle, b)),
+    adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle)),
     proseGuidance(settings),
     '【本楼节奏与篇幅要求】',
     pacing(settings, staying || coopInProgress(n)) + (settings.notes ?? ''),

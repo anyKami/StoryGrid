@@ -30,7 +30,7 @@ function chapterInstructions(board, entries) {
     genreGuidance(board, genreRule),
     sideStory && '独立番外，临时身份与变化仅限本章，保留退出空间，不改变正篇或 Coop 关系。',
     adultMode === 'focus' && '让欲望、亲密体验与选择后果在可见目标、路线和不同终点中直接可辨。若抽掉亲密线仍能原样成立，就重想核心事件。仅规划机会，未发生的事不可结算为事实。',
-    adultGuidance(adultMode, promptText(entries, 'sg_adult_style'), board),
+    adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
     '本章终点：' + getGenre(board).ending,
     'type 使用英文键。节点、路线行动、伏笔及代价均按本章题材演绎。',
     '格子类型：' + Object.keys(TYPES).map((key) => key + '=' + getNodeMeta(key, board)[1]).join('、'),
@@ -626,7 +626,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const requiresRelationship = targetRank === rankPlan - 1;
       const intimacy = entries => adultEnabled(adultMode) && [
         genre && genreTone(genre, genreRule),
-        adultGuidance(adultMode, promptText(entries, 'sg_adult_style'), genre),
+        adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
         promptText(entries, 'sg_adult_forms'),
       ].filter(Boolean).join('\n');
       if (currentCapsule) {
@@ -679,7 +679,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
     },
     async recommend(options = {}, signal) {
       const s = settings();
-      const adultMode = options.adultMode ?? s.adultMode;
+      const adultMode = options.adultMode ?? s.adultMode ?? DEFAULTS.adultMode;
       const base = getGenre(options.baseGenre ?? s.genre);
       const baseGenre = base.adult && !adultEnabled(adultMode) ? 'romance' : base.id;
       const baseGenreRule = baseGenre === 'custom'
@@ -696,8 +696,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '。按每格叙事幅度估计整章能发生多少事，方向之间的目标、取舍与后果要有差别。',
         intentInstructions(chapterIntent(options)),
         genrePrinciple,
-        adultGuidance(adultMode, promptText(entries, 'sg_adult_style'), baseGenre),
-        adultMode === 'focus' ? '每项 summary 直接写出成年角色的具体欲望或亲密体验，交代它如何推动全章，避免只写暧昧气氛或抽象关系。' : '',
+        adultGuidance(adultMode, promptText(entries, 'sg_adult_style')),
+        adultMode === 'focus' ? '每项 summary 直接写出角色的具体欲望或亲密体验，交代它如何推动全章，避免只写暧昧气氛或抽象关系。' : '',
         '构思 3 套整章副本主线企划，每套有贯穿全章的主线，短章可合并阶段，严禁写成针对聊天末句的单回合即时反应。',
         '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准。',
         '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
@@ -751,7 +751,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const maxPerLayer = Number(preference(options.maxPerLayer, s.maxPerLayer) ?? DEFAULTS.maxPerLayer);
       check([5, 6, 7].includes(maxPerLayer), '每层格子上限应为 5–7');
       check([0, 2, 3, 4].includes(ends), '终点数量应为 2–4，或 0 自动决定');
-      const adultMode = options.adultMode ?? s.adultMode ?? 'off';
+      const adultMode = options.adultMode ?? s.adultMode ?? DEFAULTS.adultMode;
       const genre = getGenre(preference(options.genre, s.genre)).id;
       check(!GENRES[genre].adult || adultEnabled(adultMode), '请先开启成人向内容再选择此题材');
       const genreRule = genre === 'custom' ? (options.genreRule ?? s.customGenreRule ?? '').trim() : '';

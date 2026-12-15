@@ -73,7 +73,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     maxPerLayer: [5, 6, 7].includes(hostSettings.storyGrid?.maxPerLayer) ? hostSettings.storyGrid.maxPerLayer : DEFAULTS.maxPerLayer,
     endings: [2, 3, 4].includes(hostSettings.storyGrid?.endings) ? hostSettings.storyGrid.endings : DEFAULTS.endings,
     genre: Object.hasOwn(GENRES, hostSettings.storyGrid?.genre) ? hostSettings.storyGrid.genre : DEFAULTS.genre,
-    adultMode: Object.hasOwn(ADULT_MODES, hostSettings.storyGrid?.adultMode) ? hostSettings.storyGrid.adultMode : 'off',
+    adultMode: Object.hasOwn(ADULT_MODES, hostSettings.storyGrid?.adultMode) ? hostSettings.storyGrid.adultMode : DEFAULTS.adultMode,
     narrativeMode: Object.hasOwn(NARRATIVE_MODES, hostSettings.storyGrid?.narrativeMode)
       ? hostSettings.storyGrid.narrativeMode : DEFAULTS.narrativeMode,
     genreTemplates: { ...hostSettings.storyGrid?.genreTemplates },

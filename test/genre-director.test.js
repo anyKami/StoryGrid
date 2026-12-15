@@ -914,7 +914,7 @@ test('开局推荐区分左卡正统延续与中右换轨，延续世界观并�
     assert.ok(prompt.includes(JSON.stringify(carryOver)));
     assert.ok(prompt.includes(JSON.stringify(['港边旧事'])));
     const candidates = JSON.parse(prompt.split('\n').find(line => line.startsWith('候选流派：')).slice('候选流派：'.length));
-    assert.equal(candidates.length, baseGenre === 'custom' ? 9 : 8);
+    assert.equal(candidates.length, baseGenre === 'custom' ? 13 : 12);
     assert.ok(candidates.every(({ id, name, rule }) => id !== 'custom' && id !== baseGenre && name && rule));
   }
 });

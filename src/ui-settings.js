@@ -50,7 +50,7 @@ export function sizeFields(s, defaults = false) {
 }
 
 export function genreFields(label, s) {
-  const adult = field('🔞 成人向内容', 'select', s.adultMode ?? 'off', { items: ADULT_MODES });
+  const adult = field('🔞 成人向内容', 'select', s.adultMode ?? DEFAULTS.adultMode, { items: ADULT_MODES });
   const genre = field(label, 'select', s.genre, { items: [] });
   function updateGenres(selected) {
     const choices = availableGenres(adult.control.value);
@@ -111,7 +111,7 @@ function apiConfig(source) {
   return Object.fromEntries(apiFields.map(key => [key, source[key] ?? DEFAULTS[key]]));
 }
 
-function apiConfigPicker(s, refresh) {
+function apiConfigPicker(s, refresh, saveCurrent) {
   const box = el('div', 'api-config');
   const active = s.apiConfigName;
   const others = s.savedApiConfigs;
@@ -161,6 +161,7 @@ function apiConfigPicker(s, refresh) {
   });
   remove.disabled = !others.length;
   tools.append(
+    button('保存当前配置', saveCurrent, 'primary'),
     button('新建配置', () => edit('new')),
     button('复制配置', () => edit('copy')),
     button('重命名', () => edit('rename')),
@@ -219,7 +220,16 @@ export function renderSettings(container, s, actions) {
   link.append(el('small', null, '默认关闭。沿路线移动、跳格或重推时，仅补写缺失文本，最多额外请求一次。'));
   add(link, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
   link.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
-  link.append(apiConfigPicker(s, refreshConnection));
+  let validateParams, paramsInput;
+  link.append(apiConfigPicker(s, refreshConnection, () => {
+    if (validateParams && !validateParams()) {
+      notice('请先修正自定义请求参数（JSON）');
+      return;
+    }
+    if (paramsInput) s.customParams = paramsInput.value.trim();
+    save();
+    notice('已提交保存 API 配置「' + s.apiConfigName + '」');
+  }));
   const { current, names } = chatPresets();
   const items = [
     [ORACLE_PRESET, ORACLE_PRESET_LABEL],
@@ -243,7 +253,6 @@ export function renderSettings(container, s, actions) {
     add(link, 'profile', '连接配置', 'select', {
       items: { '': '选择 Profile', ...Object.fromEntries(profiles().map((p) => [p.id, p.name])) },
     });
-  let validateParams;
   if (s.mode === 'custom') {
     const url = add(link, 'url', 'API 地址', 'url', { placeholder: 'https://…/v1' });
     const key = add(link, 'key', 'API Key（保存在酒馆扩展设置中）', 'password', { autocomplete: 'off' });
@@ -338,11 +347,14 @@ export function renderSettings(container, s, actions) {
         return false;
       }
     };
-    params.control.addEventListener('change', () => {
-      if (!validateParams()) return;
-      s.customParams = params.control.value.trim();
+    paramsInput = params.control;
+    function saveParams() {
+      if (!validateParams() || s.customParams === paramsInput.value.trim()) return;
+      s.customParams = paramsInput.value.trim();
       save();
-    });
+    }
+    paramsInput.addEventListener('input', saveParams);
+    paramsInput.addEventListener('change', saveParams);
     validateParams();
     params.wrap.append(hint);
     link.append(params.wrap);
@@ -368,7 +380,7 @@ export function renderSettings(container, s, actions) {
   link.append(probe);
   const writing = group('单元剧篇幅与导演规则');
   const { wrap: genreWrap, genre, rule, adult } = genreFields('默认故事类型', s);
-  writing.append(adult.wrap, el('small', null, '仅限成年人自愿互动。自然发展随剧情推进，重点描写会把亲密互动写进章节大纲。高 OOC 题材开局默认勾选番外模式。'), genreWrap);
+  writing.append(adult.wrap, el('small', null, '自然发展随剧情推进，重点描写会把亲密互动写进章节大纲。高 OOC 题材开局默认勾选番外模式。'), genreWrap);
   rule.addEventListener('change', () => {
     s.customGenreRule = rule.value;
     save();

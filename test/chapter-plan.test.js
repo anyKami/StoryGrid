@@ -52,7 +52,7 @@ test('四种题材的重点模式贯穿推荐、开局、正文、改道和结�
     const { director, model, s } = writer({ genre, adultMode: 'focus', length: 'saga' });
     model.answer = () => ({ recommendations: [{...directions[0], genre}, ...directions.slice(1)] });
     await director.recommend();
-    assert.match(model.calls[0], /summary 直接写出成年角色/);
+    assert.match(model.calls[0], /summary 直接写出角色的具体欲望/);
     model.answer = chapterAnswer;
     const b = await director.start({ seed: 32, layers: 13 });
     assert.ok(b.chapterPlan.acts[3].goal.includes(peak), '缺失大纲时高点也要保留流派特色');
@@ -70,8 +70,9 @@ test('四种题材的重点模式贯穿推荐、开局、正文、改道和结�
       assert.ok(prompt.includes(theme), genre);
       assert.match(prompt, /核心主线/);
       assert.match(prompt, /题材名只提示创作方向/);
+      assert.doesNotMatch(prompt, /成年|自愿参与|尊重现场意愿/);
       if (genre === 'reverie') {
-        assert.doesNotMatch(prompt, /仅限明确成年的角色自愿参与|主题派对|压轴|谢幕|换场体验/);
+        assert.doesNotMatch(prompt, /主题派对|压轴|谢幕|换场体验/);
       }
     }
     for (const p of model.calls.slice(1, 3)) {

@@ -160,10 +160,13 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
   const control = name => byText(name).parentNode.children[1];
   assert.equal(control('API 配置').value, '默认配置');
   assert.equal(control('API 地址').value, legacy.url);
+  assert.equal(control('🔞 成人向内容').value, 'natural');
+  assert.equal(ctx.extensionSettings.storyGrid.timeout, 34);
   assert.equal(control('通过酒馆后端转发请求').checked, false);
   assert.ok(byText('删除配置').disabled);
   saveNamedConfig(byText,control,'新建配置','  备用  ');
   assert.equal(saved.apiConfigName,'备用');
+  assert.equal(saved.timeout, 600);
   for (const key of ['url','key','model','customParams','profile']) assert.equal(saved[key],'');
   change(control('API 地址'),'https://two.test/v1');
   change(control('API Key（保存在酒馆扩展设置中）'),'key-two');
@@ -189,9 +192,11 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
     assert.deepEqual([body.model, body.top_p, body.temperature, body.max_tokens], ['one', 0.7, 0, 222]);
     return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] });
   });
+  change(control('🔞 成人向内容'), 'off');
   ctx.extensionSettings.storyGrid=JSON.parse(JSON.stringify(saved));
   document.body.replaceChildren();
   start();
+  assert.equal(control('🔞 成人向内容').value, 'off');
   change(control('API 配置'),'备用');
   assert.equal(saved.url,'https://two.test/v1');
   assert.equal(saved.key,'key-two');
@@ -210,6 +215,25 @@ test('多套 API 从原有独立连接开始，切换和重新挂载后分别使
   await new Promise(setImmediate);
   assert.ok(byText('已读取 1 个模型'));
   assert.ok(byText('via-host'));
+  const params = control('自定义请求参数（JSON）');
+  params.value = '{"top_p":0.3}';
+  params.dispatchEvent(new Event('input'));
+  assert.equal(saved.customParams, params.value);
+  params.value = '{';
+  params.dispatchEvent(new Event('input'));
+  assert.equal(saved.customParams, '{"top_p":0.3}');
+  params.value = '{"top_p":0.9}';
+  saved = null;
+  byText('保存当前配置').click();
+  assert.equal(saved.apiConfigName, '备用');
+  assert.equal(saved.customParams, params.value);
+  assert.equal(saved.viaTavern, true);
+  assert.ok(byText('已提交保存 API 配置「备用」'));
+  const previousSave = saved;
+  control('自定义请求参数（JSON）').value = '{';
+  byText('保存当前配置').click();
+  assert.equal(saved, previousSave);
+  assert.ok(byText('请先修正自定义请求参数（JSON）'));
   assert.deepEqual([saved.temperature,saved.tokens,saved.timeout,saved.chatPreset],[1.2,777,99,'@current']);
   assert.equal(control('API Key（保存在酒馆扩展设置中）').type,'password');
   assert.equal(control('API 配置').children.some(x=>x.textContent.includes('key-')),false);
@@ -613,8 +637,9 @@ test('设置与开局均提供三种列宽，终点数量可独立选择', (t) =
   assert.equal(control('终点数量').value, '2');
 });
 
-test('九种内置流派与自定义题材可选，自定义规则随题材显示并保留，格子提示词按题材编辑和恢复', (t) => {
+test('关闭成人向后九种常规题材与自定义题材可选，自定义规则随题材显示并保留，格子提示词按题材编辑和恢复', (t) => {
   const { map, control, byText, settings } = setup(t);
+  settings.adultMode = 'off';
   settings.genreTemplates = { adventure: { story: '冒险剧情词', crisis: '冒险危机词' } };
   map.open('settings');
   const genre = control('默认故事类型'), type = control('格子类型'), editor = control('类型导演提示词');
@@ -746,15 +771,15 @@ test('推荐切换到高 OOC 题材时有提示，已结束的番外保留报告
   assert.equal(starts[0].carryOver,undefined);
 });
 
-test('成人向默认关闭，开启后四种题材可选，开局临时关闭不修改默认偏好', async t => {
+test('成人向默认自然发展，四种题材可选，开局临时关闭不修改默认偏好', async t => {
   const starts = [];
   const { map, control, byText, settings } = setup(t, undefined, {
     start: async options => starts.push(options),
   });
   map.open('settings');
   const mode = control('🔞 成人向内容'), genre = control('默认故事类型');
-  assert.equal(mode.value, 'off');
-  change(mode, 'natural');
+  assert.equal(mode.value, 'natural');
+  assert.equal(settings.timeout, 600);
   assert.deepEqual(genre.children.slice(-5, -1).map(o => o.value), ['desire', 'secret', 'chemistry', 'reverie']);
   change(genre, 'secret');
   assert.equal(control('类型导演提示词').value, getDefaultTemplate('story', 'secret'));
@@ -795,7 +820,7 @@ test('新章节继承全局题材，临时题材、自定义规则和尺寸只�
   byText('生成棋盘').click();
   await new Promise(setImmediate);
   assert.deepEqual(started[0], {
-    genre: 'custom', adultMode: 'off', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '4',
+    genre: 'custom', adultMode: 'natural', genreRule: '排练侦探剧', theme: '演员休息室', layers: 17, maxPerLayer: 6, endings: '4',
   });
   map.start();
   assert.equal(control('故事类型').value, 'daily');
@@ -2511,7 +2536,7 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
     const selected = sampleDirections('custom', 3)[index];
     assert.deepEqual(starts[index], {
       genre: selected.genre,
-      adultMode: 'off',
+      adultMode: 'natural',
       direction: { title: selected.title, summary: selected.summary },
       layers: 8,
       maxPerLayer: 6,
@@ -2522,7 +2547,7 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
   assert.equal(requests.length, 3);
 });
 
-test('切换成人向档位立即更新推荐，回到关闭档只复用原先的普通推荐', async t => {
+test('切换成人向档位立即更新推荐，回到自然发展只复用原先的推荐', async t => {
   const modes = [];
   const { map, control, byText } = setup(t, undefined, {
     recommend: async ({ baseGenre, adultMode }) => {
@@ -2536,9 +2561,9 @@ test('切换成人向档位立即更新推荐，回到关闭档只复用原先�
   change(mode, 'focus');
   await nextTick();
   assert.ok(byText('码头旧友2'));
-  change(mode, 'off');
+  change(mode, 'natural');
   assert.ok(byText('码头旧友1'));
-  assert.deepEqual(modes, ['off', 'focus']);
+  assert.deepEqual(modes, ['natural', 'focus']);
 });
 
 test('推荐可关闭且零调用，失败时可重试或改为手动生成', async (t) => {

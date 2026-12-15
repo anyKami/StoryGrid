@@ -36,6 +36,7 @@ test('成人向世界书偏好只在开启时参与企划与未演改写', async
     assert.match(prompt, /故事发生在浮空港/);
     assert.match(prompt, /风格覆写/);
     assert.match(prompt, /私下的笑话/);
+    assert.doesNotMatch(prompt, /成年|自愿参与/);
   }
 });
 

@@ -1,4 +1,4 @@
-import { adultEnabled, ADULT_MODES, GENRES, getGenre } from './types.js';
+import { adultEnabled, ADULT_MODES } from './types.js';
 import { withDeadline } from './llm.js';
 import { resolveHostModule } from './main-request.js';
 import { COOP_THRESHOLDS } from './coop-model.js';
@@ -176,14 +176,12 @@ export function promptText(entries, key) {
   return entry?.content.trim() ?? defaults.get(key) ?? '';
 }
 
-export function adultGuidance(mode, style, genre) {
+export function adultGuidance(mode, style) {
   if (!adultEnabled(mode)) return '';
   return [
-    '【成人向 · ' + ADULT_MODES[mode] + '】' +
-      (genre && getGenre(genre) === GENRES.reverie ? '' : '仅限明确成年的角色自愿参与。') +
-      '尊重拒绝与改变心意，留给玩家亲自回应。',
+    '【成人向 · ' + ADULT_MODES[mode] + '】关键选择留给玩家亲自回应。',
     mode === 'focus'
-      ? '以成年人的欲望与亲密互动为核心主线。让具体偏好、相处体验和事后变化推动事件与取舍，不能只靠暧昧对白、关系分析或公务撑场。尊重现场意愿，拒绝后顺势换方向，不预定亲密结果。'
+      ? '以角色的欲望与亲密互动为核心主线。让具体偏好、相处体验和事后变化推动事件与取舍，不能只靠暧昧对白、关系分析或公务撑场。不预定亲密结果。'
       : '顺着已有的吸引和回应自然发展。主线有更紧要的事，或关系不合适，就让眼前的事继续。',
     style ?? promptText([], 'sg_adult_style'),
   ].join('\n');
