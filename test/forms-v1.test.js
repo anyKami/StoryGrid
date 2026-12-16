@@ -913,6 +913,11 @@ test('可从魔棒设置隐藏和恢复悬浮按钮，保存后重新挂载仍�
   const shortcut = find(e => e.id === 'sg-settings-entry');
   assert.equal(pill.hidden, false);
   shortcut.click();
+  const fog = find(e => e.textContent === '显示迷雾格标题').parentNode.children[1];
+  assert.equal(fog.checked, false);
+  fog.checked = true;
+  fog.dispatchEvent(new Event('change'));
+  assert.equal(savedSettings.showFogTitles, true);
   const toggle = find(e => e.textContent === '隐藏悬浮按钮').parentNode.children[1];
   assert.equal(toggle.checked, false);
   for (const hidden of [true, false, true]) {
@@ -923,10 +928,13 @@ test('可从魔棒设置隐藏和恢复悬浮按钮，保存后重新挂载仍�
   }
   document.querySelector('#sg-board-modal[open]').close();
   assert.equal(map.hidden, false);
+  menu.replaceChildren(); // 模拟刷新后重新创建魔棒入口，避免沿用旧弹窗的点击回调。
   body.replaceChildren(menu);
   ctx.extensionSettings.storyGrid = savedSettings;
   mount({ context: () => ctx });
   assert.equal(find(e => e.id === 'sg-floating-pill').hidden, true);
+  find(e => e.id === 'sg-settings-entry').click();
+  assert.equal(find(e => e.textContent === '显示迷雾格标题').parentNode.children[1].checked, true);
 });
 
 test('悬浮路线图同步棋盘、可在设置中关闭并可重新开启', (t) => {
@@ -1007,6 +1015,37 @@ test('地图详情的行动按钮按当前发送方式显示文案', (t) => {
   settings.actionMode = 'send';
   map.render();
   assert.ok(byText('从此路线出发'));
+});
+
+test('迷雾格标题开关只影响主地图，保留未知格、终点遮蔽与存档原状', t => {
+  const { map, state, find, control, settings } = setup(t);
+  const { nodes } = state.board;
+  nodes.gate.title = '暮色中的钟楼';
+  nodes.inn.title = '迷雾中的休整格';
+  Object.assign(nodes.ridge, { type: 'mystery', title: '隐秘仓库', revealed: false });
+  const original = structuredClone(state.board);
+  for (const enabled of [true, false]) {
+    map.open('settings');
+    const toggle = control('显示迷雾格标题');
+    assert.equal(toggle.checked, !enabled);
+    toggle.checked = enabled;
+    toggle.dispatchEvent(new Event('change'));
+    assert.equal(settings.showFogTitles, enabled);
+    map.close();
+    const mini = find(e => e.id === 'sg-float-map');
+    assert.ok(![...mini.descendants()].some(e => e.className === 'sg-node-title'));
+    map.open();
+    const all = [...find(e => e.id === 'sg-board-modal').descendants()];
+    const title = id => all.find(e => e.dataset.nodeId === id).children[1]?.textContent;
+    assert.equal(title('gate'), enabled ? nodes.gate.title : undefined);
+    assert.equal(title('inn'), enabled ? nodes.inn.title : undefined);
+    assert.equal(title('ridge'), enabled ? '???' : undefined);
+    assert.equal(title('cove'), '???');
+    assert.equal(title('beacon'), '终点2');
+    assert.equal(title('watch'), nodes.watch.title);
+    assert.deepEqual(state.board, original);
+    map.close();
+  }
 });
 
 test('点击未填活的远景地标显示编剧标题，局势仍在迷雾中', (t) => {

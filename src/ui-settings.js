@@ -476,6 +476,8 @@ export function renderSettings(container, s, actions, active = '常规') {
   add(context, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
 
   const display = group('界面显示');
+  add(display, 'showFogTitles', '显示迷雾格标题', 'checkbox');
+  display.append(el('small', null, '主地图显示已有标题。开启后，新开局和重绘会请 AI 为远处普通格起名，输出会稍长。'));
   add(display, 'floatingMap', '显示悬浮路线图', 'checkbox');
   add(display, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(display, 'checkColor', '勾选框选中底色', 'select', { items: CHECK_COLORS });

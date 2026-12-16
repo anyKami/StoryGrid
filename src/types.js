@@ -342,6 +342,7 @@ export function shouldVerifySave(mode, critical, strict) {
 export const DEFAULTS = {
   enabled: true,
   checkColor: 'green',
+  showFogTitles: false,
   floatingMap: true,
   hideFloatingPill: false,
   actionMode: 'draft',

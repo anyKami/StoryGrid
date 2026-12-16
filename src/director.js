@@ -131,11 +131,13 @@ function distantTargets(board) {
 const revisionInstructions = '仅当实际进展使原计划失效时，可另给顶层 planUpdates:{acts:[{from,goal,turn}],endings:[{id,title,situation}]}，只写变化项。' +
   '仅修订落点之后尚未开始且未标 edited 的幕（沿用 from，goal 无剧透），或仍可达的远处迷雾终点（不改未解锁的隐藏终点，沿用 id，标题无剧透，保留不同取舍和解锁条件）。直连格用 details。不得改动已发生的事实、玩家选择、地图连接和标记。';
 
-const writingInstructions = [
+const writingInstructions = (showFogTitles) => [
   'nodes 和 choices 均是以骨架已有编号为键的字典，每项只含编剧内容。格子与边的位置、类型、连接、条件和编号由本地固定。',
   '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；仅骨架标为 hiddenEnding 的终点加 unlockHint，对应自身的路线条件。',
   endingDistinction,
-  '除 endingNodeIds 列出的终点外，其余中远层格子只可选写简短 title，建议整个省略。',
+  showFogTitles
+    ? '中远层普通迷雾格逐格只写 title（4–6 字），用可辨认的地标或外部迹象区分路线，不剧透事件、人物秘密或结果。仅中远层跳过未知格与羁绊格。起点、直连格和终点仍按上述要求写。'
+    : '除 endingNodeIds 列出的终点外，其余中远层格子只可选写简短 title，建议整个省略。',
   '当前格出发的每条边必写 actionTitle 和 actionPrompt。有具体代价时可加 opportunityCost。公开边另写 flavor 编号。远层边可省略，若有特别安排只写 flavor 编号。',
   '骨架中有 conditionFlag 的隐藏边省略 flavor，程序会设为 hidden。',
 ].join('\n');
@@ -764,7 +766,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const guides = actGuides(actRanges(1, map.nodes[map.endingNodeIds[0]].layer + 1), genre, adultMode);
       const intent = chapterIntent(options);
       const raw = copyModelObject(await ask(entries => [
-        chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions,
+        chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions(s.showFogTitles),
         ...(!sideStory && options.carryOver ? [
           '【上一章结局与跨章遗留】',
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
@@ -961,7 +963,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
       const routeNames = allowedRoutes.join('、');
       const answer = await ask(
-        entries => [
+        (entries, _ctx, s) => [
           chapterInstructions(b, entries), planContext(b),
           !performing && !refresh && !fixedEnding && b.nodes[edge?.to]?.type !== 'ending' &&
             canRevisePlan(b, distantTargets(b)) && '仅 align、skip 或 wildcard 到普通格时：' + revisionInstructions,
@@ -977,7 +979,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
             flavorInstructions(b, 'replan 的 replacement.choices 和 wildcard 的 links'),
             '仅 replan 时返回 replacement:{anchors,outline,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
-            '【仅适用于 replan 的 replacement】' + writingInstructions,
+            '【仅适用于 replan 的 replacement】' + writingInstructions(s.showFogTitles),
             '重绘只替换尚未发生的部分，保留玩家已取得的成果，沿用仍适用的意向。' + outlineInstructions(futureGuides, b.adultMode),
             '重绘候选：' + compactSkeleton(candidate),
             'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',

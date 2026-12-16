@@ -623,6 +623,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   }
   function chart(body, b, inspect) {
     const overview = !inspect;
+    const showFogTitles = !overview && settings().showFogTitles;
     const nodes = Object.values(b.nodes);
     const cols = Math.max(b.maxPerLayer, ...nodes.map((n) => n.col + 1));
     const last = Math.max(...nodes.map((n) => n.layer));
@@ -708,7 +709,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       card.append(el('span', 'node-icon', p.icon));
       if (!overview) {
         card.setAttribute('aria-controls', 'sg-node-intel');
-        if (role !== 'token' || n.coop) card.append(el('strong', 'node-title', p.title));
+        if (role !== 'token' || n.coop || (showFogTitles && n.status === 'fog'))
+          card.append(el('strong', 'node-title', p.title));
         card.addEventListener('pointerenter', (event) => {
           if (!pinned && event.pointerType === 'mouse') select(n.id);
         });

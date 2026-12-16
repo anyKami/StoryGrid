@@ -55,6 +55,23 @@ test('开局题材快照贯穿裁判、重绘、结算和正文，设置变更�
   assert.equal((await director.start()).genreRule, '聚焦家庭园艺。');
 });
 
+test('迷雾格标题可随开局和重绘一起生成，漏写仍可使用占位名', async () => {
+  const { director, model, settings } = directorMock();
+  const options = { layers: 6, seed: 12 };
+  await director.start(options);
+  assert.match(model.prompts[0], /建议整个省略/);
+  settings.showFogTitles = true;
+  const b = await director.start(options);
+  assert.ok(Object.values(b.nodes).some(n => n.status === 'fog' && !n.hydrated && n.title.startsWith('迷雾中的')));
+  model.answer = redrawAnswer;
+  await director.decide(b, '局势改变了，要换个办法。');
+  assert.equal(model.prompts.length, 3);
+  for (const prompt of model.prompts.slice(1)) {
+    assert.match(prompt, /普通迷雾格逐格只写 title.*不剧透.*未知格与羁绊格/);
+    assert.doesNotMatch(prompt, /建议整个省略/);
+  }
+});
+
 test('开局和下游重绘要求公开终点有不同实际取舍和可识别的无剧透标题', async () => {
   const { director, model } = directorMock({ genre: 'daily' });
   const board = await director.start({ endings: 2, includeHidden: false, seed: 12 });

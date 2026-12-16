@@ -420,6 +420,12 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+.sg-node[data-role='token'][data-status='fog'] .sg-node-title {
+  box-sizing: border-box;
+  max-width: calc(var(--sg-track) - 14px);
+  max-width: calc(100cqw / var(--sg-cols) - 14px);
+  overflow-wrap: anywhere;
+}
 .sg-node[data-role='ending'] .sg-node-title {
   box-sizing: border-box;
   max-width: calc(var(--sg-track) - 6px);
