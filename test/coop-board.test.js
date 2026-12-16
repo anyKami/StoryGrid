@@ -20,7 +20,7 @@ function slot(i, totalTurns = 3, plan = 4) {
 }
 
 const generated = (slots = [], seed = 27) => generateChapterSkeleton({
-  layers: 5, width: 6, endings: 3, includeHidden: true, seed, coopSlots: slots,
+  layers: 6, width: 6, endings: 3, includeHidden: true, seed, coopSlots: slots,
 });
 function withCoop(totalTurns = 3, requiresRelationship = true, plan = 4) {
   const raw = fixture(), event = slot(1, totalTurns, plan);
@@ -38,6 +38,26 @@ const success = () => ({
 });
 const control = (board, action, patch) => applyCoopControl(board, { nodeId: 'watch', action, ...patch });
 
+test('羁绊格只在含起点的前半程，优先让玩家在事件完成后有多条可选路线', () => {
+  for (let layers = 4; layers <= 20; layers++) {
+    for (const width of [5, 6, 7]) for (const endings of [2, 3, 4]) {
+      const opts = { layers, width, endings, includeHidden: true, seed: layers * width + endings };
+      const base = generateChapterSkeleton(opts);
+      const early = Object.values(base.nodes).filter(n => n.layer > 0 && (n.layer + 1) * 2 <= layers);
+      const isFork = n => base.edges.filter(e => e.from === n.id && !e.conditionFlag).length > 1;
+      const one = generateChapterSkeleton({ ...opts, coopSlots: [slot(1)] });
+      const chosen = Object.values(one.nodes).find(n => n.coop);
+      assert.ok(early.some(n => n.id === chosen.id));
+      if (early.some(isFork)) assert.ok(isFork(chosen));
+      const coopSlots = early.map((_, i) => slot(i));
+      const full = generateChapterSkeleton({ ...opts, coopSlots });
+      assert.deepEqual(Object.values(full.nodes).filter(n => n.coop).map(n => n.id), early.map(n => n.id));
+      assert.deepEqual(full.edges, base.edges);
+      assert.throws(() => generateChapterSkeleton({ ...opts, coopSlots: [...coopSlots, slot(999)] }), /前半程/);
+    }
+  }
+});
+
 test('羁绊槽可同层或相邻层，只占内部格并保留普通退路、完整连边和公开终点', () => {
   let sameLayer = false, direct = false;
   const slots = [1, 2, 3, 4].map(i => slot(i));
@@ -50,7 +70,7 @@ test('羁绊槽可同层或相邻层，只占内部格并保留普通退路、�
     const ns = Object.values(b.nodes), specials = ns.filter(n => n.coop);
     assert.equal(specials.length, slots.length);
     assert.equal(new Set(specials.map(n => n.coop.characterId)).size, slots.length);
-    assert.ok(specials.every(n => n.layer >= 1 && n.layer <= 3 && n.type === 'coop'));
+    assert.ok(specials.every(n => n.layer >= 1 && n.layer <= 2 && n.type === 'coop'));
     assert.ok([1, 2, 3].every(layer => ns.some(n => n.layer === layer && !n.coop)));
     for (const n of ns.filter(n => !b.endingNodeIds.includes(n.id))) {
       const accessible = reachable({ ...b, flags: [] }, n.id, true);
@@ -60,10 +80,10 @@ test('羁绊槽可同层或相邻层，只占内部格并保留普通退路、�
     direct ||= b.edges.some(e => b.nodes[e.from].coop && b.nodes[e.to].coop);
   }
   assert.ok(sameLayer && direct);
-  const capacity = Object.values(generated().nodes).filter(n => n.layer > 0 && n.layer < 4).length;
+  const capacity = Object.values(generated().nodes).filter(n => n.layer > 0 && n.layer < 3).length;
   assert.equal(Object.values(generated(Array.from({ length: capacity }, (_, i) => slot(i))).nodes)
     .filter(n => n.coop).length, capacity);
-  assert.throws(() => generated(Array.from({ length: capacity + 1 }, (_, i) => slot(i))), /可用内部格位/);
+  assert.throws(() => generated(Array.from({ length: capacity + 1 }, (_, i) => slot(i))), /前半程.*可用羁绊格位/);
   assert.throws(() => generated([slots[0], slots[0]]), /角色重复/);
 });
 

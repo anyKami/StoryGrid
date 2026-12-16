@@ -74,14 +74,24 @@ function assignTypes(row, links, first, penultimate, random) {
   }
 }
 
-function placeCoopSlots(nodes, slots, lastLayer, random) {
+// Displayed layers include the start at 1, while node.layer is zero-based.
+export function coopCandidates(nodes, layers) {
+  const cutoff = Math.floor(layers / 2);
+  return Object.values(nodes).filter(n => n.layer > 0 && n.layer < cutoff);
+}
+
+function placeCoopSlots(nodes, edges, slots, layers, random) {
   if (!Array.isArray(slots)) throw new TypeError('羁绊格列表无效');
   if (!slots.length) return;
-  const available = Object.values(nodes).filter(n => n.layer > 0 && n.layer < lastLayer);
+  const available = coopCandidates(nodes, layers);
   if (slots.length > available.length)
-    throw new RangeError('本章只有 ' + available.length + ' 个可用内部格位');
+    throw new RangeError('本章前半程只有 ' + available.length + ' 个可用羁绊格位，请减少人数或增加层数');
   if (new Set(slots.map(s => s.characterId)).size !== slots.length)
     throw new Error('本章编入的羁绊角色重复');
+  const exits = new Map();
+  for (const edge of edges) {
+    if (!edge.conditionFlag) exits.set(edge.from, (exits.get(edge.from) ?? 0) + 1);
+  }
   const counts = new Map();
   for (const n of available) counts.set(n.layer, (counts.get(n.layer) ?? 0) + 1);
   for (const slot of slots) {
@@ -90,7 +100,9 @@ function placeCoopSlots(nodes, slots, lastLayer, random) {
       throw new Error('羁绊格的胶囊与演出轮数不符');
     // Reserve one ordinary choice in each layer whenever total capacity permits.
     const alternatives = available.filter(n => counts.get(n.layer) > 1);
-    const node = pick(alternatives.length ? alternatives : available, random);
+    const pool = alternatives.length ? alternatives : available;
+    const forks = pool.filter(n => exits.get(n.id) > 1);
+    const node = pick(forks.length ? forks : pool, random);
     available.splice(available.indexOf(node), 1);
     counts.set(node.layer, counts.get(node.layer) - 1);
     node.type = 'coop';
@@ -188,7 +200,7 @@ function generate({ startLayer, startCol, startType, layers, width, endings, inc
     connect(node, endpoints[zone]);
     if (backup.has(zone)) connect(node, endpoints[backup.get(zone)]);
   }
-  placeCoopSlots(nodes, coopSlots, layers - 1, random);
+  placeCoopSlots(nodes, edges, coopSlots, layers, random);
   return { nodes, edges, currentNodeId: root.id, endingNodeIds: endpoints.map(n => n.id), maxPerLayer: width };
 }
 

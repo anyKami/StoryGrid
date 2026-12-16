@@ -2,7 +2,7 @@ import { getGenre, getNodeMeta, inertModelText, LAYER_RANGES, LENGTHS, normalize
 import { actPhase, chapterIntent } from './chapter-plan.js';
 import { routes, visibleEnding } from './board.js';
 import { chapterCoopIds } from './coop-model.js';
-import { generateChapterSkeleton } from './mapgen.js';
+import { coopCandidates, generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice, replyDetails } from './dom.js';
 import { chapterSummary, chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
@@ -303,7 +303,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         plannedMap = { layers: length, maxPerLayer: Number(width.control.value),
           endings: Number(ends.control.value) || pickInteger(2, 4), seed: pickInteger(0, 0xffffffff) };
         const skeleton = generateChapterSkeleton({ ...plannedMap, width: plannedMap.maxPerLayer, includeHidden: true });
-        capacity = Object.values(skeleton.nodes).filter(n => n.layer > 0 && n.layer < length - 1).length;
+        capacity = coopCandidates(skeleton.nodes, length).length;
         syncPicker();
       }
       syncPicker = () => {
@@ -313,7 +313,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
           if (pick.control.checked) selected++;
         }
         for (const pick of picks) pick.control.disabled = submitting || (!pick.control.checked && selected >= capacity);
-        count.textContent = '已选 ' + selected + ' 人 · 可用内部格位 ' + capacity;
+        count.textContent = '已选 ' + selected + ' 人 · 前半程可用格位 ' + capacity;
       };
       for (const id of queue) {
         const p = roster.characters[id];

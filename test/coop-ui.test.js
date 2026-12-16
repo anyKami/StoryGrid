@@ -270,8 +270,8 @@ test('开局支持多选和取消，切到 Coop 保留后台推演、可返回�
   assert.deepEqual(submission.options.coopIds, ['a','c']);
   const { layers, maxPerLayer: width, endings, seed } = submission.options;
   const skeleton = generateChapterSkeleton({ layers, width, endings, seed, includeHidden: true });
-  const capacity = Object.values(skeleton.nodes).filter(n => n.layer > 0 && n.layer < layers - 1).length;
-  assert.ok(byText('已选 2 人 · 可用内部格位 ' + capacity));
+  const capacity = Object.values(skeleton.nodes).filter(n => n.layer > 0 && (n.layer + 1) * 2 <= layers).length;
+  assert.ok(byText('已选 2 人 · 前半程可用格位 ' + capacity));
   capsuleBusy = true;
   byText('♡ Coop 羁绊').click();
   assert.equal(submission.signal.aborted, false);
@@ -369,14 +369,14 @@ test('首局仍在推演时队列变化不会替换进度视图，失败后恢�
   assert.equal(byText('生成棋盘').disabled, false);
 });
 
-test('开局选人以实际内部格位为上限，手动取消后可换选队尾角色', t => {
+test('开局选人以前半程格位为上限，手动取消后可换选队尾角色', t => {
   const { map, body, field, byText, add, settings } = setup(t);
   settings.layers = 4;
   for (let i = 0; i < 16; i++) add('p' + i, '角色' + i);
   map.start();
-  const count = [...body.descendants()].find(e => e.className === 'sg-coop-preview').textContent.match(/已选 (\d+) 人 · 可用内部格位 (\d+)/);
+  const count = [...body.descendants()].find(e => e.className === 'sg-coop-preview').textContent.match(/已选 (\d+) 人 · 前半程可用格位 (\d+)/);
   assert.equal(count[1], count[2]);
-  assert.ok(Number(count[1]) < 16);
+  assert.ok(Number(count[1]) >= 3 && Number(count[1]) <= 5);
   const last = field('角色15 · Rank 1');
   assert.ok(last.disabled && !last.checked);
   const first = field('角色0 · Rank 1');
@@ -386,7 +386,7 @@ test('开局选人以实际内部格位为上限，手动取消后可换选队�
   last.checked = true;
   change(last);
   assert.equal(first.disabled, true);
-  assert.ok(byText('已选 ' + count[1] + ' 人 · 可用内部格位 ' + count[2]));
+  assert.ok(byText('已选 ' + count[1] + ' 人 · 前半程可用格位 ' + count[2]));
 });
 
 test('导出可下载的 UTF-8 JSON 并释放地址；恢复与导出使用当前聊天', async t => {
@@ -576,7 +576,7 @@ test('推荐卡、手动题材与尺寸之间的羁绊勾选区保持同一张�
   assert.ok(nodes.indexOf(field('主题偏好（可留空）')) < nodes.indexOf(panel));
   assert.ok(nodes.indexOf(panel) < nodes.indexOf(field('副本层数')));
   assert.ok(byText('未勾选的角色会留在待编入队列，下个副本仍可编入。'));
-  const capacity = () => [...panel.descendants()].find(e => e.className === 'sg-coop-preview').textContent.split('可用内部格位 ')[1];
+  const capacity = () => [...panel.descendants()].find(e => e.className === 'sg-coop-preview').textContent.split('前半程可用格位 ')[1];
   const slots = capacity(), samples = random.mock.callCount();
   field('菲碧 · Rank 1').checked = false;
   change(field('菲碧 · Rank 1'));
