@@ -96,7 +96,7 @@ test('4000 字档不在多轮羁绊中强写高潮或跨日，保留本轮落点
     const prose = buildPrompt(board, { length: 'saga' }, {}, route);
     assert.match(prose, /4000 字以上.*不强求完成整件事/);
     assert.match(prose, /本轮羁绊演出的指定落点，等待玩家下一次回应/);
-    assert.doesNotMatch(prose, /数日甚至更久|阶段性高潮|远航寻找伙伴|船员失踪/);
+    assert.doesNotMatch(prose, /数周、数月|时间蒙太奇|阶段性高潮|远航寻找伙伴|船员失踪/);
     assert.equal(board.currentNodeId, 'watch');
     assert.deepEqual(routes(board), []);
   }

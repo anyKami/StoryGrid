@@ -340,8 +340,8 @@ test('四档从推荐、开局、临近填活到正文与结算一致，每步�
   for (const [length, expected] of [
     ['brief', /800 字左右.*一次互动、探索、试探或小型转折/],
     ['full', /1500 字左右.*起因、发展和结果.*局势变化/],
-    ['epic', /2500 字左右.*重要事件.*多个连续场景.*自然转场/],
-    ['saga', /4000 字以上.*阶段性高潮.*数日甚至更久/],
+    ['epic', /2500 字左右.*重要事件.*多个连续场景.*自然转场.*数小时、数日乃至数周.*略写重复过程.*转折与实际后果.*不强制跳时.*玩家决定的重要分岔/],
+    ['saga', /4000 字以上.*阶段性高潮.*数日、数周、数月.*数年.*时间蒙太奇.*阶段成果.*不为凑字数强行跳时.*需要玩家决定的分岔就停下/],
   ]) {
     const { director, model, s } = writer({ length });
     const start = model.answer;
@@ -364,6 +364,12 @@ test('四档从推荐、开局、临近填活到正文与结算一致，每步�
     assert.equal(after.currentNodeId, chosen.to);
     assert.deepEqual(after.chapterPlan, b.chapterPlan);
     assert.equal(model.calls.length, 4);
+    if (length !== 'epic') {
+      for (const text of [prose, ...model.calls]) assert.doesNotMatch(text, /数小时、数日乃至数周/);
+    }
+    if (length !== 'saga') {
+      for (const text of [prose, ...model.calls]) assert.doesNotMatch(text, /时间蒙太奇/);
+    }
     for (const prompt of model.calls) {
       assert.match(prompt, expected);
       assert.ok(prompt.includes(intent.chapterGoal) && prompt.includes(intent.endingPreference));
@@ -509,7 +515,8 @@ test('长篇主动留格不强制转场，奇招和跳格只修订落点之后�
   const prompt = buildPrompt(stay, settings, {}, 'stay');
   assert.match(prompt, /4000 字以上.*不强求完成整件事/);
   assert.match(prompt, /本楼留在当前局势/);
-  assert.doesNotMatch(prompt, /数日甚至更久|阶段性大事件|精准停在下一层/);
+  for (const text of [prompt, buildPrompt(b, settings, {}, 'replan')])
+    assert.doesNotMatch(text, /数周、数月|时间蒙太奇|阶段性大事件|精准停在下一层/);
   assert.deepEqual(stay, b);
   const planUpdates = { acts: [{from:3, goal:'追踪渔船'}] };
   const trick = transition(b, { ...wild(), planUpdates });
