@@ -1,4 +1,5 @@
 import { isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
+import { bindRecovery, planRecovery } from './src/history-recovery.js';
 import { editAct } from './src/chapter-plan.js';
 import { createDirector, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
@@ -49,10 +50,13 @@ async function readSaved(ctx, { group, target }) {
   }
   return file;
 }
+function hasChatHeader(first) {
+  return first && (first.chat_metadata !== undefined ||
+    (first.mes === undefined && (first.user_name !== undefined || first.character_name !== undefined)));
+}
 function containsWrite(file, { index, swipe, id, rosterLocation, branchId }) {
   const first = file[0];
-  const hasHeader = first && (first.chat_metadata !== undefined ||
-    (first.mes === undefined && (first.user_name !== undefined || first.character_name !== undefined)));
+  const hasHeader = hasChatHeader(first);
   if (rosterLocation) {
     const savedRoster = rosterLocation === 'header' ? first?.chat_metadata : file[hasHeader ? 1 : 0];
     return savedRoster?.storyGridCoopOps?.some(op => op.id === id);
@@ -417,6 +421,66 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     };
   }
   let cancelSkipped;
+  async function recoverHistory() {
+    const ctx = context(), key = owner(ctx);
+    check(ctx.chatId && ctx.chat.length, '请先打开聊天');
+    check(settings().enabled, '请先在设置中启用剧情棋盘');
+    check(!generating && !manualRequest && !savingChats.has(key) && !engine.settling &&
+      !engine.settlingReply(ctx.chat.at(-1)), '请等待本轮操作结束');
+    const { changes, snapshot } = planRecovery(ctx.chat, ctx.chatMetadata, (index, choices) => {
+      const list = choices.map((op, i) => {
+        const delta = (op.affinity ?? op.result?.coopAffinity ?? []).map(row => row.id + ' ' + (row.delta > 0 ? '+' : '') + row.delta);
+        return (i + 1) + '. ' + (op.result?.recap || op.text || op.reviewText).slice(0, 90) +
+          (delta.length ? '（好感变化 ' + delta.join('、') + '）' : '');
+      });
+      const input = globalThis.prompt?.('第 ' + (index + 1) + ' 条消息有多份历史结算，请输入版本编号。取消将放弃整次恢复。\\n' + list.join('\\n'));
+      return choices[Number(input) - 1];
+    });
+    if (!changes.length) return notice('当前分支没有需要重新绑定的历史结算。');
+    const { board, coop } = snapshot;
+    const position = board ? board.title + ' · 第 ' + (board.nodes[board.currentNodeId].layer + 1) + ' 层' : '尚未开局';
+    const summary = Object.values(coop.characters).map(c => c.name + ' ' + c.affinity);
+    if (!globalThis.confirm?.([
+      '信任历史结算并恢复进度？',
+      '当前聊天第 ' + (changes[0].index + 1) + ' 至 ' + (changes.at(-1).index + 1) + ' 条消息中，共 ' + changes.length + ' 条需要恢复。',
+      '试回放结果：' + position,
+      summary.length ? '好感度：' + summary.slice(0, 8).join('、') + (summary.length > 8 ? ' 等' : '') : '',
+      '仅绑定各楼当前选中的回复版本，保留现有正文和其他 Swipe，不调用 AI。',
+      '旧结算可能与新正文冲突。请先备份，仅在剧情事实未改变时确认保存。',
+    ].filter(Boolean).join('\\n'))) return;
+    const now = context();
+    check(owner(now) === key && changes.every(({ index, message, swipe, copy }) =>
+      now.chat[index] === message && message.swipe_id === swipe && message.mes === copy.mes),
+      '聊天已改变，请重新恢复');
+    const target = settings().saveVerification === 'light' ? null : saveTarget(now);
+    let release, rollback;
+    savingChats.set(key, new Promise(resolve => { release = resolve; }));
+    try {
+      rollback = bindRecovery(changes);
+      check(await now.saveChat() !== false, '历史结算恢复保存失败');
+      if (target) {
+        const file = await readSaved(now, target);
+        const offset = hasChatHeader(file[0]) ? 1 : 0;
+        check(changes.every(({ index, swipe, id }) =>
+          metadata({ ...file[index + offset], swipe_id: swipe }).bodyId === id),
+          '历史结算未完整保存，请刷新聊天核对');
+      }
+      if (owner(context()) === key) notice('已恢复 ' + changes.length + ' 条历史结算。' + position);
+    } catch (error) {
+      if (!error?.unverified) rollback?.();
+      throw error;
+    } finally {
+      savingChats.delete(key);
+      release();
+      if (owner(context()) === key) {
+        engine.reset();
+        automaticSettlementFailure = resettleFeedback = null;
+        recommendRevision++;
+        render();
+      }
+    }
+  }
+  const trustHistory = () => recoverHistory().catch(report);
   function askSkipped() {
     cancelSkipped?.();
     const modal = document.querySelector('#sg-board-modal[open]');
@@ -767,6 +831,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     actions: {
       choose,
       coop: coopAction,
+      trustHistory,
       coopBusy: () => !!capsuleController,
       coopSaving: () => savingChats.has(owner(context())),
       saveErrors,
@@ -813,6 +878,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     },
     settingsView: (container) =>
       renderSettings(container, settings(), {
+        trustHistory,
         save: () => {
           context().saveSettingsDebounced();
           if (!settings().enabled) resetHost();

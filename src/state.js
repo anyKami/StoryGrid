@@ -337,6 +337,11 @@ function rosterTimeline(chat, chatMetadata) {
 // survives branch changes and therefore cannot identify the intended verdict.
 function chooseVersion(versions, op, chat, index, end, selectedBase) {
   const peers = versions.filter(v => v.kind === op.kind && v.base === op.base);
+  const pinned = metadata(chat[index]).bodyId;
+  if (pinned) {
+    const selected = peers.find(v => v.id === pinned);
+    if (selected) return selected;
+  }
   const body = settlementBody(chat[index]);
   const exact = peers.find(v => v.text === body);
   if (exact) return exact;
@@ -372,7 +377,7 @@ export function beforeTurn(chat, index, chatMetadata, turn) {
 }
 
 // until is an inclusive message index. Receipts on user messages never advance the board.
-export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase) {
+export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase, applied) {
   const roster = rosterTimeline(chat, chatMetadata);
   // Classify the message before applying its operations. The opening anchor
   // belongs to the preceding scene, the closing reply to the side story.
@@ -597,6 +602,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         } else continue;
       }
       if (op.kind !== 'undo' && op.kind !== 'redo') redos.length = 0;
+      applied?.add(op);
       revision = op.id;
       // Preserve the original turn as the base for a later first settlement.
       if (op.kind !== 'redo' && op.kind !== 'outline' && (op.kind !== 'coop' || op.control)) boardRevision = revision;

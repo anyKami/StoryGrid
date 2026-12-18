@@ -1977,6 +1977,44 @@ test('暂停、结算和保存中同时禁用撤销与恢复', async t => {
   disabled(false);
 });
 
+test('信任历史结算须确认，保存失败或读回缺失回滚，成功后保留改写正文和钥匙', async t => {
+  const h = setupResettle(t);
+  const original = structuredClone(h.ctx.chat);
+  const oldConfirm = globalThis.confirm, oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.confirm = oldConfirm; globalThis.fetch = oldFetch; });
+  h.reply.mes = '船长递来修改过的信物。';
+  h.app.render();
+  const before = structuredClone(h.ctx.chat);
+  const recover = () => h.find(e => e.textContent === '信任历史结算并恢复进度').click();
+  let calls = 0, confirmed = false;
+  h.ctx.saveChat = async () => { calls++; return false; };
+  globalThis.confirm = text => { assert.match(text, /共 1 条.*恢复/); return confirmed; };
+  recover();
+  await nextTick();
+  assert.equal(calls, 0);
+  assert.deepEqual(h.ctx.chat, before);
+  confirmed = true;
+  recover();
+  await nextTick();
+  assert.equal(calls, 1);
+  assert.deepEqual(h.ctx.chat, before);
+  h.ctx.saveChat = async () => { calls++; };
+  Object.assign(h.ctx, {characterId:0, characters:[{name:'守卫',avatar:'guard.png'}], getRequestHeaders:()=>({})});
+  globalThis.fetch = async () => ({ok:true, json:async () => before});
+  recover();
+  await nextTick();
+  assert.deepEqual(h.ctx.chat, before);
+  globalThis.fetch = async () => ({ok:true, json:async () => [{user_name:'玩家'}, ...structuredClone(h.ctx.chat)]});
+  h.app.map.open('settings');
+  recover();
+  await nextTick();
+  assert.equal(calls, 3);
+  assert.equal(h.reply.mes, before.at(-1).mes);
+  assert.deepEqual(replay(h.ctx.chat).board, replay(original).board);
+  assert.equal(metadata(h.reply).bodyId, 'old');
+  assert.equal(replay(h.ctx.chat).staleSettlement, null);
+});
+
 function setupResettle(t, settleReply, decide) {
   t.after(() => clearTimeout(notice.timer));
   const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply, decide });

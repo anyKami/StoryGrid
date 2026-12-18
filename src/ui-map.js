@@ -1053,6 +1053,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       warning.setAttribute('role', 'status');
       alerts.append(warning);
     }
+    if (staleSettlement && !recovery?.pending && actions.trustHistory)
+      alerts.append(button('信任历史结算并恢复进度', actions.trustHistory));
     const total = b ? Math.max(...Object.values(b.nodes).map((n) => n.layer)) + 1 : 0;
     const progress = b?.endedEarly ? '本章已主动结束' : b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
     const paused = settings().enabled === false;

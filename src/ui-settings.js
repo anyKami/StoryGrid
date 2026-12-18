@@ -221,6 +221,10 @@ export function renderSettings(container, s, actions, active = '常规') {
   add(general, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });
   general.append(el('small', null, '智能仅核对开局、结局、羁绊升阶门槛、归档和手动关键操作。严格还会核对移动、线索和好感变化，可能多次下载完整聊天。轻量只依赖酒馆保存，无法发现静默失败。'));
 
+  if (actions.trustHistory) {
+    general.append(button('信任历史结算并恢复进度', actions.trustHistory),
+      el('small', null, '批量改词导致进度丢失时使用。先试回放当前聊天的已选回复，确认后保存。'));
+  }
   const link = group('逻辑裁判');
   let validateParams, paramsInput;
   link.append(apiConfigPicker(s, refreshConnection, () => {
