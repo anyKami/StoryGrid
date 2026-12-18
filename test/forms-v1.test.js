@@ -1900,6 +1900,83 @@ test('旧档撤销后可原地恢复位移和楼后钥匙，保存失败可重�
   assert.equal(replay(h.ctx.chat).board.endedEarly, true);
 });
 
+test('未结算旧楼撤销恢复后仍可补结算，保存失败和切换 Swipe 不污染原分支', async t => {
+  const h = setupRetry(t, '走向驿站', '抵达驿站', { settleReply: async () => ({
+    flags: [{ id: 'key', kind: 'hidden_key', text: '铜钥匙' }], recap: '拿到钥匙',
+  }) });
+  const turn = { kind: 'turn', id: 'move', base: 'start', decision: advance() };
+  append(h.reply, turn);
+  writeMetadata(h.reply, { turn: { base: 'start', input: h.ctx.chat[1].mes, op: turn } });
+  const button = () => h.find(e => e.textContent === '补结算本楼');
+  h.app.map.open();
+  for (let i = 0; i < 2; i++) {
+    await h.app.manual('undo');
+    assert.ok(!button());
+    await h.app.manual('redo');
+    assert.ok(button());
+  }
+  h.reply.swipe_id = 1;
+  h.app.render();
+  assert.ok(!button());
+  h.reply.swipe_id = 0;
+  h.app.render();
+  assert.ok(button());
+  h.ctx.saveChat = async () => false;
+  await assert.rejects(h.app.manual('resettle'));
+  assert.ok(button());
+  h.ctx.saveChat = async () => {};
+  await h.app.manual('resettle');
+  assert.equal(metadata(h.reply).ops.at(-1).base, 'move');
+  assert.ok(replay(h.ctx.chat).board.flags.some(f => f.id === 'key'));
+  assert.ok(!button());
+});
+
+test('跳过裁判后撤销和恢复均先确认，取消保留补判', async t => {
+  t.after(() => clearTimeout(notice.timer));
+  for (const redo of [false, true]) {
+    const h = setupRetry(t, '看看', '港口', {});
+    const first = h.ctx.chat[0];
+    append(first, {kind:'turn', id:'move', base:'start', decision:advance()});
+    if (redo) append(first, {kind:'undo', id:'u', base:'move'});
+    const base = redo ? 'u' : 'move';
+    writeMetadata(h.reply, {turn:{ base, input:'看看', op:null }});
+    h.app.map.open();
+    const find = text => h.find(e => e.textContent === text);
+    find(redo ? '恢复上次位移' : '撤销本次位移').click();
+    assert.ok(find('放弃补判并继续'));
+    find('取消').click();
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).revision, base);
+    assert.equal(metadata(h.reply).turn.op, null);
+    h.app.map.close();
+  }
+});
+
+test('暂停、结算和保存中同时禁用撤销与恢复', async t => {
+  let busy = true, resolve;
+  const h = setup(t, undefined, { historyBusy: () => busy, redo() {},
+    undo: () => new Promise(done => { resolve = done; }) });
+  h.state.canUndo = h.state.canRedo = true;
+  h.map.open();
+  const disabled = value => {
+    for (const label of ['撤销本次位移', '恢复上次位移']) assert.equal(h.byText(label).disabled, value);
+  };
+  disabled(true);
+  busy = false;
+  h.settings.enabled = false;
+  h.map.render();
+  disabled(true);
+  h.settings.enabled = true;
+  h.map.render();
+  disabled(false);
+  h.byText('撤销本次位移').click();
+  h.map.render();
+  disabled(true);
+  resolve();
+  await nextTick();
+  disabled(false);
+});
+
 function setupResettle(t, settleReply, decide) {
   t.after(() => clearTimeout(notice.timer));
   const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply, decide });

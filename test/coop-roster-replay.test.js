@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { generateChapterSkeleton } from '../src/mapgen.js';
-import { append, metadata, replay, resettlementReply, tailAllowsSettlement } from '../src/state.js';
-import { advance, fixture, verdict } from './fixture.js';
+import { append, metadata, replay, resettlementReply, unsettledTurn, tailAllowsSettlement } from '../src/state.js';
+import { advance, detail, fixture, verdict } from './fixture.js';
 
 const character = { type: 'add', id: 'phoebe', name: '菲碧', rankPlan: 4, initialAffinity: 28,
   createdAt: '2026-12-11', notes: '辨认遗物' };
@@ -16,6 +16,38 @@ const turn = (id, base, decision = verdict('stay')) => ({ kind: 'turn', id, base
 const settle = (id, base, text, result = {}) => ({ kind: 'settle', id, base, text,
   result: { flags: [], recap: text, ...result } });
 const change = (delta, reason) => [{ id: 'phoebe', delta, reason }];
+
+test('撤销后开局中断留下的有效胶囊在恢复和再次撤销后均保留', () => {
+  const reply = {mes:'到港'};
+  append(reply, { kind:'start', id:'s', board:fixture() });
+  append(reply, { kind:'coop', id:'add', base:'s', action:{...character,initialAffinity:30} });
+  append(reply, turn('t', 'add', advance()));
+  append(reply, {kind:'undo', id:'u', base:'t'});
+  append(reply, capsuleOp('u'));
+  for (const op of [{kind:'redo', id:'r', base:'u'}, {kind:'undo', id:'u2', base:'r'}]) {
+    append(reply, op);
+    const current = replay([reply]);
+    assert.equal(current.revision, op.id);
+    assert.equal(current.coop.capsules.phoebe.id, capsule.id);
+  }
+});
+
+test('同楼连续撤销两次须完整恢复后才能补结算，已结算不重复', () => {
+  const reply = {mes:'到达闸门'};
+  const chat = [reply];
+  append(reply, {kind:'start', id:'s', board:fixture()});
+  append(reply, turn('first', 's', advance()));
+  append(reply, turn('second', 'first', verdict('align', {target:'gate', recap:'到达闸门', details:[detail('beacon')]})));
+  for (const [kind, id, base] of [['undo','u1','second'],['undo','u2','u1'],['redo','r1','u2']]) {
+    append(reply, {kind,id,base});
+    assert.equal(unsettledTurn(chat, replay(chat)), null);
+  }
+  append(reply, {kind:'redo', id:'r2', base:'r1'});
+  assert.equal(unsettledTurn(chat, replay(chat)).id, 'second');
+  append(reply, settle('post','second',reply.mes));
+  assert.equal(replay(chat).revision, 'post');
+  assert.equal(unsettledTurn(chat, replay(chat)), null);
+});
 
 function invitedBoard() {
   const board = fixture();

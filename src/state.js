@@ -183,15 +183,35 @@ export function sameSettlementText(left, right) {
   const normalize = text => stripIllustrations(text).replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
   return normalize(left) === normalize(right);
 }
+// Only cancel balanced undo/redo chains on this swipe. Keep the real revision
+// for save checks; settlement still belongs to the original turn.
+function pairedHistory(ops) {
+  if (!ops.some(op => op.kind === 'redo')) return null;
+  const stack = [], paired = new Set();
+  let last;
+  for (const op of ops) {
+    if (op.kind === 'coopCache') continue;
+    if (op.base !== last) stack.length = 0;
+    if (op.kind === 'undo' && op.base === last) stack.push(op);
+    else if (op.kind === 'redo' && stack.length) {
+      paired.add(stack.pop());
+      paired.add(op);
+    } else stack.length = 0;
+    last = op.id;
+  }
+  return paired;
+}
+
 // Editing a reply can rewind replay to an earlier valid revision. Even then,
 // a later chapter, undo or turn stored on the same swipe must be preserved.
 export function tailAllowsSettlement(reply, base) {
   const ops = metadata(reply).ops ?? [];
+  const paired = pairedHistory(ops);
   const index = ops.findIndex(op => op.id === base);
   if (index < 0) return false;
   const versions = new Set();
   return ops.slice(index + 1).every(op => {
-    if (op.kind === 'coopCache') return true;
+    if (paired?.has(op) || op.kind === 'coopCache') return true;
     if (op.kind === 'coop' && !op.control) {
       if (versions.has(op.base)) versions.add(op.id);
       return true;
@@ -217,10 +237,11 @@ export function resettlementReply(chat, { board, revision, staleSettlement }) {
 // but a settlement always belongs to the underlying turn on this swipe.
 export function settlementBase(reply, revision) {
   const ops = metadata(reply).ops ?? [];
+  const paired = pairedHistory(ops);
   for (let i = ops.length - 1; i >= 0; i--) {
     const op = ops[i];
     if (op.id !== revision) continue;
-    if (op.kind !== 'outline' && !(op.kind === 'coop' && !op.control)) break;
+    if (!paired?.has(op) && op.kind !== 'outline' && !(op.kind === 'coop' && !op.control)) break;
     revision = op.base;
   }
   return revision;
@@ -423,9 +444,17 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     for (const op of ops) {
       const matchesBase = op.base === revision || skippedIdle.has(op.base);
       if (op.kind === 'coopCache') {
-        const c = coop.characters[op.action.id];
-        if (op.base === revision && c?.locked && c.pendingTargetRank === op.action.capsule?.targetRank)
-          coop = applyCoopAction(coop, op.action);
+        if (op.base !== revision) continue;
+        const cache = roster => {
+          const c = roster.characters[op.action.id];
+          return c?.locked && c.pendingTargetRank === op.action.capsule?.targetRank
+            ? applyCoopAction(roster, op.action) : roster;
+        };
+        coop = cache(coop);
+        for (const restored of redos) {
+          restored.coop = cache(restored.coop);
+          restored.previous.coop = cache(restored.previous.coop);
+        }
         continue;
       }
       if (op.kind === 'coopIdle') {
@@ -503,7 +532,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         if (op.kind === 'undo') {
           if (!moves.length) continue;
           const previous = moves.pop();
-          redos.push({ previous, board, lastReview, completedAt, coop, affinityHistory });
+          redos.push({ previous, boardRevision, board, lastReview, completedAt, coop, affinityHistory });
           // Undoing a manual close keeps affinity earned during the interlude.
           if (!board.endedEarly) ({ coop, affinityHistory } = previous);
           ({ board, lastReview, completedAt } = previous);
@@ -511,7 +540,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (!redos.length) continue;
           const restored = redos.pop();
           moves.push(restored.previous);
-          ({ board, lastReview, completedAt, coop, affinityHistory } = restored);
+          ({ boardRevision, board, lastReview, completedAt, coop, affinityHistory } = restored);
         } else if (op.kind === 'outline') {
           // Rejudging an edited reply may have passed or replaced this act.
           if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
@@ -570,7 +599,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       if (op.kind !== 'undo' && op.kind !== 'redo') redos.length = 0;
       revision = op.id;
       // Preserve the original turn as the base for a later first settlement.
-      if (op.kind !== 'outline' && (op.kind !== 'coop' || op.control)) boardRevision = revision;
+      if (op.kind !== 'redo' && op.kind !== 'outline' && (op.kind !== 'coop' || op.control)) boardRevision = revision;
       skippedIdle.clear();
     }
   }

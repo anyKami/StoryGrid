@@ -568,6 +568,7 @@ test('临近迷雾格一次补上正式标题、局势、剧本和出边，拒�
     details: [...new Set([chosen.to, ...kids.map(e => e.to)])].map(detail), choices: options });
   model.answer = () => structuredClone(result);
   const stored = await director.decide(b, '跟进', chosen);
+  assert.match(model.prompts.at(-1), /已有远景 title 时可沿用或细化，仍须写出 title/);
   const compact = JSON.parse(model.prompts.at(-1).split('\n').find(s => s.startsWith('棋盘：')).slice(3));
   assert.equal(Object.keys(compact.nodes).length, Object.keys(b.nodes).length);
   assert.equal(compact.edges.length, b.edges.length);

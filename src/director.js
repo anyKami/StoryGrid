@@ -1007,7 +1007,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           candidate && 'stay 只更新 flags，details 和 choices 必须为空。',
           !performing && 'details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
             (refresh ? '仅填活当前格的直连下格。' : '填活新当前格及其所有直连下格。') +
-            '首次填活迷雾格必写正式 title 与 situation，替换两个占位文本；未知格入场时翻牌。',
+            '首次填活迷雾格必写正式 title 与 situation（已有远景 title 时可沿用或细化，仍须写出 title），替换迷雾占位文本；未知格入场时翻牌。',
           !performing && updateInstructions + '原样使用棋盘中的路线 id，不改更远骨架。' +
             (refresh ? '重推时覆盖当前格的每条出边。' : '沿已有路线移动或跳格时，覆盖目标格的每条出边。'),
           '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',

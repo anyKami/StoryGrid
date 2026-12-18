@@ -461,10 +461,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       check(options.revision === revision, '章节进度已改变，请重新调整目标');
       if (editAct(board, options.from, options.goal) === board) return { unchanged: true };
     }
-    if (editingPlan || finish || resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
+    const historyAction = kind === 'undo' || kind === 'redo';
+    if (historyAction || editingPlan || finish || resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
     const altersTurn = editingPlan || finish || kind === 'refresh' || (kind === 'coop' &&
       ['confirm','reconsider','regenerate','archive','fail'].includes(options.type));
-    if (altersTurn) {
+    if (historyAction || altersTurn) {
       const entry = metadata(anchor).turn;
       if (entry?.op === null && entry.base === revision && skippedChoice !== 'discard') {
         check(typeof skippedChoice === 'function', '请先补判本楼路线，或明确放弃补判');
@@ -483,6 +484,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         check(choice === 'discard', '未确认放弃补判');
         return manual(kind, options, signal, 'discard');
       }
+    }
+    if (altersTurn) {
       // A disabled switch or temporary placeholder cannot erase a previously owed verdict.
       const owed = unsettledTurn(initial.chat, snapshot);
       if (owed && !owed.postDisabled && director.settleReply && !(kind === 'coop' && options.type === 'archive'))
@@ -802,8 +805,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       start: (o, signal) => manual('start', o, signal),
       editAct: options => manual('outline', options, undefined, askSkipped),
       finish: () => manual('finish', undefined, undefined, askSkipped).catch(report),
-      undo: () => manual('undo').catch(report),
-      redo: () => manual('redo').catch(report),
+      historyBusy: () => engine.settlingReply(context().chat.at(-1)),
+      undo: () => manual('undo', undefined, undefined, askSkipped).catch(report),
+      redo: () => manual('redo', undefined, undefined, askSkipped).catch(report),
       recommend: typeof director.recommend === 'function' ? recommend : undefined,
       recommendKey,
     },

@@ -144,7 +144,25 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   let chapterRequest = null;
   let chapterView = null;
   let chapterProgressButton = null;
-  let undoButton = null;
+  let undoButton, redoButton, historyPending = false;
+  function syncHistory(snapshot, recovery) {
+    const busy = historyPending || settings().enabled === false || snapshot.staleSettlement ||
+      recovery?.pending || actions.historyBusy?.();
+    if (undoButton) undoButton.disabled = !snapshot.canUndo || !!busy;
+    if (redoButton) redoButton.disabled = !snapshot.canRedo || !!busy;
+  }
+  async function runHistory(action) {
+    if (historyPending) return;
+    historyPending = true;
+    try {
+      syncHistory(state());
+      await action();
+    } finally {
+      historyPending = false;
+      const latest = state();
+      syncHistory(latest, settlementStatus?.(latest));
+    }
+  }
   let checkRecommendationProgress = null;
   const recommendationCache = new Map();
   function cancelRecommendation() {
@@ -952,7 +970,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
   }
   function render(userAction = false, coopTarget = null, snapshot = state()) {
     modal.dataset.checkColor = settings().checkColor ?? 'green';
-    const { board: b, canUndo, lastReview, staleSettlement } = snapshot,
+    const { board: b, lastReview, staleSettlement } = snapshot,
       n = b?.nodes[b.currentNodeId];
     const recovery = settlementStatus?.(snapshot);
     const showingChapter = tab === 'map' && (!b || drawer !== null);
@@ -991,7 +1009,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       chapterProgressButton.hidden = !chapterView || showingChapter;
       chapterProgressButton.textContent = chapterRequest ? '查看推演进度' : '返回生成表单';
     }
-    if (undoButton) undoButton.disabled = !canUndo || Boolean(staleSettlement);
+    syncHistory(snapshot, recovery);
     alerts.replaceChildren();
     const saveErrors = actions.saveErrors?.() ?? [actions.lastSaveError?.()].filter(Boolean);
     if (snapshot.replayWarning) {
@@ -1112,12 +1130,14 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     tabs.append(chapterProgressButton);
     if (b && tab === 'map') {
       tabs.append(el('span', 'progress', progress));
-      undoButton = button(b.endedEarly ? '撤销结章' : '撤销本次位移', actions.undo);
-      undoButton.disabled = !canUndo || Boolean(staleSettlement);
+      undoButton = button(b.endedEarly ? '撤销结章' : '撤销本次位移', () => runHistory(actions.undo));
+      redoButton = null;
       tabs.append(undoButton);
       if (snapshot.canRedo && !staleSettlement && actions.redo && drawer === null) {
-        tabs.append(button(snapshot.redoFinish ? '恢复结章' : '恢复上次位移', actions.redo));
+        redoButton = button(snapshot.redoFinish ? '恢复结章' : '恢复上次位移', () => runHistory(actions.redo));
+        tabs.append(redoButton);
       }
+      syncHistory(snapshot, recovery);
       const reviewBody = (!recovery || (recovery.optional && !recovery.pending)) && actions.reviewBody?.();
       if (reviewBody) tabs.append(button('按当前正文重新结算', reviewBody));
       if (drawer === null && !chapterView) {

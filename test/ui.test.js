@@ -7,6 +7,13 @@ import { prepareBoard } from '../src/board.js';
 import { fixture } from './fixture.js';
 import '../index.js';
 
+test('README 中的世界书扫描、补写与聊天预设路径对应当前设置页签', async () => {
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /设置 → 上下文 → 使用酒馆原生世界书扫描/);
+  assert.match(readme, /裁判漏写格子或行动时自动补写.*设置 → 常规/);
+  assert.match(readme, /设置 → API 连接 → 聊天预设/);
+});
+
 test('入口清单、版本、零依赖与移动端断点', async () => {
   const json = async (name) => JSON.parse(await readFile(new URL('../' + name, import.meta.url)));
   const [m, p] = await Promise.all([json('manifest.json'), json('package.json')]);
