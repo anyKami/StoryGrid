@@ -2610,6 +2610,64 @@ test('开局默认推荐，复用同进度缓存，按继承切换与换一批�
   assert.equal(requests.length, 3);
 });
 
+test('多批推荐可本地翻页、记住选卡、从旧批换新并开局，聊天进度变化时隔离历史', async t => {
+  const requests = [], starts = [];
+  let progress = 1;
+  const { map, byText, body } = setup(t, undefined, {
+    recommendKey: () => progress,
+    recommend: async options => {
+      requests.push(options);
+      if (requests.length === 3) throw new Error('换批超时');
+      return sampleDirections(options.baseGenre, requests.length);
+    },
+    start: async options => { starts.push(options); },
+  });
+  const cards = () => [...body.descendants()].filter(e => e.className === 'sg-rec-card');
+  map.start();
+  await nextTick();
+  assert.ok(byText('第 1 / 1 批'));
+  assert.ok(byText('上一批').disabled && byText('下一批').disabled);
+  cards()[1].click();
+  byText('换一批推荐').click();
+  assert.equal(byText('生成棋盘').disabled, true);
+  await nextTick();
+  const previous = n => sampleDirections(requests[0].baseGenre, n).map(({ genre, title, summary }) => ({ genre, title, summary }));
+  assert.deepEqual(requests[1].previousDirections, previous(1));
+  assert.ok(byText('第 2 / 2 批'));
+  cards()[2].click();
+  byText('上一批').click();
+  assert.ok(byText('码头旧友1'));
+  assert.equal(cards()[1].dataset.selected, 'true');
+  byText('下一批').click();
+  assert.equal(cards()[2].dataset.selected, 'true');
+  assert.equal(requests.length, 2);
+  byText('上一批').click();
+  byText('换一批推荐').click();
+  await nextTick();
+  assert.ok(byText('剧情方向推荐失败。换批超时'));
+  assert.ok(byText('码头旧友1'));
+  assert.equal(byText('生成棋盘').disabled, false);
+  assert.deepEqual(requests[2].previousDirections, [...previous(1), ...previous(2)]);
+  byText('重新推荐').click();
+  await nextTick();
+  assert.deepEqual(requests[3].previousDirections, requests[2].previousDirections);
+  assert.ok(byText('第 3 / 3 批'));
+  byText('上一批').click();
+  map.close();
+  map.start();
+  assert.ok(byText('第 2 / 3 批'));
+  assert.equal(requests.length, 4);
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[0].direction.title, '新手掌舵2');
+  progress++;
+  map.start();
+  await nextTick();
+  assert.equal(requests[4].previousDirections, undefined);
+  assert.ok(byText('第 1 / 1 批'));
+  assert.ok(byText('上一批').disabled);
+});
+
 test('切换成人向档位立即更新推荐，回到自然发展只复用原先的推荐', async t => {
   const modes = [];
   const { map, control, byText } = setup(t, undefined, {

@@ -936,6 +936,36 @@ test('开局推荐区分左卡正统延续与中右换轨，延续世界观并�
   }
 });
 
+test('换批三项都可换流派，回传历次主线并拒绝旧标题、原样简介和非法流派', async () => {
+  const { director, model } = directorMock({ genre: 'growth' });
+  const previousDirections = [
+    { genre: 'growth', title: '接过船舵', summary: '学徒第一次独自撑船。' },
+    { genre: 'daily', title: '归港日', summary: '渔家筹办团圆宴。' },
+  ];
+  const options = { previousDirections, adultMode: 'off' };
+  const items = [
+    { genre: 'mystery', title: '无主的货单', summary: '追查一批消失的货物。' },
+    { genre: 'growth', title: '港口译员', summary: '船员要在两种方言间化解误会。' },
+    { genre: 'intrigue', title: '两岸税约', summary: '渡口的关税谈判陷入僵局。' },
+  ];
+  model.answer = () => ({ recommendations: items });
+  assert.deepEqual(await director.recommend(options), items.map(item => ({ ...item, continued: false })));
+  const prompt = model.prompts.at(-1);
+  assert.deepEqual(promptData(prompt, '历次推荐：'), previousDirections);
+  assert.match(prompt, /第 1 项无需延续原流派.*三个互不相同/);
+  assert.match(prompt, /核心事件.*主舞台.*目标.*取舍.*禁止只换标题/);
+  assert.doesNotMatch(prompt, /首项参考节奏|必须原样等于基准流派|第 1 项同题换皮/);
+  assert.match(prompt, /严格防剧透/);
+  for (const [change, error] of [
+    [{ genre: 'growth' }, /候选流派/], [{ genre: 'secret' }, /候选流派/],
+    [{ genre: '未知' }, /候选流派/], [{ title: ' 接过船舵 ' }, /标题重复/],
+    [{ summary: ' 渔家筹办团圆宴。 ' }, /简介与之前重复/],
+  ]) {
+    model.answer = () => ({ recommendations: [{ ...items[0], ...change }, ...items.slice(1)] });
+    await assert.rejects(director.recommend(options), error);
+  }
+});
+
 test('推荐随本章档位过滤题材，关闭时上章的成人题材也不混入基准', async () => {
   const { director, model } = directorMock({ genre: 'secret', adultMode: 'natural' });
   const items = ids => ({ recommendations: ids.map(genre => ({genre, title: genre, summary: '沿岸灯光亮起'})) });

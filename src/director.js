@@ -686,9 +686,14 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const baseGenre = base.adult && !adultEnabled(adultMode) ? 'romance' : base.id;
       const baseGenreRule = baseGenre === 'custom'
         ? (options.baseGenreRule ?? s.customGenreRule ?? '').trim() : '';
+      const previous = options.previousDirections ?? [];
+      const reroll = previous.length > 0;
       const candidates = availableGenres(adultMode)
-        .filter(({ id }) => id !== 'custom' && id !== baseGenre)
+        .filter(({ id }) => id !== 'custom' && (reroll || id !== baseGenre))
         .map(({ id, name, rule }) => ({ id, name, rule }));
+      if (reroll && baseGenre === 'custom') {
+        candidates.push({ id: 'custom', name: base.name, rule: baseGenreRule || base.rule });
+      }
       const avoidTitles = Array.isArray(options.avoidTitles)
         ? options.avoidTitles.filter(string).map(title => title.trim()) : [];
       const layers = normalizeLayers(options.layers ?? s.layers);
@@ -703,17 +708,24 @@ export function createDirector(getContext, settings, request = requestJSON) {
         '构思 3 套整章副本主线企划，每套有贯穿全章的主线，短章可合并阶段，严禁写成针对聊天末句的单回合即时反应。',
         '以角色卡、世界书和近期对话已确立的世界观、时代背景、力量体系与整体基调为准。',
         '流派只决定叙事重心和冲突节奏。现实日常不能凭空加入魔法、外星、义体或丧尸；中世纪西幻不得强塞现代科技或东方修真；轻松治愈的故事不强塞极端血腥死斗。可在西幻写城邦利益周旋，也可在现代校园写贴近日常的心理疑云。',
-        '第 1 项的 genre 必须原样等于基准流派 id（baseGenre）。紧扣正在发生的事件、眼前矛盾、关键物件与人物处境，顺势推进整章主线。',
-        '第 2、3 项从候选流派选两个互不相同的 genre，严禁与第 1 项同题换皮。各用一个贴合当前世界观与人物处境的自然逻辑契机，将整章的主舞台、核心矛盾或目标切向新方向，例如顺线索转景、来客打破僵局，或人物关系的旧伏笔浮现。不得凭空引入无铺垫的超现实设定。',
-        '第 2、3 项之间也要拉开流派气质、节奏与体验维度，核心事件与主舞台都要明显区隔。例如一条侧重外部局势，另一条侧重人物关系、未知探索或成长试炼。',
-        '基准流派 id：' + baseGenre + '；基调：' + (baseGenreRule || GENRES[baseGenre].rule),
-        '首项参考节奏：' + GENRES[baseGenre].rhythm.join(' → ') + '。仅用于构思，按玩家说明调整，别在简介照抄分幕或预判成败。',
+        ...(reroll ? [
+          '换一批推荐：第 1 项无需延续原流派。三项从候选流派中任选三个互不相同的 genre，优先尝试此前较少使用的流派。',
+          '以下是此前各批推荐，仅供避重，均非已发生的剧情。每项都要从当前处境自然切入，与本批另两项及历次方向逐一比较。',
+          '历次推荐：' + JSON.stringify(previous),
+          '每项换一个核心事件，并在主舞台、人物目标或关键取舍上至少再改变一处。禁止只换标题、流派、人物或措辞来重述同一主线。',
+        ] : [
+          '第 1 项的 genre 必须原样等于基准流派 id（baseGenre）。紧扣正在发生的事件、眼前矛盾、关键物件与人物处境，顺势推进整章主线。',
+          '第 2、3 项从候选流派选两个互不相同的 genre，严禁与第 1 项同题换皮。各用一个贴合当前世界观与人物处境的自然逻辑契机，将整章的主舞台、核心矛盾或目标切向新方向，例如顺线索转景、来客打破僵局，或人物关系的旧伏笔浮现。不得凭空引入无铺垫的超现实设定。',
+          '第 2、3 项之间也要拉开流派气质、节奏与体验维度，核心事件与主舞台都要明显区隔。例如一条侧重外部局势，另一条侧重人物关系、未知探索或成长试炼。',
+          '基准流派 id：' + baseGenre + '；基调：' + (baseGenreRule || GENRES[baseGenre].rule),
+          '首项参考节奏：' + GENRES[baseGenre].rhythm.join(' → ') + '。仅用于构思，按玩家说明调整，别在简介照抄分幕或预判成败。',
+        ]),
         '候选流派：' + JSON.stringify(candidates),
         ...(options.carryOver ? [
           '自然承接上一章的结局、余波与未解代价，避免重演已结束的情节。',
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
-        ...(avoidTitles.length ? [
+        ...(!reroll && avoidTitles.length ? [
           '避开这些已经推荐过的方向，构思新的切入点：' + JSON.stringify(avoidTitles),
         ] : []),
         '字段结构示意 {recommendations:[{genre,title,summary},{genre,title,summary},{genre,title,summary}]}。实际输出的键名和字符串值必须使用双引号，recommendations 严格为 3 项。',
@@ -732,16 +744,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
         return item;
       });
       const [first, second, third] = items;
-      check(first.genre === baseGenre, '第 1 条剧情方向须延续基准流派');
       const allowed = candidates.map(({ id }) => id);
-      check(allowed.includes(second.genre) && allowed.includes(third.genre) && second.genre !== third.genre,
+      if (reroll) {
+        check(allowed.includes(first.genre), '第 1 条剧情方向须采用候选流派');
+      } else {
+        check(first.genre === baseGenre, '第 1 条剧情方向须延续基准流派');
+      }
+      check(allowed.includes(second.genre) && allowed.includes(third.genre) && new Set(items.map(item => item.genre)).size === 3,
         '第 2、3 条剧情方向须采用不同的候选流派');
-      const seen = new Set(avoidTitles);
+      const seen = new Set([...avoidTitles, ...previous.map(item => item.title)]);
+      const summaries = new Set(previous.map(item => item.summary));
       return items.map(({ genre, title, summary }, index) => {
         title = title.trim();
         check(!seen.has(title), '剧情方向标题重复，请重新推荐：' + title);
         seen.add(title);
-        return { genre, title, summary: summary.trim(), continued: index === 0 };
+        check(!summaries.has(summary.trim()), '剧情方向简介与之前重复，请重新推荐：' + title);
+        return { genre, title, summary: summary.trim(), continued: !reroll && index === 0 };
       });
     },
     async start(options = {}, signal = new AbortController().signal) {

@@ -82,6 +82,19 @@
 .sg-body {
   padding: 14px 24px 22px;
 }
+.sg-rec-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.sg-rec-pager[hidden] {
+  display: none;
+}
+.sg-rec-pager button:last-child {
+  margin-left: auto;
+}
 .sg-rec-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

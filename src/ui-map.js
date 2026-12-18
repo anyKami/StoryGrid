@@ -339,9 +339,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     generationError.hidden = true;
     let recommended = recommendEnabled && drawer !== 'new-manual';
     let direction = null;
-    let batch = [];
+    let history = { batches: [], page: 0 };
     let visibleKey;
-    let retryTitles;
+    let retryRefresh = false;
     let directionCards = [];
     const plan = el('p', 'chapter-summary');
     function selectedGenre() {
@@ -389,20 +389,26 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       for (const field of [theme.control, genre, rule, adult.control, ...directionCards]) field.disabled = submitting;
       syncPicker();
       describePlan();
-      refresh.hidden = !recommended || !batch.length;
-      refresh.disabled = submitting;
+      const count = history.batches.length;
+      pager.hidden = !direction;
+      pageLabel.textContent = count ? '第 ' + (history.page + 1) + ' / ' + count + ' 批' : '';
+      previousBatch.disabled = submitting || !direction || history.page === 0;
+      nextBatch.disabled = submitting || !direction || history.page >= count - 1;
+      refresh.disabled = submitting || !direction;
       toggle.disabled = submitting;
       cancel.hidden = !submitting;
       toggle.textContent = recommended ? '改为手动填写' : '✨ 查看 AI 推荐';
     }
-    function renderBatch(items) {
-      batch = items;
-      direction = items[0];
+    function renderBatch(page) {
+      history.page = page;
+      const batch = history.batches[page];
+      const { items } = batch;
+      direction = batch.selected;
       const grid = el('div', 'rec-grid');
       const cards = items.map(item => {
         const card = button('', () => {
           if (submitting || formChat !== actions.chatKey?.()) return;
-          direction = item;
+          batch.selected = direction = item;
           cards.forEach((entry, index) => {
             const selected = String(items[index] === item);
             entry.dataset.selected = selected;
@@ -429,27 +435,46 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const box = el('div', 'rec-error');
       const detail = el('p', null, message);
       detail.setAttribute('role', 'status');
-      box.append(detail, button('重新推荐', () => loadRecommendations(retryTitles)));
+      box.append(detail, button('重新推荐', () => loadRecommendations(retryRefresh)));
       replyDetails(box, error);
-      result.replaceChildren(box);
-      updateControls();
+      if (history.batches.length) {
+        renderBatch(history.page);
+        result.append(box);
+      } else {
+        result.replaceChildren(box);
+        updateControls();
+      }
     }
-    async function loadRecommendations(avoidTitles) {
+    async function loadRecommendations(refreshBatch = false) {
       if (submitting || formChat !== actions.chatKey?.() || body.parentNode !== content) return;
       cancelRecommendation();
       const { key, options } = selectionContext();
+      if (refreshBatch && visibleKey !== key) {
+        checkRecommendationProgress();
+        return;
+      }
       visibleKey = key;
-      retryTitles = avoidTitles;
+      retryRefresh = refreshBatch;
       // Editing preferences never spends a request or discards the selected card.
       // Only an explicit recommendation uses the new values as a cache key.
       Object.assign(options, intent(), { layers: normalizeLayers(layers.control.value) });
       const cacheKey = JSON.stringify([key, options.layers, options.chapterGoal, options.endingPreference]);
-      if (!avoidTitles && recommendationCache.has(cacheKey)) {
-        renderBatch(recommendationCache.get(cacheKey));
+      const cached = recommendationCache.get(cacheKey);
+      // A refresh after editing preferences still compares against the displayed history.
+      history = cached ?? (refreshBatch
+        ? { batches: history.batches.map(batch => ({ ...batch })), page: history.page }
+        : { batches: [], page: 0 });
+      if (cached && !refreshBatch) {
+        renderBatch(history.page);
         return;
       }
+      if (refreshBatch) {
+        options.previousDirections = history.batches.flatMap(batch =>
+          batch.items.map(({ genre, title, summary }) => ({ genre, title, summary })));
+        options.avoidTitles = options.previousDirections.map(item => item.title);
+      }
 
-      batch = [];
+      directionCards = [];
       direction = null;
       const status = el('p', 'rec-loading', '正在结合当前剧情构思 3 条方向…');
       status.setAttribute('role', 'status');
@@ -458,16 +483,17 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const controller = new AbortController();
       recommendationRequest = controller;
       try {
-        const items = await actions.recommend({ ...options, ...(avoidTitles && { avoidTitles }) }, controller.signal);
+        const items = await actions.recommend(options, controller.signal);
         if (controller.signal.aborted || !modal.open || body.parentNode !== content) return;
         if (selectionContext().key !== key) {
           checkRecommendationProgress();
           return;
         }
         recommendationCache.delete(cacheKey);
-        recommendationCache.set(cacheKey, items);
+        history.batches.push({ items, selected: items[0] });
+        recommendationCache.set(cacheKey, history);
         if (recommendationCache.size > 8) recommendationCache.delete(recommendationCache.keys().next().value);
-        renderBatch(items);
+        renderBatch(history.batches.length - 1);
       } catch (error) {
         if (!controller.signal.aborted && modal.open && body.parentNode === content) {
           if (selectionContext().key !== key) checkRecommendationProgress();
@@ -555,7 +581,20 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }, 'primary');
 
     const controls = el('div', 'form-row');
-    const refresh = button('换一批推荐', () => loadRecommendations(batch.map(item => item.title)));
+    function changePage(delta) {
+      if (submitting || !direction || formChat !== actions.chatKey?.()) return;
+      if (visibleKey !== selectionContext().key) return checkRecommendationProgress();
+      const page = history.page + delta;
+      if (history.batches[page]) renderBatch(page);
+    }
+    const pager = el('div', 'rec-pager');
+    const pageLabel = el('small');
+    pageLabel.setAttribute('aria-live', 'polite');
+    const previousBatch = button('上一批', () => changePage(-1));
+    const nextBatch = button('下一批', () => changePage(1));
+    const refresh = button('换一批推荐', () => loadRecommendations(true));
+    pager.append(previousBatch, pageLabel, nextBatch, refresh);
+    recommendation.append(pager);
     const toggle = button('', () => {
       if (submitting) return;
       recommended = !recommended;
@@ -571,7 +610,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       render();
     });
     controls.append(submit, cancel);
-    if (recommendEnabled) controls.append(refresh, toggle);
+    if (recommendEnabled) controls.append(toggle);
     if (board) controls.append(button('取消并返回路线图', () => {
       cancelChapter();
       open('map');
@@ -586,9 +625,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       if (!recommended || submitting || visibleKey === selectionContext().key) return;
       cancelRecommendation();
       visibleKey = selectionContext().key;
-      batch = [];
+      history = { batches: [], page: 0 };
       direction = null;
-      retryTitles = undefined;
+      retryRefresh = false;
       showRecommendationError('聊天或棋盘已改变，请按当前进度重新推荐。');
     };
     const view = {

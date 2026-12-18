@@ -289,21 +289,25 @@ async function recommend({ baseGenre, avoidTitles = [] }, signal) {
     intrigue: [
       ['航线尚未画定', '两家船行同时在船坞贴出招募告示，条件写得都很诚恳，码头工人却迟迟不肯应声。'],
       ['换班前的议事桌', '有人在港务厅外摆出一排椅子，船主、渡工和摆摊人都收到请帖，唯独没有人说要谈什么。'],
+      ['灯油的价码', '岛上灯塔只剩三夜的灯油，愿意送油的商会却要求今后独占沿岸仓库。'],
     ],
     mystery: [
       ['无人登记的渡船', '第一班渡船系着陌生的绳结，登记簿上却找不到它的名字。船夫说，昨夜有人替他换过班。'],
       ['退潮后的脚印', '石阶下露出两串方向相反的脚印，旧渡船仍拴在原处。看潮人坐在灯边，等你问起昨夜。'],
+      ['隔河回信', '一封寄到废弃邮站的回信，竟用了明年才会启用的新邮戳。'],
     ],
     growth: [
       ['试掌第一班渡船', '老船夫把掌舵的位置空了出来，让你趁风浪将歇带客人渡河，自己则拎着水壶坐到船尾。'],
       ['绳结学徒的晨练', '学徒们在栈桥下练习赶潮靠岸，有人悄悄让出一个位置，邀你试试用同一条缆绳稳住两艘船。'],
     ],
   };
-  const result = [[baseGenre, continuations], ...Object.entries(alternatives)
+  const result = avoidTitles.length ? Object.entries(alternatives) : [[baseGenre, continuations], ...Object.entries(alternatives)
     .filter(([genre]) => genre !== baseGenre).slice(0, 2)];
   return result.map(([genre, options], i) => {
-    const [title, summary] = options.find(([title]) => !avoidTitles.includes(title)) ?? options[0];
-    return { genre, title, summary, continued: i === 0 };
+    const pick = options.find(([title]) => !avoidTitles.includes(title));
+    if (!pick) throw new Error('预览示例已用完，可翻页查看已有推荐。');
+    const [title, summary] = pick;
+    return { genre, title, summary, continued: !avoidTitles.length && i === 0 };
   });
 }
 async function startChapter(options, signal) {
