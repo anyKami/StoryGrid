@@ -499,6 +499,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const turn = metadata(anchor).turn ?? metadata(user).receipt;
     const userText = user?.mes;
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
+    if (kind === 'redo') check(snapshot.canRedo, '没有可恢复的操作');
     if (kind === 'refresh') check(board?.status === 'active', '请先开启副本');
     const skipped = retry && metadata(anchor).turn;
     if (retry) check(!anchor.is_user && board?.status === 'active' && skipped?.op === null && skipped.base === revision,
@@ -802,6 +803,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       editAct: options => manual('outline', options, undefined, askSkipped),
       finish: () => manual('finish', undefined, undefined, askSkipped).catch(report),
       undo: () => manual('undo').catch(report),
+      redo: () => manual('redo').catch(report),
       recommend: typeof director.recommend === 'function' ? recommend : undefined,
       recommendKey,
     },

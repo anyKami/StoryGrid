@@ -1003,7 +1003,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const detail = saveError.confirmedMissing
         ? '已核对服务器：本次操作未写入存档，请刷新聊天同步。'
         : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
-      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间好感',coopCache:'羁绊计划',finish:'主动结章',outline:'调整阶段目标',undo:'撤销'};
+      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间好感',coopCache:'羁绊计划',finish:'主动结章',outline:'调整阶段目标',undo:'撤销',redo:'恢复'};
       const label = !saveError.confirmedMissing && !saveError.rolledBack ? (operation[saveError.operation] ?? '棋盘') + ' · ' : '';
       const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + label + detail);
       status.setAttribute('role', 'alert');
@@ -1115,6 +1115,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       undoButton = button(b.endedEarly ? '撤销结章' : '撤销本次位移', actions.undo);
       undoButton.disabled = !canUndo || Boolean(staleSettlement);
       tabs.append(undoButton);
+      if (snapshot.canRedo && !staleSettlement && actions.redo && drawer === null) {
+        tabs.append(button(snapshot.redoFinish ? '恢复结章' : '恢复上次位移', actions.redo));
+      }
       const reviewBody = (!recovery || (recovery.optional && !recovery.pending)) && actions.reviewBody?.();
       if (reviewBody) tabs.append(button('按当前正文重新结算', reviewBody));
       if (drawer === null && !chapterView) {

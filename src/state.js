@@ -389,6 +389,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     trackAffinity(floor, base, valid, next);
     return next;
   }
+  const redos = [];
   let board = null,
     revision = null,
     lastReview = null,
@@ -458,6 +459,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         } else {
           const durable = Number.isInteger(op.rosterAt);
           if (!durable && !matchesBase && staleSettlement?.index !== i || appliedRoster.has(op.id)) continue;
+          redos.length = 0;
           appliedRoster.add(op.id);
           rosterRevision = op.id;
           ({ board, coop } = updateRoster(board, coop, op));
@@ -501,9 +503,15 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         if (op.kind === 'undo') {
           if (!moves.length) continue;
           const previous = moves.pop();
+          redos.push({ previous, board, lastReview, completedAt, coop, affinityHistory });
           // Undoing a manual close keeps affinity earned during the interlude.
           if (!board.endedEarly) ({ coop, affinityHistory } = previous);
           ({ board, lastReview, completedAt } = previous);
+        } else if (op.kind === 'redo') {
+          if (!redos.length) continue;
+          const restored = redos.pop();
+          moves.push(restored.previous);
+          ({ board, lastReview, completedAt, coop, affinityHistory } = restored);
         } else if (op.kind === 'outline') {
           // Rejudging an edited reply may have passed or replaced this act.
           if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
@@ -559,6 +567,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           staleSettlement = null;
         } else continue;
       }
+      if (op.kind !== 'undo' && op.kind !== 'redo') redos.length = 0;
       revision = op.id;
       // Preserve the original turn as the base for a later first settlement.
       if (op.kind !== 'outline' && (op.kind !== 'coop' || op.control)) boardRevision = revision;
@@ -567,6 +576,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   }
   const activeSideStart = board?.sideStory && board.status === 'active' ? chapterStart : null;
   return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !!moves.length,
+    canRedo: !!redos.length, redoFinish: !!redos.at(-1)?.board.endedEarly,
     sideFloors, activeSideStart,
     affinityHistory, coop: queuedCoop(coop, board), idleStale: idleStale?.index === until ? idleStale : null };
 }

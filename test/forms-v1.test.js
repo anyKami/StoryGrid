@@ -1871,6 +1871,35 @@ function setupRetry(t, input, replyText, director) {
   return { app, ctx, reply, find, events, listeners };
 }
 
+test('旧档撤销后可原地恢复位移和楼后钥匙，保存失败可重试，新分支清除恢复入口', async t => {
+  const h = setupResettle(t);
+  const original = replay(h.ctx.chat);
+  append(h.reply, { kind: 'undo', id: 'oops', base: original.revision });
+  h.app.map.render();
+  const restore = () => h.find(e => e.textContent === '恢复上次位移');
+  assert.ok(restore());
+  assert.equal(replay(h.ctx.chat).board.currentNodeId, 'dock');
+  h.ctx.saveChat = async () => false;
+  await assert.rejects(h.app.manual('redo'));
+  assert.equal(replay(h.ctx.chat).revision, 'oops');
+  h.ctx.saveChat = async () => {};
+  restore().click();
+  await nextTick();
+  const restored = replay(structuredClone(h.ctx.chat));
+  assert.deepEqual(restored.board, original.board);
+  assert.deepEqual(restored.affinityHistory, original.affinityHistory);
+  assert.deepEqual(routes(restored.board).map(e => e.to), ['beacon', 'cove']);
+  assert.equal(restore(), undefined);
+  await h.app.manual('undo');
+  await h.app.manual('finish');
+  assert.equal(replay(h.ctx.chat).canRedo, false);
+  await assert.rejects(h.app.manual('redo'), /没有可恢复/);
+  await h.app.manual('undo');
+  assert.ok(h.find(e => e.textContent === '恢复结章'));
+  await h.app.manual('redo');
+  assert.equal(replay(h.ctx.chat).board.endedEarly, true);
+});
+
 function setupResettle(t, settleReply, decide) {
   t.after(() => clearTimeout(notice.timer));
   const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply, decide });
