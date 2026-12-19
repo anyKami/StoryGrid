@@ -106,7 +106,18 @@ export const outgoing = (b, from = b.currentNodeId) => b.edges.filter((e) => e.f
 export const unlocked = (b, e, fromHistory = false) =>
   e.conditionFlag ? b.flags.some(f => f.id === e.conditionFlag &&
     (fromHistory || !b.nodes[e.to].hiddenEnding || f.kind === 'hidden_key' || b.unlockedKeys?.includes(f.id))) : !e.locked;
-export const routes = (b, fromHistory = false) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
+// Only a fixed, already scripted entry can be played before writing its exits.
+export function readyEntry(b, edge) {
+  if (!edge) return false;
+  const n = b.nodes[edge.to];
+  return !!n?.hydrated && [n.script, n.goal, n.foreshadowHook].every(string) &&
+    !edge.pendingAction && !coopInProgress(b.nodes[b.currentNodeId]) && !n.coop &&
+    n.type !== 'ending' && (n.type !== 'mystery' || !!n.revealed) &&
+    outgoing(b, n.id).every(e => !b.nodes[e.to].coop);
+}
+// Free input can still be judged while the next action cards are being written.
+export const routes = (b, fromHistory = false) => b.pendingRoutes ? [] : openRoutes(b, fromHistory);
+export const openRoutes = (b, fromHistory = false) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
   outgoing(b).filter(
     (e) => unlocked(b, e, fromHistory) && !['completed', 'missed'].includes(b.nodes[e.to].status),
   );

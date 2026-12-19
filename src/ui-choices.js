@@ -154,10 +154,10 @@ export function fillRoute(edge, edit, { textarea, send, select, close, chatKey }
   if (edit) textarea.focus();
   else send.click();
 }
-export function settlementNotice({ action, pending, feedback, missing, idle, optional }) {
+export function settlementNotice({ action, pending, feedback, missing, idle, optional, planning }) {
   const message = idle ? (pending ? '正在结算章间好感…' : feedback?.message ?? '本楼章间正文已变更，好感结算尚未更新。') : pending
-    ? (missing ? '正在按本楼正文结算好感、线索与路线…' : '正在按当前完整正文重新结算本楼线索与路线…')
-    : feedback?.message ?? (optional ? '本楼已关闭自动结算，可按需补算。' : missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
+    ? (planning ? '正在推演下一步行动…' : missing ? '正在按本楼正文结算好感、线索与路线…' : '正在按当前完整正文重新结算本楼线索与路线…')
+    : feedback?.message ?? (planning ? '下一步行动尚未生成，请补结算本楼。' : optional ? '本楼已关闭自动结算，可按需补算。' : missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
   const status = el('div', 'route-status');
   status.setAttribute('role', !pending && feedback?.failed ? 'alert' : 'status');
   if (pending && !feedback?.pending) {
@@ -181,7 +181,7 @@ export function renderChoices(anchor, b, actions) {
   const bar = el('section', 'route-bar');
   if (actions.settlementStatus) {
     bar.append(settlementNotice(actions.settlementStatus));
-    if (!actions.settlementStatus.missing || !b) {
+    if (!actions.settlementStatus.missing || !b || b.pendingRoutes) {
       anchor.after(bar);
       return;
     }

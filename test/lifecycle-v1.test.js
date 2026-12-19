@@ -210,13 +210,158 @@ test('相同正文重生成复用结算，关闭开关或没有正文时不做�
     assert.equal(game.post.length, 0);
   }
 });
-test('常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏出口', async () => {
+test('默认智能节省：微调路线本地入场，正文后一次填活、兑现代价、刷新行动并立即解锁，回放不重复', async () => {
+  assert.equal(DEFAULTS.judgeMode, 'smart');
+  const raw = fixture(), ctx = { chatId: 'port', chat: [{}] };
+  raw.edges.push({ ...edge('path', 'gate', 'hidden'), conditionFlag: 'key' });
+  const exits = raw.edges.filter(e => e.from === 'path');
+  for (const exit of exits) Object.assign(exit, { pendingAction: true, actionTitle: '探明前路', actionPrompt: '占位行动' });
+  const entry = raw.edges.find(e => e.id === 'dock_path');
+  Object.assign(entry, { actionPrompt: '我沿小路走到山崖，寻找守卫。', opportunityCost: '错过末班渡船' });
+  append(ctx.chat[0], { kind: 'start', id: 'a', board: raw });
+  const prompts = [], errors = [];
+  const prefs = { ...DEFAULTS };
+  let finish;
+  const director = createDirector(() => ctx, () => prefs, async (_ctx, _s, p) => {
+    prompts.push(p);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const engine = createEngine({
+    context: () => ctx, settings: () => prefs, director, inject() {}, save: async () => {}, changed() {},
+    onError: assert.fail, onSettlementError: error => errors.push(error),
+  });
+  const state = () => replay(ctx.chat);
+  engine.select(entry, true);
+  const user = { is_user: true, mes: entry.actionPrompt + '我轻声问候。' };
+  ctx.chat.push(user);
+  await engine.intercept();
+  const { op, prompt } = metadata(user).receipt;
+  assert.equal(prompts.length, 0);
+  assert.equal(op.deferExits, true);
+  assert.equal(op.decision.entryModifier, user.mes);
+  assert.match(prompt, /剧本：path/);
+  assert.match(prompt, /声响path/);
+  assert.doesNotMatch(prompt, /本楼收束，无需铺新路线|占位行动|沉船密约/);
+  assert.equal(state().board.currentNodeId, 'dock');
+  const reply = { mes: '守卫递来铜钥匙。', swipe_id: 0, swipe_info: [{}] };
+  ctx.chat.push(reply);
+  await engine.received(2);
+  await nextTask();
+  assert.equal(state().board.currentNodeId, 'path');
+  assert.equal(state().board.pendingRoutes, true);
+  assert.deepEqual(routes(state().board), []);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /推演下一步行动/);
+  assert.match(prompts[0], /守卫递来铜钥匙/);
+  assert.match(prompts[0], /path_gate/);
+  assert.doesNotMatch(prompts[0], /占位行动|普通对话、回忆或设想/);
+  finish({ ...keyResult, details: [detail('gate'), detail('ridge')],
+    choices: exits.map(e => ({ id: e.id, actionTitle: '新行动' + e.to, actionPrompt: '我朝山下走。' })) });
+  await nextTask();
+  assert.deepEqual(errors, []);
+  const { board, revision } = state();
+  assert.equal(prompts.length, 1);
+  assert.equal(board.pendingRoutes, undefined);
+  assert.equal(board.nodes.gate.hydrated, true);
+  assert.equal(board.nodes.path.recap, keyResult.recap);
+  assert.deepEqual(routes(board).map(e => e.actionTitle), ['新行动ridge', '新行动gate']);
+  assert.equal(board.flags.filter(f => f.kind === 'cost').length, 1);
+  assert.deepEqual(metadata(reply).ops.map(x => x.kind), ['turn', 'settle']);
+  assert.deepEqual(replay(structuredClone(ctx.chat)).board, board);
+  append(reply, { kind: 'undo', base: revision, id: 'u' });
+  assert.equal(state().board.currentNodeId, 'dock');
+  append(reply, { kind: 'redo', base: 'u', id: 'r' });
+  assert.deepEqual(state().board, board);
+});
+
+test('极简模式和旧版关闭结算均须在发前填活普通迷雾路线，不遗留待推演行动', async () => {
+  for (const override of [{ judgeMode: 'minimal' }, { postTurn: false }]) {
+    const prefs = { ...DEFAULTS, ...override };
+    const ctx = { chatId: 'port', chat: [{}] };
+    append(ctx.chat[0], { kind: 'start', id: 'a', board: fixture() });
+    const calls = [];
+    const director = createDirector(() => ctx, () => prefs, async (_ctx, _s, prompt) => {
+      calls.push(prompt);
+      return { ...advance(), choices: [{ id: 'watch_gate', actionTitle: '启闸', actionPrompt: '我去开闸。' }] };
+    });
+    const engine = createEngine({ context: () => ctx, settings: () => prefs, director,
+      inject() {}, save: async () => {}, changed() {}, onError: assert.fail, onSettlementError: assert.fail });
+    const edge = routes(replay(ctx.chat).board)[0];
+    engine.select(edge);
+    ctx.chat.push({ is_user: true, mes: edge.actionPrompt });
+    await engine.intercept();
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /强制 route=align/);
+    const reply = { mes: '守卫交出钥匙。' };
+    ctx.chat.push(reply);
+    await engine.received(2);
+    await nextTask();
+    assert.equal(calls.length, 1);
+    assert.equal(metadata(reply).turn.op.postDisabled, true);
+    assert.equal(routes(replay(ctx.chat).board)[0].actionTitle, '启闸');
+  }
+});
+
+test('智能节省：改道与自由输入保留发前判路，绝不猜测玩家选择', async () => {
+  for (const selected of [false, true]) {
+    const g = runGame({ startAtInn: false });
+    await g.send('我不去钟楼，改走西坡。', selected ? g.find('dock_watch') : null, true);
+    assert.deepEqual(g.calls, ['pre']);
+    const reply = await g.receive('船长让我稍等片刻。');
+    assert.equal(metadata(reply).turn.op.decision.route, 'stay');
+    assert.equal(g.post.length, 1);
+    g.post[0].resolve(keyResult);
+    await nextTask();
+    assert.equal(g.state().board.currentNodeId, 'dock');
+    assert.equal(g.state().board.flags[0].id, 'key');
+  }
+});
+
+test('智能节省：切换极简不丢失已延后的任务，续写与 Swipe 各用本楼正文重新推演', async () => {
+  const g = runGame({ startAtInn: false });
+  const selected = g.find('dock_watch');
+  await g.send(selected.actionPrompt, selected);
+  g.prefs.judgeMode = 'minimal';
+  const m = await g.receive('钟楼外风平浪静。');
+  const settle = async (i, title) => {
+    assert.equal(g.post.length, i + 1);
+    assert.equal(g.post[i].text, m.mes);
+    assert.equal(g.post[i].board.pendingRoutes, true);
+    g.post[i].resolve({ flags: [], recap: m.mes, details: [detail('gate')],
+      choices: [{ id: 'watch_gate', actionTitle: title, actionPrompt: '我穿过闸门。' }] });
+    await nextTask();
+    assert.equal(g.find('watch_gate').actionTitle, title);
+    assert.equal(g.state().board.walkedEdges.length, 1);
+    assert.deepEqual(g.errors, []);
+  };
+  await settle(0, '问守卫');
+  await g.engine.intercept('continue');
+  m.mes += '守卫走了。';
+  await g.engine.received(2, 'continue');
+  await nextTask();
+  await settle(1, '绕门');
+  const previous = m.mes;
+  m.swipe_id = 1;
+  m.swipe_info.push({});
+  m.mes = '守卫急忙把门打开。';
+  await g.engine.intercept('swipe');
+  await g.engine.received(2, 'swipe');
+  await nextTask();
+  await settle(2, '进门');
+  m.swipe_id = 0;
+  m.mes = previous;
+  assert.equal(g.find('watch_gate').actionTitle, '绕门');
+  assert.deepEqual(g.calls, []);
+});
+
+test('精准模式常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏出口', async () => {
+  const prefs = { ...DEFAULTS, judgeMode: 'precise' };
   const raw = fixture();
   raw.edges.push({ ...edge('path', 'gate', 'hidden'), conditionFlag: 'key' });
   const ctx = { chatId: 'c', chat: [{}] };
   append(ctx.chat[0], { kind: 'start', id: 'a', board: raw });
   let pre = 0, post = 0;
-  const director = createDirector(() => ctx, () => DEFAULTS, async () => {
+  const director = createDirector(() => ctx, () => prefs, async () => {
     pre++;
     return {
       ...advance(), target: 'path',
@@ -235,7 +380,7 @@ test('常规迷雾路线发前填活，正文中的钥匙在同楼解锁隐藏�
     return keyResult;
   };
   const engine = createEngine({
-    context: () => ctx, settings: () => DEFAULTS, director,
+    context: () => ctx, settings: () => prefs, director,
     inject() {}, save: async () => {}, changed() {},
     onError: assert.fail, onSettlementError: assert.fail,
   });
@@ -363,8 +508,8 @@ test('手机复现：自由输入留在旧货摊格，楼后只改写已经失�
 
 test('发前裁判失败并选择跳过时，正文不补调楼后结算', async () => {
   const g = runGame({ startAtInn: false });
-  // The mock returns stay for a locked fog route, so the director rejects it.
-  await g.send('去钟楼', g.find('dock_watch'));
+  // A face-down mystery always needs the judge; stay cannot fulfill this lock.
+  await g.send('随雾登舟', g.find('dock_ferry'));
   assert.equal(g.calls.length, 1);
   assert.equal(metadata(g.ctx.chat.at(-1)).receipt.op, null);
   await g.receive('守卫递来铜钥匙。');

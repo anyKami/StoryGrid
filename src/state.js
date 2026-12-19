@@ -561,7 +561,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           const settlement = ops.find(s => s.kind === 'settle' && s.base === op.id &&
             (s.revisedDecision || op.reviewText !== undefined) && matchesText(s));
           const decision = settlement?.revisedDecision ?? op.decision;
-          const next = transition(board, decision, { fromHistory: true });
+          const next = transition(board, decision, {
+            fromHistory: true, deferExits: op.deferExits === true && !settlement?.revisedDecision,
+          });
           if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
             moves.push({ board, lastReview, completedAt, coop, affinityHistory });
           if (board.status !== 'completed' && next.status === 'completed') completedAt = i;

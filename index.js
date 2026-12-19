@@ -1,4 +1,4 @@
-import { isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
+import { isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, judgeMode, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
 import { bindRecovery, planRecovery } from './src/history-recovery.js';
 import { editAct } from './src/chapter-plan.js';
 import { createDirector, samePlayerAction } from './src/director.js';
@@ -304,6 +304,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       check(!manualRequest && !savingChats.has(owner(context())) && !generating && settings().enabled, '请等待当前操作完成');
       const { board, staleSettlement } = state();
       check(!staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
+      check(!board?.pendingRoutes, '请先完成本楼的行动推演');
       const currentEdge = board && routes(board).find(e => e.id === edge.id);
       check(sameRoute(currentEdge, edge),
         '这条路线已变化，请重新选择');
@@ -416,6 +417,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       pending: !!feedback?.pending || engine.settlingReply(reply) ||
         (missing && (generating || savingChats.has(chatId))),
       feedback,
+      planning: missing && !!snapshot.board?.pendingRoutes,
       optional: candidate === 'optional',
       missing,
     };
@@ -768,7 +770,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const preferences = await readProsePreferences(initial, settings(), controller.signal);
         confirmCurrent();
         prompt = buildPrompt(next, settings(), preferences, op.decision.route);
-        if ((settings().postTurn || next.nodes[next.currentNodeId]?.coop?.status === 'active') && director.settleReply) {
+        if ((judgeMode(settings()) !== 'minimal' || next.pendingRoutes || next.nodes[next.currentNodeId]?.coop?.status === 'active') && director.settleReply) {
           options?.progress?.('正在按本楼正文结算与更新路线…');
           const raw = await director.settleReply(next, replyText, controller.signal, snapshot.coop, { playerInput: userText, sideFloors: snapshot.sideFloors });
           const result = withPlayerResponse(raw, next, user, op);
@@ -883,7 +885,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           context().saveSettingsDebounced();
           if (!settings().enabled) resetHost();
           const { board } = state();
-          if (!settings().postTurn && board?.nodes[board.currentNodeId]?.coop?.status !== 'active') engine.cancelSettlement();
+          if (judgeMode(settings()) === 'minimal' && !board?.pendingRoutes && board?.nodes[board.currentNodeId]?.coop?.status !== 'active') engine.cancelSettlement();
           render();
         },
         bookStatus: getPromptWorldbookStatus,

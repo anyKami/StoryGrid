@@ -267,6 +267,11 @@ async function settleReply(board, replyText, signal, coop, { playerInput = '' } 
   const flags = found && !board.flags.some(f => f.id === condition)
     ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
   const result = { flags, recap: replyText, coopAffinity: previewAffinity(coop, playerInput + replyText) };
+  if (board.pendingRoutes) {
+    const exits = outgoing(board);
+    result.details = detailsFor(board, exits.map(e => e.to).filter(id => board.nodes[id].type !== 'mystery'));
+    result.choices = choicesFor(board, exits);
+  }
   const event = board.nodes[board.currentNodeId]?.coop;
   if (event?.status === 'active') {
     const completed = event.turnsPlayed + 1 >= event.totalTurns &&
@@ -329,7 +334,8 @@ async function startChapter(options, signal) {
 drawChat();
 const app = mount({
   context: () => ctx,
-  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, settleIdle },
+  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, settleIdle,
+    localTurn: createDirector(() => ctx, () => ctx.extensionSettings.storyGrid).localTurn },
   connectionTest: async () => {},
   loadModels: async () => ['demo-chat', 'demo-reasoning'],
 });

@@ -1,5 +1,5 @@
 import {
-  DEFAULTS, CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
+  DEFAULTS, JUDGE_MODES, judgeMode, CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -208,6 +208,7 @@ export function renderSettings(container, s, actions, active = '常规') {
       else if (kind === 'number') s[key] = Number(control.value);
       else if (key === 'layers') s[key] = normalizeLayers(control.value);
       else s[key] = control.value;
+      if (key === 'judgeMode') s.postTurn = control.value !== 'minimal';
       if (key === 'mode') refreshConnection();
       else save();
     });
@@ -215,7 +216,8 @@ export function renderSettings(container, s, actions, active = '常规') {
   }
   const general = group('运行与结算');
   add(general, 'enabled', '启用剧情棋盘', 'checkbox');
-  add(general, 'postTurn', '回复后自动结算线索与隐藏路线', 'checkbox');
+  add(general, 'judgeMode', '裁判运行模式', 'select', { items: JUDGE_MODES }).value = judgeMode(s);
+  general.append(el('small', null, '智能节省在普通选卡时直接写正文，楼后一次推演新行动、解锁路线并结算好感。自由输入、翻牌和终点等仍先判路。精准模式提前填活下格。极简模式关闭普通楼自动结算，羁绊演出仍会结算。'));
   add(general, 'repairWriting', '裁判漏写格子或行动时自动补写', 'checkbox');
   general.append(el('small', null, '默认关闭。沿路线移动、跳格或重推时，仅补写缺失文本，最多额外请求一次。'));
   add(general, 'saveVerification', '存档核对模式', 'select', { items: SAVE_VERIFICATION });

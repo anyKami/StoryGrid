@@ -1,4 +1,4 @@
-import { activeFlags, prepareBoard, outgoing, routes, reachable, visibleEnding, coopInProgress } from './board.js';
+import { activeFlags, prepareBoard, outgoing, openRoutes, readyEntry, reachable, visibleEnding, coopInProgress } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
@@ -278,7 +278,7 @@ function recoverMove(board, r, raw, edge) {
     else {
       // Match actual edge IDs, never split IDs or rely on model array order.
       const choices = Array.isArray(r.choices) ? r.choices : [];
-      const matches = routes(board).filter(e => {
+      const matches = openRoutes(board).filter(e => {
         if (r.edgeId !== undefined && e.id !== r.edgeId) return false;
         const exits = outgoing(board, e.to);
         return details.every(d => d?.id === board.currentNodeId || d?.id === e.to || exits.some(x => x.to === d?.id)) &&
@@ -433,16 +433,23 @@ export async function storyContext(ctx, s, signal, inChapter = false) {
   };
 }
 export function isFastRoute(board, edge) {
-  if (!edge) return false;
-  const target = board.nodes[edge.to];
-  return (
-    !!target?.hydrated &&
-    !coopInProgress(board.nodes[board.currentNodeId]) && !target.coop &&
-    outgoing(board, target.id).every(e => !board.nodes[e.to].coop) &&
-    target.type !== 'ending' &&
-    (target.type !== 'mystery' || !!target.revealed) &&
-    outgoing(board, target.id).every((e) => board.nodes[e.to].hydrated && !e.pendingAction)
-  );
+  return readyEntry(board, edge) &&
+    outgoing(board, edge.to).every(e => board.nodes[e.to].hydrated && !e.pendingAction);
+}
+
+function localDecision(b, input, edge, chat) {
+  const base = { audit: { stage: true, goal: true, bottleneck: true }, details: [], choices: [], flags: [] };
+  const current = b.nodes[b.currentNodeId];
+  if (coopInProgress(current)) return { ...base, route: 'stay' };
+  const lastReply = chat.findLast(m => !m.is_user && !m.is_system);
+  const saved = metadata(lastReply);
+  const fromThisTurn = saved.turn?.op && saved.ops?.at(-1)?.id === saved.turn.op.id;
+  const excerpt = fromThisTurn ? lastReply.mes?.trim().slice(-180) : '';
+  return {
+    ...base, route: 'align', target: edge.to, edgeId: edge.id, entryModifier: playerAction(input),
+    recap: current.recap || (excerpt && '上一楼正文节选：' + excerpt) ||
+      '离开' + current.title + '，采取了「' + edge.actionTitle + '」的行动。',
+  };
 }
 
 function writingPreferences(entries, phase, slots) {
@@ -874,12 +881,15 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const event = current.coop;
       const confirmed = inEvent && options?.archiveConfirmed && event.confirmedRelationship &&
         event.turnsPlayed >= event.totalTurns;
-      const exits = outgoing(board).map((edge) => {
+      const planning = board.pendingRoutes === true;
+      const writing = planning ? ',details:[{id,title,situation,script,goal,foreshadowHook}],choices:[{id,actionTitle,actionPrompt,opportunityCost?}]' : '';
+      const exits = outgoing(board).filter(e => !['completed', 'missed'].includes(board.nodes[e.to].status)).map((edge) => {
         const target = board.nodes[edge.to];
         const node = target.type === 'mystery' && !target.revealed
           ? { id: target.id, type: 'mystery', revealed: false }
           : target;
-        return { edge, node };
+        const { id, to, flavor, conditionFlag } = edge;
+        return { edge: edge.pendingAction ? { id, to, flavor, conditionFlag } : edge, node };
       });
       const hiddenTargets = board.status === 'active' ? board.endingNodeIds.flatMap(id => {
         const node = board.nodes[id];
@@ -895,7 +905,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '仅当正文明确改变当前幕地点或处境，旧设定已与事实矛盾时，另给顶层 currentScene:{id,from,situation,goal?}。id 原样用 current.id，from 用当前幕起始层，situation 写正文结束时的现场。goal 仅纠正当前幕失效的目标，保留未完成事项，无剧透，不改玩家编辑的目标。普通闲聊省略。',
         board.status === 'active' && canRevisePlan(board, distantEndings) && revisionInstructions,
         board.status === 'active' && distantEndings.length && '可调整的远处终点：' + JSON.stringify(distantEndings),
-        '只结算这段已写完的正文。返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + scores + '}。所有叙事文本用中文。',
+        (planning ? '结算本楼事实并推演下一步行动。键名和字符串用双引号。' : '只结算这段已写完的正文。') + '返回单个 JSON 对象；必填结构 {flags:[{id,kind,text}],recap:"本楼实际发生的事"' + writing + scores + '}。所有叙事文本用中文。',
         'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         board.status === 'completed' && '只记正文实际呈现的成败、得失与遗留。不可把抵达终点、解锁或体验高点本身当成成功、满足或升温。',
         '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
@@ -905,13 +915,18 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '结局预判余波（以实际正文为准）：' + JSON.stringify(board.outcome.aftermath) +
           '。若已全部解决，返回 remainingAftermath:""；如有变化，仅写仍存在的余波。未改变时省略。',
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
-        board.status === 'active' && exits.length &&
+        planning && '本楼已按玩家选择移动一次。只在同一 JSON 对象内补齐直连出口，不再判路。以正文最后的真实处境为起点，不要求重做已完成的事。后续设想不能写入本楼 flags 或 recap。' +
+          '顶层 choices 数组必须覆盖 exits 中每条 edge.id（含隐藏边），每条一次。' + updateInstructions +
+          'actionPrompt 用第一人称写玩家现在能做的行动，不预设结果。没有代价写 opportunityCost:null。' +
+          '顶层 details 数组按 node.id 为每个未填活下格（含终点，未翻牌未知格除外）各写一项，无须填写时给 []。已有地标名可沿用或细化，仍须写出正式标题与局势，不得保留迷雾占位。保留终点主题与解锁条件。' +
+          '本章背景：' + JSON.stringify({ premise: board.premise, anchors: board.anchors }),
+        !planning && board.status === 'active' && exits.length &&
           '即使发前裁决为 stay，也要用正文结束时的实际位置、目标和阻碍核对现有行动。若玩家已完成旧行动（包括正文确认此前已完成），或已发生的事件改变局势、使旧行动失效，必须用 choices 改写受影响的可用出口。放弃重复已完成的步骤，从正文结尾的局势出发，仍通向同一个下格。',
-        board.status === 'active' && exits.length &&
+        !planning && board.status === 'active' && exits.length &&
           '普通对话、回忆或设想没有改变行动条件时，保留原选项，不返回这些边的 choices。只改写受影响的可用边或本楼刚解锁的边。' +
           updateInstructions + '原样使用 exits 中的 edge.id。仍有具体代价时写新代价，旧代价已不适用且没有新代价时写 opportunityCost:null。',
         '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
-        '若直连下格的预设已过时或新解锁，可加 details:[{id,title,situation,script,goal,foreshadowHook}]，与新行动一起承接本楼成果。未翻牌未知格只调整外部行动，不填格内秘密。不能移动、创建新边或改写历史。',
+        !planning && '若直连下格的预设已过时或新解锁，可加 details:[{id,title,situation,script,goal,foreshadowHook}]，与新行动一起承接本楼成果。未翻牌未知格只调整外部行动，不填格内秘密。不能移动、创建新边或改写历史。',
         '当前局势：' + JSON.stringify({ current, exits, flags: activeFlags(board), ...(hiddenTargets.length && { hiddenTargets }) }),
         instructions && instructions(roster, entries),
         (input || roster.length || inEvent) && '本轮玩家实际输入：' + input,
@@ -923,7 +938,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           : '只有最后一轮实际收束才标 completed=true。'),
         '以下是待提取事实的正文：' + text,
       ].filter(Boolean).join('\n');
-      const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', ['node_actions'], false), 'settlement');
+      const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle', planning ? ['node_script', 'node_actions'] : ['node_actions'], false), 'settlement');
       delete result.coopPlayerResponded;
       if (board.sideStory) delete result.carryFlagIds;
       if (inEvent) check(object(result.coopEvent), '缺少本轮羁绊演出结算，可在当前事件重试核对');
@@ -936,32 +951,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       return cleaned;
     },
     async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop) {
+      if (isFastRoute(b, edge)) return localDecision(b, input, edge, getContext().chat);
       input = playerAction(input);
-      const audit = { stage: true, goal: true, bottleneck: true };
-      if (isFastRoute(b, edge)) {
-        const lastReply = getContext().chat.findLast((m) => !m.is_user && !m.is_system);
-        const saved = metadata(lastReply);
-        const fromThisTurn = saved.turn?.op && saved.ops?.at(-1)?.id === saved.turn.op.id;
-        const excerpt = fromThisTurn ? lastReply.mes?.trim().slice(-180) : '';
-        return {
-          route: 'align',
-          audit,
-          target: edge.to,
-          edgeId: edge.id,
-          entryModifier: input,
-          recap:
-            b.nodes[b.currentNodeId].recap ||
-            (excerpt && '上一楼正文节选：' + excerpt) ||
-            '离开' +
-              b.nodes[b.currentNodeId].title +
-              '，采取了「' +
-              edge.actionTitle +
-              '」的行动。',
-          details: [],
-          choices: [],
-          flags: [],
-        };
-      }
       const current = b.nodes[b.currentNodeId];
       const performing = coopInProgress(current) && !refresh;
       const nearby = new Set([current.id]);
@@ -990,7 +981,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '仅选一种结构，返回单个 JSON 对象，键名和字符串都用双引号。示例中的占位值、空数组和空对象须按实际要求填充，必须完整替换《SG填写：…》：',
           decisionExamples(allowedRoutes, b, edge?.to ?? fixedEnding?.target),
           candidate && '自由 align 只写所选目标及其下游。目标ID → [路线ID,下格ID]：' +
-            JSON.stringify(Object.fromEntries(routes(b).map(e => [e.to, outgoing(b, e.to).map(x => [x.id, x.to])]))),
+            JSON.stringify(Object.fromEntries(openRoutes(b).map(e => [e.to, outgoing(b, e.to).map(x => [x.id, x.to])]))),
           allowedRoutes.some(route => route === 'align' || route === 'skip') &&
             '沿路线移动或跳格时，必须在顶层写 target、recap、entryModifier，禁止放进 details。target 只写到达格 ID，details 不得重复提交离开的旧格 ' + current.id + '。',
           ...(candidate ? [
@@ -1126,6 +1117,14 @@ export function createDirector(getContext, settings, request = requestJSON) {
     start: withDiagnostics(api.start, 1),
     settleIdle: withDiagnostics(api.settleIdle, 2),
     settleReply: withDiagnostics(api.settleReply, 2),
+    // Live turns only. Retrospective judgments must still read the actual reply.
+    localTurn(b, input, edge) {
+      const current = b.nodes[b.currentNodeId];
+      if (coopInProgress(current) && current.hydrated && string(current.script))
+        return { decision: localDecision(b, input, null, getContext().chat) };
+      if (!readyEntry(b, edge) || b.pendingRoutes) return null;
+      return { decision: localDecision(b, input, edge, getContext().chat), deferExits: !isFastRoute(b, edge) };
+    },
     decide: withDiagnostics(api.decide, 4),
   };
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createDirector } from '../src/director.js';
 import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { requestJSON } from '../src/llm.js';
@@ -1139,11 +1140,14 @@ test('后台刷新保留设置表单、输入和焦点，暂停可立即反映�
   assert.equal(key.value, '尚未保存');
   assert.equal(document.activeElement, key);
   assert.equal(byText('🗺️ 剧情棋盘（已暂停）').dataset.paused, 'true');
-  const post = byText('回复后自动结算线索与隐藏路线').parentNode.children[1];
-  assert.equal(post.checked, true);
-  post.checked = false;
-  post.dispatchEvent(new Event('change'));
-  assert.equal(settings.postTurn, false);
+  const mode = byText('裁判运行模式').parentNode.children[1];
+  assert.equal(mode.value, 'smart');
+  for (const value of ['minimal', 'precise', 'smart']) {
+    mode.value = value;
+    mode.dispatchEvent(new Event('change'));
+    assert.equal(settings.judgeMode, value);
+    assert.equal(settings.postTurn, value !== 'minimal');
+  }
 });
 
 test('无棋盘开局与主动开启新副本均保留草稿，有棋盘允许取消返回', (t) => {
@@ -3171,6 +3175,48 @@ for (const phase of ['judge', 'save']) {
     assert.deepEqual(metadata(h.reply).ops.map(op => op.kind), ['turn', 'settle']);
   });
 }
+
+test('智能节省：推演时隐藏占位卡，漏写行动可原地重试，只落一次位移和代价', async t => {
+  const prompts = [];
+  let finish;
+  const director = createDirector(() => h.ctx, () => h.ctx.extensionSettings.storyGrid, async (_ctx, _s, p) => {
+    prompts.push(p);
+    if (prompts.length === 1) return new Promise(resolve => { finish = resolve; });
+    return { flags: [], recap: h.reply.mes, details: [detail('gate')],
+      choices: [{ id: 'watch_gate', actionTitle: '穿过旧闸门', actionPrompt: '我拿着通行证来到了闸门。' }] };
+  });
+  const h = setupRetry(t, fixture().edges[0].actionPrompt, '守卫给了通行证。', director);
+  t.after(() => clearTimeout(notice.timer));
+  const { chat } = h.ctx;
+  chat.pop();
+  h.app.engine.select(routes(replay(chat).board)[0]);
+  await globalThis.storyGridInterceptor(null, 0, null, 'normal');
+  assert.equal(prompts.length, 0);
+  chat.push(h.reply);
+  await h.events.received(2, 'normal');
+  await nextTick();
+  h.app.map.open();
+  assert.equal(prompts.length, 1);
+  assert.ok(h.find(e => e.textContent === '正在推演下一步行动…'));
+  assert.ok(h.find(e => e.textContent === '🗺️ 剧情棋盘（正在推演下一步行动…）'));
+  assert.equal(h.find(e => e.className === 'sg-route-card'), undefined);
+  assert.equal(h.find(e => e.textContent === '填入此路线草稿'), undefined);
+  finish({ flags: [], recap: h.reply.mes, details: [detail('gate')], choices: [] });
+  await nextTick();
+  assert.equal(replay(chat).board.nodes.gate.hydrated, false);
+  assert.equal(h.find(e => e.className === 'sg-route-card'), undefined);
+  assert.ok(h.find(e => e.textContent?.includes('尚未推演下一步行动')));
+  h.find(e => e.textContent === '重试补结算').click();
+  await nextTick();
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts.every(p => p.includes('推演下一步行动')));
+  assert.deepEqual(metadata(h.reply).ops.map(op => op.kind), ['turn', 'settle']);
+  const { board } = replay(chat);
+  assert.equal(board.currentNodeId, 'watch');
+  assert.equal(board.flags.filter(f => f.kind === 'cost').length, 1);
+  assert.equal(routes(board)[0].actionTitle, '穿过旧闸门');
+  assert.ok(h.find(e => e.className === 'sg-route-card'));
+});
 
 test('存档核对模式默认智能，三档可选择并保存',t=>{
   const {body,find}=installDOM(t);

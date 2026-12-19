@@ -329,6 +329,17 @@ export function normalizeLayers(value) {
   const count = Number(value);
   return Number.isInteger(count) && count >= 4 && count <= 20 ? count : 'medium';
 }
+export const JUDGE_MODES = {
+  smart: '智能节省模式（默认）',
+  precise: '精准模式',
+  minimal: '极简模式',
+};
+
+export function judgeMode(settings) {
+  if (settings.postTurn === false) return 'minimal';
+  return Object.hasOwn(JUDGE_MODES, settings.judgeMode) ? settings.judgeMode : 'smart';
+}
+
 export const SAVE_VERIFICATION = {
   smart: '智能核对（默认）',
   strict: '严格核对',
@@ -346,6 +357,7 @@ export const DEFAULTS = {
   floatingMap: true,
   hideFloatingPill: false,
   actionMode: 'draft',
+  judgeMode: 'smart',
   postTurn: true,
   repairWriting: false,
   saveVerification: 'smart',

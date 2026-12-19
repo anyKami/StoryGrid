@@ -25,6 +25,50 @@ function redrawAnswer(prompt) {
     recap: '台风改变了港湾的航线。', flags: [], replacement };
 }
 
+test('智能节省只为未翻牌未知格生成外部行动，入场依旧必须翻牌', async () => {
+  const { director, model } = directorMock();
+  const raw = fixture();
+  Object.assign(raw.nodes.gate, { type: 'mystery', title: '密室主人的身份', situation: '暗门后的会面' });
+  const board = prepareBoard(raw);
+  const local = director.localTurn(board, '我去钟楼', routes(board)[0]);
+  const pending = transition(board, local.decision, { deferExits: local.deferExits });
+  model.answer = () => ({ recap: '守卫示意。', flags: [],
+    choices: [{ id: 'watch_gate', actionTitle: '听远处的动静', actionPrompt: '我侧耳听。' }] });
+  const result = await director.settleReply(pending, '守卫示意。');
+  assert.doesNotMatch(model.prompts[0], /密室主人的身份|暗门后的会面/);
+  assert.match(model.prompts[0], /未翻牌未知格除外/);
+  assert.throws(() => settleBoard(pending, { ...result, details: [detail('gate')] }), /未翻牌未知格/);
+  const next = settleBoard(pending, result);
+  assert.equal(next.nodes.gate.hydrated, false);
+  assert.equal(next.nodes.gate.status, 'available');
+  assert.equal(routes(next)[0].id, 'watch_gate');
+  assert.equal(director.localTurn(next, '听动静', routes(next)[0]), null);
+});
+
+test('智能节省：保留远期隐藏终点钥匙，漏写下格剧本拒绝整次结算，普通判路仍严格填活', async () => {
+  const { director, model } = directorMock();
+  const raw = fixture();
+  raw.nodes.west.hiddenEnding = true;
+  raw.nodes.west.unlockHint = '收下港务长的戒指';
+  const edge = raw.edges.find(e => e.to === 'west');
+  Object.assign(edge, { flavor: 'hidden', conditionFlag: 'ring' });
+  raw.edges.push({ ...raw.edges.find(e => e.to === 'beacon'), from: 'ridge', id: 'ridge_beacon' });
+  const board = prepareBoard(raw);
+  const selected = routes(board).find(e => e.to === 'path');
+  const local = director.localTurn(board, selected.actionPrompt, selected);
+  assert.throws(() => transition(board, local.decision), /遗漏/);
+  const pending = transition(board, local.decision, { deferExits: true });
+  model.answer = () => ({ recap: '拿到了戒指。', flags: [{ id: 'ring', kind: 'hidden_key', text: '戒指在手' }],
+    choices: [{ id: 'path_ridge', actionTitle: '翻过风口', actionPrompt: '我翻过风口。' }] });
+  const result = await director.settleReply(pending, '港务长送给我戒指。');
+  assert.match(model.prompts[0], /收下港务长的戒指/);
+  assert.match(model.prompts[0], /"conditionFlag":"ring"/);
+  assert.throws(() => settleBoard(pending, result), /尚未填活下格/);
+  assert.deepEqual(pending.flags, []);
+  const next = settleBoard(pending, { ...result, details: [detail('ridge')] });
+  assert.ok(visibleEnding(next, next.nodes.west));
+});
+
 test('开局题材快照贯穿裁判、重绘、结算和正文，设置变更仅作用于新局', async () => {
   const customRule = '围绕老唱片店的营业日常，禁止引入犯罪案件。';
   for (const genre of ['romance', 'custom']) {

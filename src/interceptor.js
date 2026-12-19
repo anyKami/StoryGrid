@@ -6,7 +6,7 @@ import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
 import { reachesCoopThreshold } from './coop-model.js';
-import { shouldVerifySave } from './types.js';
+import { judgeMode, shouldVerifySave } from './types.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
 export function hasCompletedReply(ctx, reply, index) {
@@ -295,12 +295,14 @@ export function createEngine({
         prompt = '';
       while (current()) {
         try {
-          const decision = await director.decide(board, input, edge, false, signal);
-          const next = transition(board, decision);
+          const local = judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
+          const decision = local?.decision ?? await director.decide(board, input, edge, false, signal);
+          const deferExits = local?.deferExits === true;
+          const next = transition(board, decision, { deferExits });
           const preferences = await readProsePreferences(ctx, settings(), signal);
           if (!current()) return;
           prompt = buildPrompt(next, settings(), preferences, decision.route);
-          op = { kind: 'turn', id: uid(), base: revision, decision };
+          op = { kind: 'turn', id: uid(), base: revision, decision, ...(deferExits && { deferExits }) };
           break;
         } catch (error) {
           if (!current() || (await onError(error, signal)) !== 'retry') break;
@@ -332,8 +334,8 @@ export function createEngine({
     const { user, entry, chatId } = task;
     if (!entry.op || !director.settleReply) return;
     const { board, revision, coop } = replayContext(context());
-    const requiredForEvent = activeEvent(board);
-    if (!settings().postTurn && !requiredForEvent) return;
+    const mandatory = activeEvent(board) || board?.pendingRoutes;
+    if (judgeMode(settings()) === 'minimal' && !mandatory) return;
     const base = entry.op.id,
       text = reply.mes,
       { branchId, bodyId } = metadata(reply),
@@ -346,7 +348,7 @@ export function createEngine({
       return (
         !signal.aborted &&
         settings().enabled &&
-        (settings().postTurn || requiredForEvent) &&
+        (judgeMode(settings()) !== 'minimal' || mandatory) &&
         chatKey(c) === chatId &&
         c.chat.length === index + 1 &&
         c.chat[index] === reply &&
@@ -379,7 +381,7 @@ export function createEngine({
         const critical = reachesCoopThreshold(coop, op.result.coopAffinity) ||
           archived || op.revisedDecision?.outcome;
         const verify = shouldVerifySave(settings().saveVerification, critical,
-          requiredForEvent || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
+          mandatory || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
           op.result.carryFlagIds || op.result.choices?.length ||
           op.result.details?.length || op.result.planUpdates || op.result.currentScene || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
@@ -467,7 +469,9 @@ export function createEngine({
     const verify = shouldVerifySave(settings().saveVerification, destination?.type === 'ending',
       event || (decision && (decision.route !== 'stay' || decision.flags?.length ||
         decision.choices?.length || decision.details?.length)));
-    if (entry.op && !settings().postTurn && !event) entry.op = { ...entry.op, postDisabled: true };
+    const deferred = entry.op?.deferExits || (before.board?.pendingRoutes && decision?.route === 'stay');
+    if (entry.op && judgeMode(settings()) === 'minimal' && !event && !deferred)
+      entry.op = { ...entry.op, postDisabled: true };
     const persist = (verify && persistSettlement) || persistOrdinary;
     if (entry.op && persist) {
       const swipe = reply.swipe_id, bodyId = metadata(reply).bodyId;
@@ -544,7 +548,9 @@ export function createEngine({
     settlingReply(reply) {
       const task = settlement ?? continuation;
       if (!task || task.reply !== reply || task.swipe !== (reply.swipe_id ?? 0)) return false;
-      return Boolean(settlement || settings().postTurn || activeEvent(replayContext(context()).board));
+      if (settlement || judgeMode(settings()) !== 'minimal') return true;
+      const { board } = replayContext(context());
+      return !!(board?.pendingRoutes || activeEvent(board));
     },
     get settling() {
       return !!settlement;

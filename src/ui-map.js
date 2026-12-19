@@ -1063,7 +1063,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
       : recovery?.pending
-        ? '🗺️ 剧情棋盘（' + (recovery.idle ? '正在结算章间好感' : recovery.missing ? '正在结算' : '正在重新结算') + '…）'
+        ? '🗺️ 剧情棋盘（' + (recovery.idle ? '正在结算章间好感' : recovery.planning ? '正在推演下一步行动' : recovery.missing ? '正在结算' : '正在重新结算') + '…）'
         : staleSettlement
           ? '🗺️ 剧情棋盘（结算等待更新）'
           : n

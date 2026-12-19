@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createDirector } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
 import { append, cacheSettlement, metadata, replay, writeMetadata } from '../src/state.js';
 import { generateChapterSkeleton } from '../src/mapgen.js';
@@ -57,6 +58,44 @@ function game({ event = false, postTurn = true, affinity = [], saveVerification 
   }
   return { ctx, prefs, engine, verified, settled, turn, errors };
 }
+
+test('智能节省：羁绊入场保留判路，格内互动固定留格，楼后一次核对演出与好感', async () => {
+  const g = game({ event: true });
+  const prompts = [], errors = [];
+  const director = createDirector(() => g.ctx, () => g.prefs, async (_ctx, _prefs, p) => {
+    prompts.push(p);
+    return { recap: '菲碧聊起修灯的往事。', flags: [],
+      coopAffinity: [{ id: 'phoebe', delta: 1, reason: '耐心倾听' }],
+      coopEvent: { progressed: false, completed: false } };
+  });
+  const { board } = replay(g.ctx.chat);
+  assert.equal(director.localTurn(board, '走向航灯', board.edges[0]), null);
+  await g.turn('我走向航灯。');
+  const engine = createEngine({
+    context: () => g.ctx, settings: () => g.prefs, director, changed() {}, inject() {}, save: async () => {},
+    onError: assert.fail, onSettlementError: e => errors.push(e),
+  });
+  const player = { is_user: true, mes: '先说说上次修灯的事。' };
+  g.ctx.chat.push(player);
+  await engine.intercept();
+  assert.equal(prompts.length, 0);
+  assert.equal(metadata(player).receipt.op.decision.route, 'stay');
+  assert.match(metadata(player).receipt.prompt, /交接钥匙/);
+  g.ctx.chat.push({ mes: '菲碧聊起修灯的往事。' });
+  await engine.received(g.ctx.chat.length - 1);
+  await tick();
+  assert.deepEqual(errors, []);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /coopEvent/);
+  assert.match(prompts[0], /coopAffinity/);
+  const result = replay(g.ctx.chat);
+  assert.equal(result.board.currentNodeId, 'watch');
+  assert.equal(result.board.nodes.watch.coop.turnsPlayed, 1);
+  const { affinity, affinityLog } = result.coop.characters.phoebe;
+  assert.equal(affinity, 30); // Pending rank freezes the actual value until archive.
+  assert.equal(affinityLog.at(-1).proposed, 1);
+  assert.equal(affinityLog.at(-1).frozen, true);
+});
 
 test('严格模式核对普通位移和非零好感，零分结算照常缓存', async () => {
   for (const affinity of [[], [{ id:'phoebe', delta:0, reason:'无互动' }], [{ id:'phoebe', delta:-1, reason:'拒绝交接' }]]) {

@@ -20,6 +20,7 @@ import {
   edgeSchema,
   nodeSchema,
   outgoing,
+  readyEntry,
   reachable,
   routes,
   validateActs,
@@ -469,7 +470,19 @@ export function settleBoard(before, result) {
   const r = cleanSettlement(result);
   const b = structuredClone(before);
   const current = b.nodes[b.currentNodeId];
-  applyUpdates(b, current, r, false);
+  const { near, seen } = applyUpdates(b, current, r, false);
+  if (b.pendingRoutes) {
+    for (const id of near) {
+      const n = b.nodes[id];
+      if (n.type === 'mystery' && !n.revealed)
+        check(!seen.has(id), '未翻牌未知格只能填写外部行动');
+      else check(n.hydrated && [n.script, n.goal, n.foreshadowHook].every(string), '尚未填活下格：' + id);
+      if (n.status === 'fog') n.status = 'available';
+    }
+    const missing = outgoing(b).filter(e => near.has(e.to) && !r.choices.some(c => c.id === e.id));
+    check(!missing.length, '尚未推演下一步行动：' + missing.map(e => e.id).join('、'));
+    delete b.pendingRoutes;
+  }
   reconcileScene(b, r.currentScene);
   reviseFuture(b, r.planUpdates);
   // Archive old facts in place. An explicit update under the same ID reopens it.
@@ -492,7 +505,7 @@ export function settleBoard(before, result) {
   settleCoop(b, current, r);
   return b;
 }
-export function transition(before, decision, { fromHistory = false } = {}) {
+export function transition(before, decision, { fromHistory = false, deferExits = false } = {}) {
   check(before?.status === 'active', '本章已结束');
   const r = cleanDecision(decision);
   check(typeof r.route === 'string' && Object.hasOwn(routeFields, r.route), '未知路由');
@@ -516,6 +529,8 @@ export function transition(before, decision, { fromHistory = false } = {}) {
   const b = structuredClone(before),
     old = b.nodes[b.currentNodeId];
   if (coopInProgress(old)) check(r.route === 'stay', '羁绊演出完成前须留在本格');
+  // Leaving the scene supersedes any unfinished writing for its exits.
+  if (r.route !== 'stay') delete b.pendingRoutes;
   const options = routes(b, fromHistory);
   const accessible = reachable(b, b.currentNodeId, true, fromHistory);
   mergeFlags(b, r.flags);
@@ -566,9 +581,13 @@ export function transition(before, decision, { fromHistory = false } = {}) {
     if (traversed) b.walkedEdges.push(traversed.id);
     settle(b, old, target, selected, r);
   }
-  hydrate(b, b.nodes[key], r);
+  if (deferExits) {
+    check(r.route === 'align' && readyEntry(before, selected) &&
+      r.details?.length === 0 && r.choices?.length === 0, '该路线不能延后填活');
+  } else hydrate(b, b.nodes[key], r);
   reviseFuture(b, r.planUpdates, before);
   validateBoardGraph(b);
   check(b.status === 'completed' || coopInProgress(b.nodes[key]) || routes(b).length, '当前格没有可选出口');
+  if (deferExits) b.pendingRoutes = true;
   return b;
 }

@@ -135,7 +135,8 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     ] : []),
     !coopInProgress(n) && '【下游直连路线伏笔预告（仅埋线、严禁提前进入）】',
     ...hooks,
-    !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
+    b.pendingRoutes && '承接本格伏笔，给下一步保留选择，不提前决定去向：' + inertModelText(n.foreshadowHook),
+    !b.pendingRoutes && !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
     ...(b.status === 'active' ? [
       '【本章可能的结局】',
       ends.map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
