@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirector, isFastRoute } from '../src/director.js';
 import { outgoing, prepareBoard } from '../src/board.js';
+import { transition } from '../src/transitions.js';
 import { DEFAULTS } from '../src/types.js';
 import { detail, fixture, verdict } from './fixture.js';
 import { chapterAnswer } from './writing-fixture.js';
@@ -22,6 +23,26 @@ function model(entries = []) {
   });
   return mock;
 }
+
+test('智能翻牌后遇到羁绊下格，留到本楼结算再根据现场编写伏笔', async () => {
+  const m = model();
+  m.reply = chapterAnswer;
+  const chapter = await m.director.start({ seed: 4, layers: 4, endings: 2, coopSlots: [slot] });
+  const b = prepareBoard(fixture());
+  Object.assign(b.nodes.gate, { type: 'coop', coop: Object.values(chapter.nodes).find(n => n.coop).coop });
+  const selected = outgoing(b).find(e => e.to === 'ferry');
+  const local = m.director.localTurn(b, selected.actionPrompt, selected);
+  assert.equal(local.deferExits, true);
+  const next = transition(b, local.decision, local);
+  assert.equal(next.nodes.ferry.revealed, true);
+  assert.equal(next.nodes.gate.coop.status, 'pending');
+  m.reply = () => ({ flags: [], recap: '登上小船。', details: ['gate', 'inn'].map(detail),
+    choices: outgoing(next).map(({ id, actionTitle, actionPrompt }) => ({ id, actionTitle, actionPrompt })) });
+  await m.director.settleReply(next, '登上小船。');
+  assert.equal(m.calls.length, 2);
+  assert.match(m.calls[1], /羁绊下格结合胶囊内核/);
+  assert.ok(m.calls[1].includes(capsule.coreIssue));
+});
 
 test('成人向世界书偏好只在开启时参与企划与未演改写', async () => {
   const m = model([enabled('sg_adult_style', '风格覆写'), enabled('sg_adult_forms', '私下的笑话')]);

@@ -172,9 +172,9 @@ function applyUpdates(board, target, result, allowTarget) {
   }
   return { near, seen };
 }
-function hydrate(board, target, result) {
+function hydrate(board, target, result, deferExits) {
   const { near, seen } = applyUpdates(board, target, result, true);
-  for (const key of [target.id, ...near]) {
+  for (const key of deferExits ? [target.id] : [target.id, ...near]) {
     const n = board.nodes[key];
     check(
       n.hydrated && [n.script, n.goal, n.foreshadowHook].every(string),
@@ -582,9 +582,15 @@ export function transition(before, decision, { fromHistory = false, deferExits =
     settle(b, old, target, selected, r);
   }
   if (deferExits) {
-    check(r.route === 'align' && readyEntry(before, selected) &&
-      r.details?.length === 0 && r.choices?.length === 0, '该路线不能延后填活');
-  } else hydrate(b, b.nodes[key], r);
+    const target = before.nodes[key];
+    const reveal = target.type === 'mystery' && !target.revealed;
+    const unchanged = reveal && r.details?.length === 1 &&
+      detailFields.every(field => r.details[0]?.[field] === target[field]) &&
+      r.details[0].title === undefined && r.details[0].situation === undefined;
+    check(r.route === 'align' && readyEntry(before, selected, true) &&
+      (reveal ? unchanged : r.details?.length === 0) && r.choices?.length === 0, '该路线不能延后填活');
+  }
+  hydrate(b, b.nodes[key], r, deferExits);
   reviseFuture(b, r.planUpdates, before);
   validateBoardGraph(b);
   check(b.status === 'completed' || coopInProgress(b.nodes[key]) || routes(b).length, '当前格没有可选出口');

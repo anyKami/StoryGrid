@@ -25,6 +25,36 @@ function redrawAnswer(prompt) {
     recap: '台风改变了港湾的航线。', flags: [], replacement };
 }
 
+test('智能翻牌只接受完整剧本，下游已备齐时直接揭晓并保留原行动', () => {
+  const { director } = directorMock();
+  const b = prepareBoard(fixture());
+  const edge = routes(b).find(e => e.to === 'ferry');
+  const local = () => director.localTurn(b, edge.actionPrompt, edge);
+  for (const invalid of [
+    { hydrated: false }, { title: '???' }, { situation: '前方的未知格尚在迷雾中，局势将在临近时揭晓。' },
+    { script: '' }, { goal: undefined }, { foreshadowHook: '  ' }, { script: '待补写' },
+  ]) {
+    const original = b.nodes.ferry;
+    b.nodes.ferry = { ...original, ...invalid };
+    assert.equal(local(), null);
+    b.nodes.ferry = original;
+  }
+  assert.equal(isFastRoute(b, edge), false);
+  const pending = local();
+  assert.ok(pending.deferExits);
+  const changed = structuredClone(pending.decision);
+  changed.details[0].script = '篡改剧本';
+  assert.throws(() => transition(b, changed, { deferExits: true }), /不能延后填活/);
+  for (const key of ['gate', 'inn']) Object.assign(b.nodes[key], detail(key), { hydrated: true });
+  const { decision, deferExits } = local();
+  assert.equal(deferExits, false);
+  const next = transition(b, decision);
+  assert.equal(next.nodes.ferry.revealed, true);
+  assert.ok(!b.nodes.ferry.revealed);
+  assert.deepEqual(routes(next), outgoing(b, 'ferry'));
+  assert.throws(() => transition(b, { ...decision, details: [] }), /缺少翻牌结果/);
+});
+
 test('智能节省只为未翻牌未知格生成外部行动，入场依旧必须翻牌', async () => {
   const { director, model } = directorMock();
   const raw = fixture();

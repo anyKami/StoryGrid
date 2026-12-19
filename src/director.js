@@ -432,9 +432,12 @@ export async function storyContext(ctx, s, signal, inChapter = false) {
     recent,
   };
 }
+function exitsReady(board, edge) {
+  return outgoing(board, edge.to).every(e => board.nodes[e.to].hydrated && !e.pendingAction);
+}
+
 export function isFastRoute(board, edge) {
-  return readyEntry(board, edge) &&
-    outgoing(board, edge.to).every(e => board.nodes[e.to].hydrated && !e.pendingAction);
+  return readyEntry(board, edge) && exitsReady(board, edge);
 }
 
 function localDecision(b, input, edge, chat) {
@@ -920,6 +923,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
           'actionPrompt 用第一人称写玩家现在能做的行动，不预设结果。没有代价写 opportunityCost:null。' +
           '顶层 details 数组按 node.id 为每个未填活下格（含终点，未翻牌未知格除外）各写一项，无须填写时给 []。已有地标名可沿用或细化，仍须写出正式标题与局势，不得保留迷雾占位。保留终点主题与解锁条件。' +
           '本章背景：' + JSON.stringify({ premise: board.premise, anchors: board.anchors }),
+        planning && exits.some(({ node }) => node.coop) &&
+          '羁绊下格结合胶囊内核与本楼实际现场安排伏笔，不提前演出。已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
         !planning && board.status === 'active' && exits.length &&
           '即使发前裁决为 stay，也要用正文结束时的实际位置、目标和阻碍核对现有行动。若玩家已完成旧行动（包括正文确认此前已完成），或已发生的事件改变局势、使旧行动失效，必须用 choices 改写受影响的可用出口。放弃重复已完成的步骤，从正文结尾的局势出发，仍通向同一个下格。',
         !planning && board.status === 'active' && exits.length &&
@@ -1122,8 +1127,16 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const current = b.nodes[b.currentNodeId];
       if (coopInProgress(current) && current.hydrated && string(current.script))
         return { decision: localDecision(b, input, null, getContext().chat) };
-      if (!readyEntry(b, edge) || b.pendingRoutes) return null;
-      return { decision: localDecision(b, input, edge, getContext().chat), deferExits: !isFastRoute(b, edge) };
+      if (b.pendingRoutes || !readyEntry(b, edge, true) ||
+          !openRoutes(b).some(e => e.id === edge.id && e.to === edge.to)) return null;
+      const decision = localDecision(b, input, edge, getContext().chat);
+      const target = b.nodes[edge.to];
+      if (target.type === 'mystery' && !target.revealed) {
+        // Reuse the normal reveal record so replay needs no mode or live settings.
+        const { id, script, goal, foreshadowHook } = target;
+        decision.details.push({ id, script, goal, foreshadowHook });
+      }
+      return { decision, deferExits: !exitsReady(b, edge) };
     },
     decide: withDiagnostics(api.decide, 4),
   };

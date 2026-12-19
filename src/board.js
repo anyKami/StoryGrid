@@ -106,13 +106,18 @@ export const outgoing = (b, from = b.currentNodeId) => b.edges.filter((e) => e.f
 export const unlocked = (b, e, fromHistory = false) =>
   e.conditionFlag ? b.flags.some(f => f.id === e.conditionFlag &&
     (fromHistory || !b.nodes[e.to].hiddenEnding || f.kind === 'hidden_key' || b.unlockedKeys?.includes(f.id))) : !e.locked;
-// Only a fixed, already scripted entry can be played before writing its exits.
-export function readyEntry(b, edge) {
+function hasMysteryScene(n) {
+  return [n.title, n.situation, n.script, n.goal, n.foreshadowHook].every(value =>
+    string(value) && !/^(?:[?？.…]+|未知格|待补写|迷雾中的未知格)$|局势将在临近时揭晓|《SG填写：/u.test(value.trim()));
+}
+
+export function readyEntry(b, edge, allowReveal = false) {
   if (!edge) return false;
   const n = b.nodes[edge.to];
-  return !!n?.hydrated && [n.script, n.goal, n.foreshadowHook].every(string) &&
-    !edge.pendingAction && !coopInProgress(b.nodes[b.currentNodeId]) && !n.coop &&
-    n.type !== 'ending' && (n.type !== 'mystery' || !!n.revealed) &&
+  if (!n?.hydrated || edge.pendingAction || coopInProgress(b.nodes[b.currentNodeId]) ||
+      n.coop || n.type === 'ending') return false;
+  if (n.type === 'mystery' && !n.revealed) return allowReveal && hasMysteryScene(n);
+  return [n.script, n.goal, n.foreshadowHook].every(string) &&
     outgoing(b, n.id).every(e => !b.nodes[e.to].coop);
 }
 // Free input can still be judged while the next action cards are being written.

@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as nextTask } from 'node:timers/promises';
 import { parseJSON, requestJSON } from '../src/llm.js';
+import { presentation } from '../src/ui-map.js';
+import { buildPrompt } from '../src/prompt.js';
 import { createDirector } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
 import { append, metadata, replay, selectReplyBody } from '../src/state.js';
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS } from '../src/types.js';
-import { fixture, edge, detail, wild, verdict, advance, endingOutcome } from './fixture.js';
+import { fixture, node, edge, detail, wild, verdict, advance, endingOutcome } from './fixture.js';
 
 import { chapterAnswer } from './writing-fixture.js';
 
@@ -77,8 +79,7 @@ test('分档在指定范围内生成，精确层数与手动终点数量严格�
     assert.ok([2, 3, 4].includes((await director.start({ endings })).endingNodeIds.length));
 });
 
-function runGame({ postTurn = true, startAtInn = true } = {}) {
-  const raw = fixture();
+function runGame({ postTurn = true, startAtInn = true, raw = fixture() } = {}) {
   const ctx = { chatId: 'port', chat: [{}] },
     prefs = { ...DEFAULTS, postTurn };
   append(ctx.chat[0], { id: 'start', kind: 'start', board: raw });
@@ -506,9 +507,108 @@ test('手机复现：自由输入留在旧货摊格，楼后只改写已经失�
   });
 });
 
+test('手机回归：苍鹰徽下的八日秘约 n4_4 → n5_3 已有完整剧本，本地翻牌后楼后一次填活危机格', async () => {
+  const raw = fixture();
+  raw.title = '苍鹰徽下的八日秘约';
+  const chain = ['n0_2', 'n1_2', 'n2_2', 'n3_3', 'n4_4', 'n5_3', 'n6_3', 'n7_2'];
+  const ids = [...chain, 'n5_4', 'n7_4'];
+  raw.nodes = Object.fromEntries(ids.map(id => {
+    const [layer, col] = id.slice(1).split('_').map(Number);
+    const type = ({ 5: 'mystery', 6: 'crisis', 7: 'ending' })[layer] ?? 'story';
+    return [id, node(id, layer, type, '地点' + id, col)];
+  }));
+  raw.endingNodeIds = ['n7_2', 'n7_4'];
+  raw.currentNodeId = chain[0];
+  raw.edges = chain.slice(1).map((to, i) => edge(chain[i], to));
+  raw.edges.push(edge('n4_4', 'n5_4'), edge('n5_4', 'n6_3'), edge('n6_3', 'n7_4'));
+  raw.edges[5].pendingAction = true;
+  const g = runGame({ startAtInn: false, raw });
+  const secret = { ...detail('n5_3'), title: '苍鹰密函', script: '认出印章的主人。' };
+  append(g.ctx.chat[0], { kind: 'turn', id: 'arrive', base: 'start',
+    decision: verdict('skip', { target: 'n4_4', recap: '抵达营地。', details: [detail('n4_4'), secret, detail('n5_4')] }) });
+  const selected = g.find('n4_4_n5_3');
+  const before = g.state().board;
+  assert.equal(presentation(before, before.nodes.n5_3).title, '???');
+  assert.doesNotMatch(buildPrompt(before), /苍鹰密函|印章的主人|剧本：n5_4/);
+  await g.send(selected.actionPrompt, selected);
+  assert.deepEqual(g.calls, []);
+  const receipt = metadata(g.ctx.chat.at(-1)).receipt;
+  assert.match(receipt.prompt, /苍鹰密函/);
+  assert.match(receipt.prompt, /印章的主人/);
+  assert.doesNotMatch(receipt.prompt, /剧本：n5_4/);
+  assert.equal(receipt.op.deferExits, true);
+  assert.equal(g.state().board.currentNodeId, 'n4_4');
+  assert.ok(!g.state().board.nodes.n5_3.revealed);
+  const reply = await g.receive('印章来自失踪的信使。');
+  assert.equal(g.post.length, 1);
+  assert.equal(g.post[0].board.nodes.n5_3.revealed, true);
+  assert.deepEqual(routes(g.state().board), []);
+  const result = { ...keyResult, details: [detail('n6_3')],
+    choices: [{ id: 'n5_3_n6_3', actionTitle: '拦下信使', actionPrompt: '我追上信使。' }] };
+  g.post[0].resolve(result);
+  await nextTask();
+  assert.deepEqual(g.errors, []);
+  const { board, revision } = g.state();
+  assert.equal(board.currentNodeId, 'n5_3');
+  assert.equal(presentation(board, board.nodes.n5_3).title, secret.title);
+  assert.equal(presentation(board, board.nodes.n5_4).title, '???');
+  assert.equal(g.find('n5_3_n6_3').actionTitle, '拦下信使');
+  assert.deepEqual(replay(structuredClone(g.ctx.chat)).board, board);
+  reply.swipe_id = 1;
+  reply.swipe_info.push({});
+  reply.mes = '这枚印章已经破损。';
+  await g.engine.intercept('swipe');
+  await g.engine.received(2, 'swipe');
+  assert.equal(g.post.length, 2);
+  g.post[1].resolve({ ...result, flags: [], recap: reply.mes });
+  await nextTask();
+  assert.equal(g.state().board.nodes.n5_3.revealed, true);
+  assert.equal(g.state().board.flags.length, 0);
+  assert.deepEqual(g.calls, []);
+  reply.swipe_id = 0;
+  reply.mes = '印章来自失踪的信使。';
+  assert.deepEqual(g.state().board, board);
+  append(reply, { kind: 'undo', id: 'undo', base: revision });
+  assert.deepEqual(g.state().board, before);
+  append(reply, { kind: 'redo', id: 'redo', base: 'undo' });
+  assert.deepEqual(g.state().board, board);
+});
+
+test('未知格保留锁定的微调可预演，取消或空正文不提交翻牌', async () => {
+  for (const cancel of [true, false]) {
+    const g = runGame({ startAtInn: false });
+    const selected = g.find('dock_ferry');
+    const input = selected.actionPrompt + '我压低声音。';
+    await g.send(input, selected, true);
+    assert.deepEqual(g.calls, []);
+    const { prompt, op } = metadata(g.ctx.chat.at(-1)).receipt;
+    assert.match(prompt, /蒙面渡客/);
+    assert.equal(op.decision.entryModifier, input);
+    if (cancel) g.engine.reset();
+    await g.receive(cancel ? '迟到的正文' : '...');
+    assert.equal(g.post.length, 0);
+    const { board } = g.state();
+    assert.equal(board.currentNodeId, 'dock');
+    assert.ok(!board.nodes.ferry.revealed);
+  }
+});
+
+test('精准与极简仍由发前裁判翻牌，智能模式下自由输入或迷雾占位也保留判路', async () => {
+  for (const mode of ['precise', 'minimal', 'free', 'placeholder']) {
+    const raw = fixture();
+    if (mode === 'placeholder') raw.nodes.ferry.title = '迷雾中的未知格';
+    const g = runGame({ startAtInn: false, raw });
+    if (['precise', 'minimal'].includes(mode)) g.prefs.judgeMode = mode;
+    const selected = g.find('dock_ferry');
+    await g.send(selected.actionPrompt, mode === 'free' ? null : selected);
+    assert.deepEqual(g.calls, ['pre'], mode);
+    assert.ok(!g.state().board.nodes.ferry.revealed);
+  }
+});
+
 test('发前裁判失败并选择跳过时，正文不补调楼后结算', async () => {
   const g = runGame({ startAtInn: false });
-  // A face-down mystery always needs the judge; stay cannot fulfill this lock.
+  g.prefs.judgeMode = 'precise'; // The mock returns stay, which violates the route lock.
   await g.send('随雾登舟', g.find('dock_ferry'));
   assert.equal(g.calls.length, 1);
   assert.equal(metadata(g.ctx.chat.at(-1)).receipt.op, null);

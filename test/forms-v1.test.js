@@ -3176,7 +3176,7 @@ for (const phase of ['judge', 'save']) {
   });
 }
 
-test('智能节省：推演时隐藏占位卡，漏写行动可原地重试，只落一次位移和代价', async t => {
+for (const type of ['crisis', 'mystery']) test('智能节省：推演时隐藏占位卡，漏写行动可原地重试，只落一次位移和代价 · ' + type, async t => {
   const prompts = [];
   let finish;
   const director = createDirector(() => h.ctx, () => h.ctx.extensionSettings.storyGrid, async (_ctx, _s, p) => {
@@ -3189,6 +3189,7 @@ test('智能节省：推演时隐藏占位卡，漏写行动可原地重试，�
   t.after(() => clearTimeout(notice.timer));
   const { chat } = h.ctx;
   chat.pop();
+  metadata(chat[0]).ops[0].board.nodes.watch.type = type;
   h.app.engine.select(routes(replay(chat).board)[0]);
   await globalThis.storyGridInterceptor(null, 0, null, 'normal');
   assert.equal(prompts.length, 0);
@@ -3204,6 +3205,7 @@ test('智能节省：推演时隐藏占位卡，漏写行动可原地重试，�
   finish({ flags: [], recap: h.reply.mes, details: [detail('gate')], choices: [] });
   await nextTick();
   assert.equal(replay(chat).board.nodes.gate.hydrated, false);
+  if (type === 'mystery') assert.equal(replay(chat).board.nodes.watch.revealed, true);
   assert.equal(h.find(e => e.className === 'sg-route-card'), undefined);
   assert.ok(h.find(e => e.textContent?.includes('尚未推演下一步行动')));
   h.find(e => e.textContent === '重试补结算').click();
@@ -3215,6 +3217,7 @@ test('智能节省：推演时隐藏占位卡，漏写行动可原地重试，�
   assert.equal(board.currentNodeId, 'watch');
   assert.equal(board.flags.filter(f => f.kind === 'cost').length, 1);
   assert.equal(routes(board)[0].actionTitle, '穿过旧闸门');
+  if (type === 'mystery') assert.equal(board.nodes.watch.revealed, true);
   assert.ok(h.find(e => e.className === 'sg-route-card'));
 });
 
