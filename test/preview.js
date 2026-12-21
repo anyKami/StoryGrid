@@ -253,12 +253,17 @@ function previewAffinity(coop, text) {
   return Object.values(coop?.characters ?? {}).filter(p => [p.name, ...p.aliases].some(name => text.includes(name)))
     .map(p => ({ id: p.id, delta: 5, reason: '演练中提及同行角色' }));
 }
-async function settleIdle(coop, text, signal, { playerInput = '' } = {}) {
+function previewInteraction(coop, text, autoTrigger) {
+  const coopAffinity = previewAffinity(coop, text);
+  const choice = autoTrigger && coopAffinity.find(row => coop.pendingQueue.includes(row.id));
+  return { coopAffinity, ...(choice && { triggerId: choice.id }) };
+}
+async function settleIdle(coop, text, signal, { playerInput = '', autoTrigger } = {}) {
   signal?.throwIfAborted();
   calls++;
-  return { coopAffinity: previewAffinity(coop, playerInput + text) };
+  return previewInteraction(coop, playerInput + text, autoTrigger);
 }
-async function settleReply(board, replyText, signal, coop, { playerInput = '' } = {}) {
+async function settleReply(board, replyText, signal, coop, { playerInput = '', autoTrigger } = {}) {
   calls++;
   await new Promise((resolve) => setTimeout(resolve, 220));
   signal?.throwIfAborted();
@@ -266,7 +271,7 @@ async function settleReply(board, replyText, signal, coop, { playerInput = '' } 
   const found = condition && replyText.includes('你接过铜钥匙');
   const flags = found && !board.flags.some(f => f.id === condition)
     ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
-  const result = { flags, recap: replyText, coopAffinity: previewAffinity(coop, playerInput + replyText) };
+  const result = { flags, recap: replyText, ...previewInteraction(coop, playerInput + replyText, autoTrigger) };
   if (board.pendingRoutes) {
     const exits = outgoing(board);
     result.details = detailsFor(board, exits.map(e => e.to).filter(id => board.nodes[id].type !== 'mystery'));

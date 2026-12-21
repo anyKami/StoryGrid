@@ -6,7 +6,7 @@ import { prepareBoard, routes } from '../src/board.js';
 import { createDirector, storyContext } from '../src/director.js';
 import { DEFAULTS, getGenre } from '../src/types.js';
 import { notice } from '../src/dom.js';
-import { metadata, replay, append, previousSettlement, resettlementReply, writeMetadata } from '../src/state.js';
+import { metadata, replay, append, previousSettlement, resettlementReply, unsettledTurn, writeMetadata } from '../src/state.js';
 import { applyCoopAction, COOP_THRESHOLDS, emptyCoop, exportCoop } from '../src/coop-model.js';
 import { generateChapterSkeleton } from '../src/mapgen.js';
 import { installDOM } from './dom-fixture.js';
@@ -1064,6 +1064,328 @@ async function deliverTurn(h, input, text) {
   return reply;
 }
 
+const triggerEvent = (h, id) => h.app.manual('coop', {type:'trigger', id});
+const currentEvent = h => {
+  const { board } = h.state();
+  return board?.nodes[board.currentNodeId]?.coop;
+};
+
+for (const mode of ['manual', 'auto', 'always']) {
+  test('独立触发模式开局不预编入角色，即使表单仍有旧勾选 · ' + mode, async t => {
+    const h = setup(t, { start: async options => {
+      assert.deepEqual(options.coopSlots, []);
+      assert.deepEqual(options.coopIds, []);
+      return fixture();
+    } });
+    const id = await h.add('菲碧');
+    h.ctx.extensionSettings.storyGrid.coopTrigger = mode;
+    await h.app.manual('start', {coopIds:[id], coopSlots:[{}]});
+    assert.deepEqual(h.state().coop.pendingQueue, [id]);
+    assert.ok(Object.values(h.state().board.nodes).every(n => !n.coop));
+  });
+}
+
+for (const chapter of [false, true]) {
+  test('手动选择已就绪人物，下一楼切入并在归档后返回原进度 · ' + (chapter ? '副本中' : '章间'), async t => {
+    const plans = [];
+    const h = setup(t, {
+      start: async () => fixture(),
+      prepareCoopCapsule: async c => { plans.push(c.name); return capsule(); },
+      decide: async () => verdict('stay'),
+      settleReply: async () => result,
+    });
+    const id = await h.add('菲碧'), waiting = await h.add('阿晴'), low = await h.add('店长', 2);
+    await assert.rejects(triggerEvent(h, id), /手动触发/);
+    h.ctx.extensionSettings.storyGrid.coopTrigger = 'manual';
+    if (chapter) await h.app.manual('start', {});
+    const before = h.state().board;
+    await assert.rejects(triggerEvent(h, low), /尚未就绪/);
+    await triggerEvent(h, id);
+    assert.ok(h.state().board.standaloneCoop);
+    assert.equal(currentEvent(h).turnsPlayed, 0);
+    assert.deepEqual(h.state().coop.pendingQueue, [waiting]);
+    await assert.rejects(triggerEvent(h, waiting), /羁绊/);
+    await assert.rejects(h.app.manual('start', {}), /羁绊/);
+    await assert.rejects(h.app.manual('coop', {type:'archive', id}), /开始演出/);
+    h.app.map.open('map');
+    assert.equal(document.querySelectorAll('.sg-node').length, 0);
+    h.ctx.extensionSettings.storyGrid.coopTrigger = 'map';
+    await deliverTurn(h, '我们一起修灯。', '她把灯递给你，问要怎么分工。');
+    assert.match(metadata(h.ctx.chat.at(-2)).receipt.prompt, /独立羁绊事件/);
+    assert.equal(currentEvent(h).turnsPlayed, 1);
+    await deliverTurn(h, '我来修灯芯。', '灯亮了，今后可以一起照看渡口。');
+    assert.deepEqual(plans, ['菲碧']);
+    const end = h.state();
+    assert.equal(end.coop.characters[id].rank, 1);
+    assert.equal(end.coop.characters[id].summaries.length, 1);
+    assert.deepEqual(end.coop.pendingQueue, [waiting]);
+    if (chapter) {
+      assert.deepEqual(end.board.edges, before.edges);
+      assert.equal(end.board.currentNodeId, before.currentNodeId);
+      assert.ok(end.board.flags.some(f => f.text.includes(event.boon)));
+    } else assert.equal(end.board, null);
+    assert.deepEqual(replay(structuredClone(h.ctx.chat)), end);
+  });
+}
+
+test('独立事件可以在演出前暂缓，准备失败或存档写失败不会占用角色', async t => {
+  let fail = true;
+  const h = setup(t, {prepareCoopCapsule: async () => {
+    if (fail) throw Error('企划失败');
+    return capsule();
+  }});
+  const id = await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger = 'manual';
+  await assert.rejects(triggerEvent(h, id), /企划失败/);
+  fail = false;
+  h.ctx.saveChat = async () => false;
+  await assert.rejects(triggerEvent(h, id), /保存失败/);
+  assert.equal(h.state().board, null);
+  assert.deepEqual(h.state().coop.pendingQueue, [id]);
+  h.ctx.saveChat = async () => true;
+  await triggerEvent(h, id);
+  await h.app.manual('coop', {type:'dismiss', id});
+  assert.equal(h.state().board, null);
+  assert.deepEqual(h.state().coop.pendingQueue, [id]);
+  assert.deepEqual(h.state().coop.characters[id].failures, []);
+});
+
+for (const mode of ['auto','always']) {
+  test('章间由 AI 在多位角色中选择一人，跳过不合时机和重复通知，关闭章间打分仍可安排 · ' + mode, async t => {
+    let calls = 0, pick = null;
+    const plans = [];
+    const h = setup(t, {
+      prepareCoopCapsule: async c => { plans.push(c.id); return capsule(); },
+      settleIdle: async (_coop, _text, _signal, opts) => {
+        calls++;
+        assert.equal(opts.autoTrigger, true);
+        assert.equal(opts.skipAffinity, true);
+        return {triggerId:pick, coopAffinity:[{id:low,delta:5,reason:'无效更改'}]};
+      },
+    });
+    const low = await h.add('小雪', 1);
+    h.ctx.extensionSettings.storyGrid.coopTrigger = mode;
+    await deliverTurn(h, '你在吗？', '四下无人。');
+    assert.equal(calls, 0);
+    const a = await h.add('阿晴'), b = await h.add('菲碧');
+    await deliverTurn(h, '看看港口', '天色渐暗。');
+    await h.events.received(h.ctx.chat.length - 1, 'normal');
+    assert.equal(calls, 1);
+    assert.equal(h.state().board, null);
+    pick = low;
+    await deliverTurn(h, '走近灯塔。', '小雪挥了挥手。');
+    assert.equal(h.state().board, null);
+    pick = b;
+    const reply = await deliverTurn(h, '你还好吗？', '菲碧把坏掉的灯抱在怀里。');
+    await h.events.received(h.ctx.chat.length - 1, 'normal');
+    assert.equal(calls, 3);
+    assert.equal(currentEvent(h).characterId, b);
+    assert.equal(currentEvent(h).turnsPlayed, 0);
+    assert.deepEqual(plans, [b]);
+    assert.equal(h.state().coop.characters[low].affinity, 1);
+    assert.deepEqual(h.state().coop.pendingQueue, [a]);
+    const op = metadata(reply).ops.at(-1);
+    assert.equal(op.kind, 'coopIdle');
+    assert.equal(op.triggerOnly, true);
+    const other = structuredClone(h.ctx.chat);
+    other[other.length - 1] = {mes:'她在远处。'};
+    assert.equal(replay(other).board, null);
+    assert.equal(h.state().board.standaloneCoop, true);
+  });
+}
+
+test('章间好感与触发共用一次判断，本楼达到门槛可立即安排', async t => {
+  let id, calls = 0;
+  const h = setup(t, {
+    prepareCoopCapsule: async () => capsule(),
+    settleIdle: async () => {
+      calls++;
+      return { triggerId:id, coopAffinity:[{id,delta:2,reason:'约定同行'}] };
+    },
+  });
+  id = await h.add('菲碧', 28);
+  Object.assign(h.ctx.extensionSettings.storyGrid, { coopTrigger:'auto', coopIdleSettlement:true });
+  await deliverTurn(h, '一起守夜吧。', '她笑着点头。');
+  assert.equal(calls, 1);
+  assert.equal(h.state().coop.characters[id].affinity, 30);
+  assert.equal(currentEvent(h).targetRank, 1);
+});
+
+for (const mode of ['auto', 'always']) {
+  test('副本中依据触发范围安排，不重复位移、判路或嵌套事件 · ' + mode, async t => {
+    let id, plans = 0, requests = 0;
+    const h = setup(t, {
+      start: async () => fixture(),
+      decide: async b => b.standaloneCoop ? verdict('stay') : advance(),
+      settleReply: async (b, _, signal, coop, opts) => {
+        requests++;
+        if (b.standaloneCoop) return {...result, triggerId:id};
+        assert.equal(opts.autoTrigger, mode === 'always');
+        return {recap:'抵达钟楼', flags:[], triggerId:id};
+      },
+      prepareCoopCapsule: async () => { plans++; return capsule(); },
+    });
+    id = await h.add('菲碧');
+    h.ctx.extensionSettings.storyGrid.coopTrigger = mode;
+    await h.app.manual('start', {});
+    const reply = await deliverTurn(h, '去钟楼', '到达钟楼。菲碧拿出灯芯。');
+    assert.equal(requests, 1);
+    assert.equal(plans, mode === 'always' ? 1 : 0);
+    if (mode === 'always') {
+      assert.equal(currentEvent(h).characterId, id);
+      assert.equal(metadata(reply).ops.at(-1).event.slot.characterId, id);
+      await deliverTurn(h, '一起修灯。', '她把灯递过来。');
+      await deliverTurn(h, '我跟你一起守夜。', '灯火重新亮起。');
+      assert.equal(plans, 1);
+      assert.equal(h.state().coop.characters[id].rank, 1);
+    }
+    assert.equal(h.state().board.currentNodeId, 'watch');
+  });
+}
+
+test('真实设置入口写入触发方式，管理角色可开始和暂缓，原章节结算报告仍可继承', async t => {
+  const h = setup(t,{start:async () => fixture(), prepareCoopCapsule:async () => capsule()});
+  const id = await h.add('菲碧');
+  await h.app.manual('start', {});
+  await h.app.manual('finish');
+  const before = h.state();
+  let saves = 0;
+  h.ctx.saveSettingsDebounced = () => { saves++; };
+  const find = text => [...document.body.descendants()].find(el => el.textContent === text);
+  h.app.map.open('coop','settings');
+  const picker = find('羁绊事件触发方式').parentNode.children[1];
+  picker.value = 'manual';
+  picker.dispatchEvent(new Event('change'));
+  await tick();
+  assert.equal(h.ctx.extensionSettings.storyGrid.coopTrigger, 'manual');
+  assert.equal(saves, 1);
+  find('管理角色').click();
+  find('手动触发 · 菲碧').click();
+  await tick();
+  assert.equal(currentEvent(h).characterId, id);
+  assert.ok(!find('定位到路线图'));
+  find('暂不演出').click();
+  await tick();
+  assert.deepEqual(chapterCarryOver(h.state().board), chapterCarryOver(before.board));
+  assert.equal(h.state().completedAt,before.completedAt);
+  assert.deepEqual(h.state().coop.pendingQueue,[id]);
+});
+
+test('章间自动触发仅属于当前 Swipe，续写改判后不会把旧演出带回新楼', async t => {
+  let id, plans = 0;
+  const h = setup(t, {
+    prepareCoopCapsule: async () => { plans++; return capsule(); },
+    settleIdle: async (_, text) => ({triggerId: text.includes('离开') ? null : id}),
+  });
+  id = await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger = 'auto';
+  const reply = {mes:'她来找你。', swipe_id:0, swipe_info:[{},{}], swipes:['她来找你。','无人。']};
+  h.ctx.chat.push({is_user:true,mes:'我去守灯。'}, reply);
+  await h.events.received(2, 'normal');
+  assert.equal(currentEvent(h).characterId, id);
+  reply.swipe_id=1;
+  reply.mes=reply.swipes[1];
+  assert.equal(h.state().board, null);
+  reply.swipe_id=0;
+  reply.mes=reply.swipes[0];
+  assert.equal(currentEvent(h).characterId, id);
+  assert.equal(plans, 1);
+  await h.app.engine.intercept('continue');
+  reply.mes += '但她接到急报又离开了。';
+  await h.events.received(2, 'appendFinal');
+  assert.equal(h.state().board, null);
+  assert.equal(h.state().idleStale, null);
+  await deliverTurn(h,'我回家。','码头空无一人，众人离开。');
+  assert.equal(h.state().staleSettlement, null);
+  assert.deepEqual(h.state().coop.pendingQueue,[id]);
+  assert.equal(plans, 1);
+});
+
+test('随时自动触发复用实际裁判，极简模式也能生成企划，暂缓后能撤销原位移', async t => {
+  let id;
+  const calls = [];
+  const director = createDirector(() => h.ctx, () => h.ctx.extensionSettings.storyGrid, async (_ctx,_s,prompt) => {
+    if (prompt.includes('【Coop 事件胶囊】')) {
+      calls.push('plan');
+      return capsule();
+    }
+    assert.match(prompt,/【羁绊事件时机】/);
+    calls.push('settle');
+    return {flags:[],recap:'菲碧在钟楼等候。',triggerId:id};
+  });
+  const h = setup(t, {...director,start:async () => fixture(),decide:async () => advance()});
+  id = await h.add('菲碧');
+  Object.assign(h.ctx.extensionSettings.storyGrid, {coopTrigger:'always', judgeMode:'minimal'});
+  await h.app.manual('start',{});
+  await deliverTurn(h,'我去灯塔。','菲碧说想一起修灯。');
+  assert.equal(currentEvent(h).characterId,id);
+  assert.deepEqual(calls, ['settle', 'plan']);
+  await h.app.manual('coop', {type:'dismiss', id});
+  assert.equal(h.state().board.currentNodeId,'watch');
+  assert.equal(h.state().canUndo, true);
+  await h.app.manual('undo');
+  assert.equal(h.state().board.currentNodeId,'dock');
+});
+
+test('副本中准备羁绊企划失败，已判路线、好感和行动更新仍然落盘', async t => {
+  let id;
+  const h = setup(t, {
+    start: async () => fixture(), decide: async () => advance(),
+    settleReply: async () => ({recap:'一起抵达钟楼。', flags:[], triggerId:id,
+      coopAffinity:[{id,delta:1,reason:'陪同'}],
+      choices:[{id:'watch_gate',actionTitle:'问清钥匙来历', actionPrompt:'我问是谁留下了钥匙。'}]}),
+    prepareCoopCapsule:async () => {throw Error('网络超时');},
+  });
+  id = await h.add('菲碧',29);
+  h.ctx.extensionSettings.storyGrid.coopTrigger='always';
+  await h.app.manual('start',{});
+  await deliverTurn(h,'前往钟楼。','我们在钟楼前见到了守卫。');
+  assert.equal(h.state().board.currentNodeId,'watch');
+  assert.equal(h.state().coop.characters[id].affinity,30);
+  assert.deepEqual(h.state().coop.pendingQueue,[id]);
+  assert.equal(routes(h.state().board)[0].actionTitle,'问清钥匙来历');
+});
+
+test('补判以已写正文选择羁绊对象，首轮仍需下一次玩家输入', async t => {
+  let id;
+  const h = setup(t,{
+    start:async () => fixture(),
+    decide:async () => advance(),
+    settleReply:async (_b,_text,_s,_c,options) => {
+      assert.equal(options.autoTrigger,true);
+      return {flags:[],recap:'旧友来访', triggerId:id};
+    },
+    prepareCoopCapsule:async () => capsule(),
+  });
+  id = await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='always';
+  await h.app.manual('start',{});
+  const input = '我去见守卫。', reply = {mes:'守卫身后站着菲碧。'};
+  writeMetadata(reply,{turn:{base:h.state().revision,input,op:null}});
+  h.ctx.chat.push({is_user:true,mes:input},reply);
+  await h.app.manual('retryTurn');
+  assert.equal(currentEvent(h).characterId,id);
+  assert.equal(currentEvent(h).turnsPlayed,0);
+  assert.deepEqual(metadata(reply).ops.map(op=>op.kind), ['turn','settle','coopStart']);
+  assert.equal(metadata(reply).ops[2].base,metadata(reply).ops[1].id);
+});
+
+test('手动企划请求期间切换分支，延迟到达的企划不写入另一版本', async t => {
+  let finish;
+  const h = setup(t,{prepareCoopCapsule:() => new Promise(resolve=>{finish=resolve;})});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  const reply={mes:'相见', swipe_id:0, swipe_info:[{},{}], swipes:['相见','离别']};
+  h.ctx.chat.push(reply);
+  const task=triggerEvent(h,id);
+  reply.swipe_id=1;
+  reply.mes='离别';
+  finish(capsule());
+  await assert.rejects(task,/聊天或棋盘已改变/);
+  assert.equal(h.state().board, null);
+  assert.deepEqual(reply.swipe_info,[{},{}]);
+});
+
 for (const update of ['action','cost','title','unchanged']) {
   test('结算刷新后核对草稿和代价 · ' + update, async t => {
     let finish, chosen;
@@ -1929,4 +2251,275 @@ test('智能核对不为模型提前声称完成的第一拍下载存档',async 
   assert.equal(c.status,'active');
   assert.equal(c.turnsPlayed,1);
   assert.deepEqual(reads,[]);
+});
+
+for (const path of ['补结算','改写','续写']) test('同楼手动邀约后暂缓不阻挡'+path, async t => {
+  let calls = 0;
+  const h = setup(t, {
+    start:async()=>fixture(), decide:async()=>advance(), prepareCoopCapsule:async()=>capsule(),
+    settleReply:async (_board,text)=>{calls++;return {flags:[],recap:text};},
+  });
+  const id = await h.add('菲碧');
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'manual',judgeMode:path==='补结算'?'minimal':'smart'});
+  await h.app.manual('start',{});
+  const msg = await deliverTurn(h,'我去钟楼','钟楼的灯亮了。');
+  await triggerEvent(h,id);
+  if (path==='改写') await h.app.manual('coop',{type:'regenerate',id});
+  await h.app.manual('coop',{type:'dismiss',id});
+  if (path==='续写') {
+    await globalThis.storyGridInterceptor(null,0,null,'continue');
+    msg.mes += '守卫招了招手。';
+    await h.events.received(2,'appendFinal');
+    await tick();
+  } else {
+    if (path==='改写') {
+      h.rewrite(2,'守卫点亮了灯。');
+      await tick();
+      assert.equal(resettlementReply(h.ctx.chat,h.state()),msg);
+    } else {
+      h.rewrite(2,'塔顶亮起灯光。');
+      await tick();
+      assert.equal(unsettledTurn(h.ctx.chat,h.state()).id,metadata(msg).ops[0].id);
+    }
+    await h.app.manual('resettle');
+  }
+  assert.equal(calls,path==='补结算'?1:2);
+  assert.equal(h.state().staleSettlement,null);
+  assert.equal(h.state().board.currentNodeId,'watch');
+  assert.equal(h.state().board.nodes.watch.recap,msg.mes);
+  assert.equal(metadata(msg).ops.filter(o=>o.kind==='turn').length,1);
+  assert.deepEqual(h.state().coop.pendingQueue,[id]);
+});
+
+test('手动触发只接受有效角色楼，未演不能登记失败，暂缓不影响再次手动触发',async t=>{
+  let plans=0;
+  const h=setup(t,{prepareCoopCapsule:async()=>{plans++;return capsule();}});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  for(const last of [{is_user:true,mes:'等等'},{is_system:true,mes:'系统'}, {mes:' … '}]) {
+    h.ctx.chat.push(last);
+    await assert.rejects(triggerEvent(h,id),/请等待角色回复/);
+    h.ctx.chat.pop();
+  }
+  assert.equal(plans,0);
+  await triggerEvent(h,id);
+  h.app.map.open('coop','event');
+  const labels=[...document.body.descendants()].map(el=>el.textContent);
+  assert.ok(labels.includes('暂不演出'));
+  assert.ok(!labels.includes('核对失败并重试同阶'));
+  await assert.rejects(h.app.manual('coop',{type:'fail',reason:'失败',id}),/暂不演出/);
+  await h.app.manual('coop',{type:'dismiss',id});
+  await triggerEvent(h,id);
+  assert.equal(currentEvent(h).characterId,id);
+  assert.equal(h.state().coop.characters[id].failures.length,0);
+});
+
+test('独立事件仅把主线标记当作前情，归档只带回筹码',async t=>{
+  const original={id:'lantern',kind:'clue',text:'失踪的灯'};
+  const h=setup(t,{
+    start:async()=>fixture(), decide:async b=>b.standaloneCoop?verdict('stay'):advance(),
+    prepareCoopCapsule:async()=>capsule(),
+    settleReply:async b=>b.standaloneCoop
+      ? {...result,flags:[{id:'loss',kind:'cost',text:'临时损失'}],resolvedFlagIds:['lantern']}
+      : {recap:'到达',flags:[original]},
+  });
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  await h.app.manual('start',{});
+  await deliverTurn(h,'前往钟楼','灯不见了。');
+  const previous=h.state().board.flags;
+  assert.ok(previous.some(f=>f.id==='lantern'));
+  await triggerEvent(h,id);
+  const first=await deliverTurn(h,'帮忙','一起修灯。');
+  const saved=metadata(first).ops.at(-1).result;
+  assert.deepEqual(saved.flags,[]);
+  assert.ok(!Object.hasOwn(saved,'resolvedFlagIds'));
+  assert.deepEqual(h.state().board.flags,previous);
+  await deliverTurn(h,'一起守夜','交接完成。');
+  assert.equal(h.state().board.currentNodeId,'watch');
+  assert.deepEqual(h.state().board.flags.slice(0,-1),previous);
+  assert.match(h.state().board.flags.at(-1).id,/^coop_boon_event_/);
+});
+
+test('暂缓仅跳过该角色后两条有效回复，第三条恢复，回放不跨分支',async t=>{
+  let id;
+  const seen=[];
+  const h=setup(t,{
+    prepareCoopCapsule:async()=>capsule(),
+    settleIdle:async(_coop,_text,_signal,opts)=>{ seen.push(opts.cooldownIds);return {triggerId:id}; },
+  });
+  id=await h.add('菲碧');
+  await h.add('小雪');
+  const settings=h.ctx.extensionSettings.storyGrid;
+  settings.coopTrigger='manual';
+  await triggerEvent(h,id);
+  await h.app.manual('coop',{type:'dismiss',id});
+  Object.assign(settings,{coopTrigger:'auto',coopIdleSettlement:false});
+  h.ctx.chat.push({mes:'旁白',is_system:true},{mes:'...'});
+  for(const text of ['一','二']) {
+    await deliverTurn(h,'问候',text);
+    assert.equal(currentEvent(h),undefined);
+  }
+  await deliverTurn(h,'再见','三');
+  assert.deepEqual(seen,[[id],[id],undefined]);
+  assert.equal(currentEvent(h).characterId,id);
+  assert.deepEqual(replay(h.ctx.chat,4).cooldownIds,[id]);
+  assert.equal(replay([{mes:'另一个分支'}]).cooldownIds,undefined);
+});
+
+test('自动企划开始前已保存主线，面板中断后迟到的结果不再插入',async t=>{
+  let id, release, signal;
+  const h=setup(t,{
+    start:async()=>fixture(), decide:async()=>advance(),
+    settleReply:async()=>({flags:[],recap:'守卫放行',triggerId:id,coopAffinity:[{id,delta:1,reason:'陪同'}]}),
+    prepareCoopCapsule:(_c,_opts,s)=>{signal=s;return new Promise(resolve=>{release=resolve;});},
+  });
+  id=await h.add('菲碧',29);
+  h.ctx.extensionSettings.storyGrid.coopTrigger='always';
+  await h.app.manual('start',{});
+  const saves=[];
+  h.ctx.saveChat=async()=>{saves.push(metadata(h.ctx.chat.at(-1)).ops.at(-1).kind);return true;};
+  const msg=await deliverTurn(h,'去钟楼','一起抵达。');
+  h.app.map.open();
+  assert.deepEqual(saves,['turn','settle']);
+  assert.equal(h.state().coop.characters[id].affinity,30);
+  const nodes=[...document.body.descendants()];
+  assert.ok(nodes.some(el=>el.textContent==='正在准备羁绊事件…'));
+  nodes.find(el=>el.textContent==='中断生成').click();
+  assert.ok(signal.aborted);
+  release(capsule());
+  await tick();
+  assert.deepEqual(metadata(msg).ops.map(op=>op.kind),['turn','settle']);
+  assert.equal(h.state().board.nodes.watch.recap,'守卫放行');
+  assert.equal(h.state().board.currentNodeId,'watch');
+  assert.deepEqual(h.state().coop.pendingQueue,[id]);
+});
+
+for (const [initial,score,label,retry] of [
+  [5,true,'正在结算章间好感…','重试章间好感结算'],
+  [22,true,'正在结算章间好感与羁绊时机…','重试章间好感与羁绊时机'],
+  [30,false,'正在判断章间羁绊时机…','重试章间羁绊'],
+]) test('章间提示和重试按钮符合实际候选与计分范围 · '+label,async t=>{
+  let reject;
+  const h=setup(t,{settleIdle:()=>new Promise((_,fail)=>{reject=fail;})});
+  await h.add('菲碧',initial);
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'auto',coopIdleSettlement:score});
+  h.app.map.open();
+  const done=deliverTurn(h,'还好吗','她点点头。');
+  await tick();
+  const labels=()=>[...document.body.descendants()].map(el=>el.textContent);
+  assert.ok(labels().includes(label));
+  reject(Error('超时'));
+  await done;
+  assert.ok(labels().includes(retry));
+});
+
+for (const [genre,adultMode,expected] of [
+  ['chemistry','focus','romance'], ['reverie','natural','romance'], ['secret','off','romance'],
+  ['custom','off','custom'],
+]) test('无正篇时独立事件题材过滤 · '+genre,async t=>{
+  let options;
+  const h=setup(t,{prepareCoopCapsule:async(_character,opts)=>{options=opts;return capsule();}});
+  const id=await h.add('菲碧');
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'manual',genre,adultMode,customGenreRule:'只写航海'});
+  await triggerEvent(h,id);
+  assert.equal(options.genre,expected);
+  assert.equal(options.genreRule,expected==='custom'?'只写航海':undefined);
+  assert.equal(h.state().board.genre,expected);
+  assert.equal(h.state().board.adultMode,adultMode);
+});
+
+for (const side of [false,true]) test('章间企划沿用最近已完成的正篇，包括自定义规则 · 后接番外 '+side,async t=>{
+  let options;
+  const h=setup(t,{prepareCoopCapsule:async(_character,opts)=>{options=opts;return capsule();}});
+  const id=await h.add('菲碧');
+  const msg=h.ctx.chat[0];
+  append(msg,{kind:'start',id:'main',board:{...fixture(),genre:'custom',genreRule:'只写航海',adultMode:'off'}});
+  append(msg,{kind:'finish',id:'end',base:'main'});
+  if(side){
+    append(msg,{kind:'start',id:'extra',base:'end',board:{...fixture(),genre:'reverie',adultMode:'focus',sideStory:true}});
+    append(msg,{kind:'finish',id:'extraEnd',base:'extra'});
+  }
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'manual',genre:'mystery'});
+  await triggerEvent(h,id);
+  assert.equal(options.genre.genre,'custom');
+  assert.equal(options.genreRule,'只写航海');
+  assert.equal(options.adultMode,'off');
+  assert.equal(h.state().board.genreRule,options.genreRule);
+});
+
+for (const action of ['切换回复','企划写盘失败','直接发下一楼']) test('主线结算与自动企划独立保存 · '+action,async t=>{
+  let id, release;
+  const h=setup(t,{
+    start:async()=>fixture(),decide:async b=>b.currentNodeId==='dock'?advance():verdict('stay'),
+    settleReply:async()=>({flags:[],recap:'塔上重逢',triggerId:id,coopAffinity:[{id,delta:1,reason:'相遇'}]}),
+    prepareCoopCapsule:()=>new Promise(resolve=>{release=resolve;}),
+  });
+  id=await h.add('菲碧',29);
+  h.ctx.extensionSettings.storyGrid.coopTrigger='always';
+  await h.app.manual('start',{});
+  const msg={mes:'守卫放行。',swipe_id:0,swipe_info:[{},{}],swipes:['守卫放行。','被拦下。']};
+  h.ctx.chat.push({is_user:true,mes:'进塔'});
+  await h.app.engine.intercept('normal');
+  h.ctx.chat.push(msg);
+  await h.events.received(2,'normal');
+  await tick();
+  const base=h.state().revision;
+  if(action==='切换回复') {
+    msg.swipe_id=1;
+    msg.mes=msg.swipes[1];
+  } else if(action==='直接发下一楼') {
+    h.ctx.chat.push({is_user:true,mes:'等一会儿'});
+    await globalThis.storyGridInterceptor(null,0,null,'normal');
+  } else h.ctx.saveChat=async()=>false;
+  release(capsule());
+  await tick();
+  if(action==='切换回复'){
+    assert.equal(metadata(msg).ops,undefined);
+    msg.swipe_id=0;
+    msg.mes=msg.swipes[0];
+  }
+  assert.equal(h.state().revision,base);
+  assert.deepEqual(metadata(msg).ops.map(op=>op.kind),['turn','settle']);
+  assert.equal(metadata(msg).bodyId,base);
+  assert.equal(h.state().coop.characters[id].affinity,30);
+  assert.equal(h.state().board.nodes.watch.recap,'塔上重逢');
+});
+
+test('同楼暂缓只在操作所属 Swipe 生效',async t=>{
+  const h=setup(t,{prepareCoopCapsule:async()=>capsule()});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  const msg={mes:'重逢',swipe_id:0,swipe_info:[{},{}],swipes:['重逢','分开']};
+  h.ctx.chat.push(msg);
+  await triggerEvent(h,id);
+  await h.app.manual('coop',{type:'dismiss',id});
+  assert.deepEqual(h.state().cooldownIds,[id]);
+  msg.swipe_id=1;
+  msg.mes=msg.swipes[1];
+  assert.equal(h.state().cooldownIds,undefined);
+  msg.swipe_id=0;
+  msg.mes=msg.swipes[0];
+  assert.deepEqual(h.state().cooldownIds,[id]);
+});
+
+test('极简模式唯一就绪角色暂缓两楼不请求时机判断，第三楼重新判断',async t=>{
+  let id, calls=0;
+  const h=setup(t,{
+    start:async()=>fixture(),decide:async()=>verdict('stay'),prepareCoopCapsule:async()=>capsule(),
+    settleReply:async()=>{calls++;return {recap:'重逢',flags:[],triggerId:id};},
+  });
+  id=await h.add('菲碧');
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'always',judgeMode:'minimal'});
+  await h.app.manual('start',{});
+  await deliverTurn(h,'见面','她打招呼。');
+  await h.app.manual('coop',{type:'dismiss',id});
+  for (const text of ['稍等','晚点再说']) {
+    const reply=await deliverTurn(h,'等等',text);
+    assert.equal(metadata(reply).ops[0].postDisabled,true);
+    assert.equal(calls,1);
+  }
+  await deliverTurn(h,'一起修灯','菲碧走过来。');
+  assert.equal(calls,2);
+  assert.equal(currentEvent(h).characterId,id);
 });

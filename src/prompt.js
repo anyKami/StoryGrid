@@ -121,6 +121,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     inertModelText(n.script),
     string(n.recap) && '已完成的事从后果续写，旧剧本和目标中已经过时的步骤无需重做。',
     (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
+    b.standaloneCoop && '这是独立羁绊事件。从当前对话自然切入，按本轮计划演出，不能推进原副本路线或替玩家决定。进入事件前的正文不算已演轮次。',
     ...coopGuidance(n, preferences),
     n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),
     '前情摘录仅供承接，省略不代表失效，不逐项复述。',
@@ -137,7 +138,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     ...hooks,
     b.pendingRoutes && '承接本格伏笔，给下一步保留选择，不提前决定去向：' + inertModelText(n.foreshadowHook),
     !b.pendingRoutes && !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
-    ...(b.status === 'active' ? [
+    ...(b.status === 'active' && !b.standaloneCoop ? [
       '【本章可能的结局】',
       ends.map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
     ] : []),

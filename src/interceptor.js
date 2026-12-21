@@ -5,7 +5,7 @@ import { buildPrompt, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
-import { reachesCoopThreshold } from './coop-model.js';
+import { autoInChapter, hasReadyCandidate, reachesCoopThreshold } from './coop-model.js';
 import { judgeMode, shouldVerifySave } from './types.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
@@ -125,6 +125,7 @@ export function createEngine({
   changed,
   onPersistenceError = () => {},
   onSettlementError = () => {},
+  onTrigger,
   persistSettlement,
   persistOrdinary,
   onStale = () => {},
@@ -333,8 +334,10 @@ export function createEngine({
   function beginSettlement(task, reply, index, savedTurn) {
     const { user, entry, chatId } = task;
     if (!entry.op || !director.settleReply) return;
-    const { board, revision, coop } = replayContext(context());
-    const mandatory = activeEvent(board) || board?.pendingRoutes;
+    const snapshot = replayContext(context());
+    const { board, revision, coop } = snapshot;
+    const mandatory = activeEvent(board) || board?.pendingRoutes ||
+      (autoInChapter(settings(), board) && hasReadyCandidate(snapshot));
     if (judgeMode(settings()) === 'minimal' && !mandatory) return;
     const base = entry.op.id,
       text = reply.mes,
@@ -371,14 +374,14 @@ export function createEngine({
         const cache = metadata(user).postCache;
         const { chat, chatMetadata } = context();
         const resolved = await settleText({
-          chat, chatMetadata, index, user, board, base, text, director, signal, current,
+          chat, chatMetadata, index, user, board, base, text, director, signal, current, settings,
           cache: cache?.base === base && sameSettlementText(cache.text, text) ? cache : null,
           recheck: Boolean(task.operations),
         });
         if (!resolved || !current()) return;
         const { archived, record } = resolved;
         const op = { kind: 'settle', id: uid(), base, text, ...record };
-        const critical = reachesCoopThreshold(coop, op.result.coopAffinity) ||
+        const critical = !!op.event || reachesCoopThreshold(coop, op.result.coopAffinity) ||
           archived || op.revisedDecision?.outcome;
         const verify = shouldVerifySave(settings().saveVerification, critical,
           mandatory || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
@@ -395,6 +398,7 @@ export function createEngine({
             onRouteChanged();
           }
         }
+        if (resolved.triggerId && !signal.aborted) await onTrigger?.(reply, op.id, resolved.triggerId, signal);
       } catch (error) {
         // A readback failure intentionally retains the new revision. current()
         // compares against the old revision and would suppress this warning.
@@ -470,7 +474,10 @@ export function createEngine({
       event || (decision && (decision.route !== 'stay' || decision.flags?.length ||
         decision.choices?.length || decision.details?.length)));
     const deferred = entry.op?.deferExits || (before.board?.pendingRoutes && decision?.route === 'stay');
-    if (entry.op && judgeMode(settings()) === 'minimal' && !event && !deferred)
+    // The current reply can be the first one after a cooldown expires.
+    const needsTiming = autoInChapter(settings(), before.board) && destination?.type !== 'ending' &&
+      hasReadyCandidate(before.cooldownIds ? replayContext(ctx, index) : before);
+    if (entry.op && judgeMode(settings()) === 'minimal' && !event && !deferred && !needsTiming)
       entry.op = { ...entry.op, postDisabled: true };
     const persist = (verify && persistSettlement) || persistOrdinary;
     if (entry.op && persist) {
@@ -549,8 +556,8 @@ export function createEngine({
       const task = settlement ?? continuation;
       if (!task || task.reply !== reply || task.swipe !== (reply.swipe_id ?? 0)) return false;
       if (settlement || judgeMode(settings()) !== 'minimal') return true;
-      const { board } = replayContext(context());
-      return !!(board?.pendingRoutes || activeEvent(board));
+      const snapshot = replayContext(context()), { board } = snapshot;
+      return !!(board?.pendingRoutes || activeEvent(board) || (autoInChapter(settings(), board) && hasReadyCandidate(snapshot)));
     },
     get settling() {
       return !!settlement;

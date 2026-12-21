@@ -361,6 +361,7 @@ export const DEFAULTS = {
   postTurn: true,
   repairWriting: false,
   saveVerification: 'smart',
+  coopTrigger: 'map',
   coopTurns: 3,
   coopAutoSelect: true,
   coopIdleSettlement: false,

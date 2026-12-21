@@ -52,6 +52,36 @@ function place(board, where = 'watch', extra = {}) {
   return n;
 }
 
+test('Coop 设置切换触发方式，手动入口只列出就绪角色，非地图模式隐藏开局勾选', async t => {
+  const {map, add, field, byText, settings, calls} = setup(t);
+  add('a','菲碧');
+  add('b','阿晴',2);
+  map.open('coop','settings');
+  const mode = field('羁绊事件触发方式');
+  assert.equal(mode.value,'map');
+  assert.deepEqual([...mode.children].map(o => o.value), ['map','manual','auto','always']);
+  mode.value = 'manual';
+  change(mode);
+  await tick();
+  assert.equal(settings.coopTrigger,'manual');
+  assert.equal(field('开启新副本时默认勾选待编入 Coop'),undefined);
+  byText('管理角色').click();
+  assert.ok(byText('手动触发 · 菲碧'));
+  assert.ok(!byText('手动触发 · 阿晴'));
+  byText('当前事件').click();
+  byText('手动触发 · 菲碧').click();
+  await tick();
+  assert.deepEqual(calls.at(-1), {type:'trigger',id:'a'});
+  for (const next of ['manual','always','auto']) {
+    settings.coopTrigger=next;
+    map.start();
+    assert.equal(field('菲碧 · Rank 1'),undefined);
+  }
+  settings.coopTrigger='map';
+  map.start();
+  assert.ok(field('菲碧 · Rank 1').checked);
+});
+
 test('三顶层页签、待编入角标、聚焦草稿与同聊天刷新，切换存档清除旧草稿', t => {
   const { map, add, byText, field, snapshot, chat } = setup(t);
   add('a', '菲碧');

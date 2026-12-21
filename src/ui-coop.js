@@ -1,4 +1,4 @@
-import { COOP_THRESHOLDS } from './coop-model.js';
+import { COOP_THRESHOLDS, COOP_TRIGGERS, coopTrigger } from './coop-model.js';
 import { el, button, notice } from './dom.js';
 import { roleImporter } from './ui-role-import.js';
 import { field, promptBookPanel } from './ui-settings.js';
@@ -144,14 +144,21 @@ export function coopNodeStatus(node) {
   return node.status === 'available' ? '可前往' : '迷雾';
 }
 
-function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions) {
+const triggerHelp = {
+  map: '互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。',
+  manual: '新副本不生成羁绊格。达到门槛后，在管理角色或当前事件中手动触发。副本中触发会暂停路线，演出结束后回到原格。',
+  auto: '新副本不生成羁绊格。章间有就绪角色时，AI 会根据每楼正文判断时机，合适时安排一人从下轮开始演出。可与章间好感共用一次判断。',
+  always: '新副本不生成羁绊格。副本中和章间，AI 按正文判断是否触发、选择哪位就绪角色。演出从下轮开始，结束后返回原进度。极简模式有就绪角色时也会调用楼后裁判。',
+};
+
+function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions, mode, trigger) {
   const create = profileForm(null, dispatch, drafts, captures);
   if (!characters.length) {
     create.box.open = true;
     body.append(el('p', 'coop-muted', '本聊天尚未添加剧情人物。'));
   }
   if (actions.roleBookNames) body.append(roleImporter(actions, create));
-  body.append(create.box, el('small', 'coop-muted', '角色在本聊天生效。互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。'));
+  body.append(create.box, el('small', 'coop-muted', '角色在本聊天生效。' + triggerHelp[mode]));
   for (const p of characters) {
     const node = nodes.find(n => n.coop.characterId === p.id);
     const box = card(p.name);
@@ -171,8 +178,11 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
       box.append(el('p', null, '已编入本章第 ' + (node.layer + 1) + ' 层 · ' + state),
         button('定位到路线图', () => locate(node.id)));
     }
-    if (queue.includes(p.id))
-      box.append(el('p', null, p.failures?.some(f => f.rank === p.pendingTargetRank) ? '失败待重试同阶' : '已就绪 · 待编入下章'));
+    if (queue.includes(p.id)) {
+      const ready = mode === 'always' ? '已就绪 · 等待合适时机' : mode === 'auto' ? '已就绪 · 等待章间时机' : mode === 'manual' ? '已就绪' : '已就绪 · 待编入下章';
+      box.append(el('p', null, p.failures?.some(f => f.rank === p.pendingTargetRank) ? '失败待重试同阶' : ready));
+      trigger(box, p);
+    }
     const remove = fold('删除角色');
     remove.classList.add('sg-delete-role');
     remove.children[0].classList.add('sg-danger');
@@ -189,10 +199,9 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
   }
 }
 
-function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate) {
+function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate, mode, trigger) {
   const { board } = snapshot;
-  if (actions.coopBusy?.()) body.append(actionButton('中断生成', () => dispatch({ type: 'abort' })));
-  if (!current) {
+  if (!current || (current.coop.status !== 'active' && mode !== 'map')) {
     const placed = card('本章已编入的羁绊格');
     if (!nodes.length) placed.append(el('p', 'coop-muted', '本章尚未编入羁绊格。'));
     for (const node of nodes) {
@@ -201,13 +210,16 @@ function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatc
         button('定位到路线图', () => locate(node.id)));
       placed.append(row);
     }
-    const ready = card('已达门槛 · 待编入下个副本');
+    const ready = card(mode === 'map' ? '已达门槛 · 待编入下个副本' : '已达门槛 · ' + COOP_TRIGGERS[mode]);
+    if (mode !== 'map') ready.append(el('small', 'coop-muted', triggerHelp[mode]));
     for (const id of queue) {
       const p = coop.characters[id];
       ready.append(el('p', null, p.name + ' · Rank ' + p.pendingTargetRank));
+      trigger(ready, p);
     }
-    if (!queue.length) ready.append(el('p', 'coop-muted', '当前没有待编入的角色。'));
-    body.append(placed, ready);
+    if (!queue.length) ready.append(el('p', 'coop-muted', mode === 'map' ? '当前没有待编入的角色。' : '当前没有就绪角色。'));
+    if (nodes.length || mode === 'map') body.append(placed);
+    body.append(ready);
     return;
   }
 
@@ -227,7 +239,10 @@ function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatc
         dispatch({ type: 'reconsider', id: e.characterId }), '已撤销确认，请重新选择关系'));
     if (e.confirmedRelationship && e.turnsPlayed >= e.totalTurns)
       line.append(el('small', null, '可核对当前楼层正文并补齐归档。'));
-    line.append(archiveButton('核对并补齐归档', e, dispatch));
+    if (board.standaloneCoop && !e.turnsPlayed && !actions.missingSettlement?.(snapshot))
+      line.append(el('small', null, '事件已安排。回到聊天发送下一条消息开始演出。'),
+        actionButton('暂不演出', () => dispatch({ type: 'dismiss', id: e.characterId }), '已返回原进度，角色仍在就绪队列。'));
+    else line.append(archiveButton('核对并补齐归档', e, dispatch));
     box.append(line);
     const retry = fold('核对失败并重试同阶');
     const reason = field('本次失败的实际后果', 'textarea', '');
@@ -240,7 +255,8 @@ function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatc
     const extra = field('额外要求（可留空）', 'textarea', '');
     regenerate.append(extra.wrap, actionButton('生成未演部分', () =>
       dispatch({ type: 'regenerate', id: e.characterId, extra: extra.control.value.trim() }), '已重新生成未演部分'));
-    box.append(actions.missingSettlement?.(snapshot) ? el('small', null, '请先补结算本楼，再记录失败。') : retry);
+    if (!board.standaloneCoop || e.turnsPlayed)
+      box.append(actions.missingSettlement?.(snapshot) ? el('small', null, '请先补结算本楼，再记录失败。') : retry);
     if (e.turnsPlayed < e.totalTurns) box.append(regenerate);
   }
   const boon = board.flags.find(f => f.id === e.boonId);
@@ -372,18 +388,22 @@ function showRestorePreview(panel, before, after, download, confirm) {
 
 function settingsPage(body, snapshot, settings, actions, dispatch) {
   const defaults = card('事件与好感');
+  const mode = coopTrigger(settings);
   const editable = [
+    ['coopTrigger', field('羁绊事件触发方式', 'select', mode, { items: COOP_TRIGGERS })],
     ['coopTurns', field('新事件默认轮数', 'select', settings.coopTurns ?? 3, { items: [[3, '三轮'], [2, '两轮']] })],
     ['coopAutoSelect', field('开启新副本时默认勾选待编入 Coop', 'checkbox', settings.coopAutoSelect !== false)],
     ['coopIdleSettlement', field('无活跃副本时结算章间闲聊好感', 'checkbox', settings.coopIdleSettlement === true)],
   ];
   for (const [key, f] of editable) {
+    if (key === 'coopAutoSelect' && mode !== 'map') continue;
     f.control.addEventListener('change', async () => {
       try {
-        await dispatch({ type: 'settings', values: { [key]: key === 'coopTurns' ? Number(f.control.value) : f.control.checked } });
+        await dispatch({ type: 'settings', values: { [key]: key === 'coopTrigger' ? f.control.value : key === 'coopTurns' ? Number(f.control.value) : f.control.checked } });
       } catch (error) { notice(error?.message || String(error)); }
     });
     defaults.append(f.wrap);
+    if (key === 'coopTrigger') defaults.append(el('small', 'coop-muted', triggerHelp[mode] + ' 已生成的羁绊格保持不变。'));
   }
   const backup = card('当前聊天 Coop 档案');
   const restore = field('恢复同聊天档案', 'file');
@@ -436,6 +456,14 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
   const board = snapshot.board;
   const nodes = Object.values(board?.nodes ?? {}).filter(n => n.type === 'coop' && n.coop).sort((a, b) => a.layer - b.layer || a.col - b.col);
   const current = nodes.find(n => n.id === board?.currentNodeId);
+  const mode = coopTrigger(settings);
+  function trigger(parent, character) {
+    if (mode !== 'manual') return;
+    const start = actionButton('手动触发 · ' + character.name, () => dispatch({ type: 'trigger', id: character.id }));
+    start.disabled = Boolean(settings.enabled === false || snapshot.staleSettlement || actions.coopBusy?.() ||
+      actions.missingSettlement?.(snapshot) || current?.coop.status === 'active' || (board?.status === 'active' && board.sideStory));
+    parent.append(start);
+  }
   const nav = el('nav', 'coop-tabs');
   nav.setAttribute('aria-label', 'Coop 羁绊');
   for (const [key, label] of tabs) {
@@ -463,17 +491,23 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
       }
       delete view.captureDrafts;
     }
-    if (actions.chatKey?.() === chat) refresh();
+    if (actions.chatKey?.() === chat) {
+      if (action.type === 'trigger' && !result?.retried) view.tab = 'event';
+      refresh();
+    }
     return result;
   }
+  if (actions.coopBusy?.() && ['roles', 'event'].includes(view.tab))
+    body.append(el('p', 'coop-muted', '正在准备羁绊事件…'), actionButton('中断生成', () => dispatch({ type: 'abort' })));
   if (view.tab === 'roles') {
+    if (board?.standaloneCoop) body.append(button('查看演出中的羁绊事件', () => { view.tab = 'event'; refresh(); }));
     const captures = new Map();
     view.captureDrafts = except => {
       for (const [key, save] of captures) if (key !== except) save();
     };
-    rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions);
+    rolePage(body, characters, board?.standaloneCoop ? [] : nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions, mode, trigger);
   }
-  if (view.tab === 'event') eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate);
+  if (view.tab === 'event') eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate, mode, trigger);
   if (view.tab === 'history') historyPage(body, characters, view, dispatch, refresh, snapshot.affinityHistory);
   if (view.tab === 'settings') settingsPage(body, snapshot, settings, actions, dispatch);
 }

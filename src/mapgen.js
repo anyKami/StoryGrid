@@ -80,6 +80,17 @@ export function coopCandidates(nodes, layers) {
   return Object.values(nodes).filter(n => n.layer > 0 && n.layer < cutoff);
 }
 
+export function createCoopEvent(slot, status = 'pending') {
+  const { characterId, characterName, targetRank, capsuleId, totalTurns, capsule } = slot;
+  if (![2, 3].includes(totalTurns) || capsule?.beatPlan?.length !== totalTurns)
+    throw new Error('羁绊格的胶囊与演出轮数不符');
+  return {
+    characterId, characterName, targetRank, capsuleId, totalTurns, capsule: structuredClone(capsule),
+    turnsPlayed: 0, stage: 'opening', status, boonHint: capsule.boonIdea,
+    requiresRelationship: capsule.requiresRelationship, confirmedRelationship: '', playerResponded: false,
+  };
+}
+
 function placeCoopSlots(nodes, edges, slots, layers, random) {
   if (!Array.isArray(slots)) throw new TypeError('羁绊格列表无效');
   if (!slots.length) return;
@@ -95,9 +106,6 @@ function placeCoopSlots(nodes, edges, slots, layers, random) {
   const counts = new Map();
   for (const n of available) counts.set(n.layer, (counts.get(n.layer) ?? 0) + 1);
   for (const slot of slots) {
-    const { characterId, characterName, targetRank, capsuleId, totalTurns, capsule } = slot;
-    if (![2, 3].includes(totalTurns) || capsule?.beatPlan?.length !== totalTurns)
-      throw new Error('羁绊格的胶囊与演出轮数不符');
     // Reserve one ordinary choice in each layer whenever total capacity permits.
     const alternatives = available.filter(n => counts.get(n.layer) > 1);
     const pool = alternatives.length ? alternatives : available;
@@ -106,11 +114,7 @@ function placeCoopSlots(nodes, edges, slots, layers, random) {
     available.splice(available.indexOf(node), 1);
     counts.set(node.layer, counts.get(node.layer) - 1);
     node.type = 'coop';
-    node.coop = {
-      characterId, characterName, targetRank, capsuleId, totalTurns, capsule: structuredClone(capsule),
-      turnsPlayed: 0, stage: 'opening', status: 'pending', boonHint: capsule.boonIdea,
-      requiresRelationship: capsule.requiresRelationship, confirmedRelationship: '', playerResponded: false,
-    };
+    node.coop = createCoopEvent(slot);
   }
 }
 

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { storyContext } from '../src/director.js';
+import { createDirector, storyContext } from '../src/director.js';
+import { outgoing, prepareBoard } from '../src/board.js';
+import { append } from '../src/state.js';
+import { settleBoard, transition } from '../src/transitions.js';
+import { detail, fixture } from './fixture.js';
 import { DEFAULTS } from '../src/types.js';
 
 function contextWithLore(chat, { depth = 2, keyword = '星银钥匙', lore = '星银钥匙只能打开旧港档案馆。' } = {}) {
@@ -19,6 +23,56 @@ function contextWithLore(chat, { depth = 2, keyword = '星银钥匙', lore = '�
   };
   return { ctx, scanned: () => scanned };
 }
+
+for (const sideStory of [false, true]) {
+  test('智能楼后推演扫描本楼，带上人物和同章历史，长正文只发一次 · ' + (sideStory ? '番外' : '正篇'), async () => {
+    const raw = sideStory ? { ...fixture(), genre:'chemistry', adultMode:'focus', sideStory } : fixture();
+    const anchor = {mes:'启程'};
+    append(anchor, {kind:'start', id:'s', base:null, board:raw});
+    const chat = [anchor, {mes:'钟匠失约了。'}, {is_user:true,mes:'我去探望钟匠。'}];
+    const {ctx,scanned} = contextWithLore(chat, {depth:1});
+    let reads = 0;
+    ctx.getCharacterCardFields = () => { reads++; return {description:'擅长维修航灯的旅人'}; };
+    const prompts = [];
+    const board = prepareBoard(raw), edge = outgoing(board)[0];
+    const director = createDirector(() => ctx, () => ({...DEFAULTS, nativeLoreScan:true,
+      character:true, lore:true, recent:3, chars:120}), async (_ctx,_s,prompt) => {
+      prompts.push(prompt);
+      return {flags:[],recap:'抵达钟楼',details:[detail('gate')],choices:outgoing(next).map(
+        ({id,actionTitle,actionPrompt}) => ({id,actionTitle,actionPrompt}))};
+    });
+    const local = director.localTurn(board,edge.actionPrompt,edge);
+    const next = transition(board,local.decision,local);
+    assert.equal(next.pendingRoutes,true);
+    const text = '雨'.repeat(140) + '她取出星银钥匙。';
+    chat.push({mes:text+'\n[igs-img:1]'});
+    const result = await director.settleReply(next,text);
+    assert.equal(prompts.length,1);
+    assert.equal(reads,1);
+    assert.match(scanned()[0], /她取出星银钥匙/);
+    assert.match(prompts[0], /擅长维修航灯的旅人/);
+    assert.match(prompts[0], /星银钥匙只能打开旧港档案馆/);
+    assert.match(prompts[0], /钟匠失约了/);
+    assert.equal(prompts[0].split('她取出星银钥匙。').length,2);
+    assert.doesNotMatch(prompts[0], /igs-img/);
+    assert.equal(settleBoard(next,result).nodes.gate.hydrated,true);
+  });
+}
+
+test('纯结算保持轻量，智能推演尊重关闭的设定来源', async () => {
+  const {ctx,scanned} = contextWithLore([{mes:'未传出的旧事'}]);
+  ctx.getCharacterCardFields = () => assert.fail('不应读取角色卡');
+  const settings = {...DEFAULTS,character:true,lore:true,recent:12};
+  const director = createDirector(() => ctx, () => settings, async (_c,_s,prompt) => {
+    assert.doesNotMatch(prompt,/未传出的旧事/);
+    return {recap:'本楼结束',flags:[]};
+  });
+  const b = prepareBoard(fixture());
+  await director.settleReply(b,'本楼正文');
+  Object.assign(settings,{character:false,lore:false,recent:0});
+  await director.settleReply({...b,pendingRoutes:true},'本楼正文');
+  assert.equal(scanned(),undefined);
+});
 
 test('世界书按完整消息扫描，多段正文前部的关键词仍在两楼深度内', async () => {
   const chat = [

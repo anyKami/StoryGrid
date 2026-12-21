@@ -2019,6 +2019,113 @@ test('信任历史结算须确认，保存失败或读回缺失回滚，成功�
   assert.equal(replay(h.ctx.chat).staleSettlement, null);
 });
 
+test('历史版本选择按角色名显示好感差异，不显示角色 UUID', async t => {
+  const h = setupResettle(t);
+  const original = globalThis.prompt;
+  t.after(() => { globalThis.prompt = original; });
+  const id = '3f8b2a10-4c9d-4977-8fd8-2cda990bd063';
+  append(h.ctx.chat[0], {kind:'coop',id:'add',base:'start',rosterAt:0,
+    action:{type:'add',id,name:'菲碧',initialAffinity:3,createdAt:'2026-12-11',rankPlan:4}});
+  append(h.reply, {kind:'settle',id:'alt',base:'move',text:'另一份原文',
+    result:{flags:[],recap:'重逢',coopAffinity:[{id,delta:2,reason:'守信'}]}});
+  h.reply.mes = '批量改词';
+  h.app.render();
+  let prompt;
+  globalThis.prompt = text => { prompt = text; return null; };
+  h.find(e => e.textContent === '信任历史结算并恢复进度').click();
+  await nextTick();
+  assert.match(prompt,/菲碧 \+2/);
+  assert.ok(!prompt.includes(id));
+  assert.equal(metadata(h.reply).bodyId, undefined);
+});
+
+for (const missing of [false,true]) {
+  test('恢复读回断网保留进度，重新核对全部正文绑定且不重复保存 · '+ (missing?'漏存首楼':'完整'), async t => {
+    const h = setupResettle(t);
+    const original = {fetch:globalThis.fetch,confirm:globalThis.confirm};
+    t.after(() => Object.assign(globalThis,original));
+    Object.assign(h.ctx,{characterId:0,characters:[{name:'守卫',avatar:'guard.png'}],getRequestHeaders:()=>({})});
+    h.reply.mes = '改写第一楼';
+    const tail = {mes:'改写第二楼',swipe_id:0};
+    append(tail,{kind:'turn',id:'stay',base:'old',decision:verdict('stay')});
+    append(tail,{kind:'settle',id:'last',base:'stay',text:'旧版第二楼',result:{recap:'原地等候',flags:[]}});
+    h.ctx.chat.push(tail);
+    h.app.render();
+    const old = structuredClone(h.reply);
+    let saves = 0, reads = 0;
+    h.ctx.saveChat = async () => { saves++; };
+    globalThis.confirm = () => true;
+    globalThis.fetch = async () => {
+      if (!reads++) throw Error('断网');
+      const file = structuredClone(h.ctx.chat);
+      if (missing) file[2] = old; // The old operation exists, but its bodyId was not saved.
+      return {ok:true,json:async () => [{user_name:'玩家'},...file]};
+    };
+    const button = () => h.find(e => e.textContent === '重新核对保存');
+    h.find(e => e.textContent === '信任历史结算并恢复进度').click();
+    await nextTick();
+    assert.equal(replay(h.ctx.chat).revision,'last');
+    assert.equal(metadata(h.reply).bodyId,'old');
+    h.app.map.render();
+    assert.ok(h.find(e => e.role === 'alert' && /历史结算恢复.*待核对/.test(e.textContent)));
+    button().click();
+    await nextTick();
+    assert.equal(saves,1);
+    assert.equal(reads,2);
+    assert.equal(button(),undefined);
+    assert.equal(!!h.find(e => e.role === 'alert' && /未完整写入/.test(e.textContent)), missing);
+    assert.equal(replay(h.ctx.chat).revision,'last');
+  });
+}
+
+test('历史恢复写入失败时，保留末楼自动结算失败原因和补算入口', async t => {
+  const h = setupRetry(t, '进港', '船长递来了铜钥匙。', {
+    decide:async () => verdict('stay'), settleReply:async () => { throw Error('自动核对超时'); },
+  });
+  const original = globalThis.confirm;
+  t.after(() => { globalThis.confirm = original; clearTimeout(notice.timer); });
+  const first = h.ctx.chat[0];
+  first.mes = '改写的章间对话';
+  writeMetadata(first, {ops:[
+    {kind:'coopIdle',id:'idle',base:null,text:'章间对话',affinity:[]},
+    {...metadata(first).ops[0],base:'idle'},
+  ]});
+  h.ctx.chat.pop();
+  await globalThis.storyGridInterceptor(null,0,null,'normal');
+  h.ctx.chat.push(h.reply);
+  await h.events.received(2,'normal');
+  await nextTick();
+  assert.ok(h.find(e => e.textContent === '重试补结算'));
+  globalThis.confirm = () => true;
+  let writes = 0;
+  h.ctx.saveChat = async () => { writes++; return false; };
+  h.app.map.open('settings');
+  h.find(e => e.textContent === '信任历史结算并恢复进度').click();
+  await nextTick();
+  assert.equal(writes,1);
+  assert.equal(metadata(first).bodyId,undefined);
+  assert.ok(h.find(e => e.textContent === '重试补结算'));
+  assert.ok(h.find(e => /自动核对超时/.test(e.textContent)));
+});
+
+test('历史恢复明确保存失败时，仍可见之前重新结算失败的原因和重试入口', async t => {
+  const h = setupResettle(t, async () => { throw Error('本楼模型超时'); });
+  const original = globalThis.confirm;
+  t.after(() => { globalThis.confirm = original; });
+  globalThis.confirm = () => true;
+  h.reply.mes = '船长改口了。';
+  h.app.render();
+  h.find(e => e.textContent === '按当前正文重新结算').click();
+  await nextTick();
+  assert.ok(h.find(e => e.textContent === '重试重新结算'));
+  h.ctx.saveChat = async () => false;
+  h.find(e => e.textContent === '信任历史结算并恢复进度').click();
+  await nextTick();
+  assert.equal(metadata(h.reply).bodyId,undefined);
+  assert.ok(h.find(e => e.textContent === '重试重新结算'));
+  assert.ok(h.find(e => /本楼模型超时/.test(e.textContent)));
+});
+
 function setupResettle(t, settleReply, decide) {
   t.after(() => clearTimeout(notice.timer));
   const h = setupRetry(t, '前往驿站', '船长交出铜钥匙。', { settleReply, decide });

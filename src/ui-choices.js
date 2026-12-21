@@ -154,17 +154,37 @@ export function fillRoute(edge, edit, { textarea, send, select, close, chatKey }
   if (edit) textarea.focus();
   else send.click();
 }
-export function settlementNotice({ action, pending, feedback, missing, idle, optional, planning }) {
-  const message = idle ? (pending ? '正在结算章间好感…' : feedback?.message ?? '本楼章间正文已变更，好感结算尚未更新。') : pending
-    ? (planning ? '正在推演下一步行动…' : missing ? '正在按本楼正文结算好感、线索与路线…' : '正在按当前完整正文重新结算本楼线索与路线…')
-    : feedback?.message ?? (planning ? '下一步行动尚未生成，请补结算本楼。' : optional ? '本楼已关闭自动结算，可按需补算。' : missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
+export function settlementProgress({ preparing, combined, autoTrigger, idle, planning, missing }, compact = false) {
+  if (preparing) return '正在准备羁绊事件…';
+  if (combined) return '正在结算章间好感与羁绊时机…';
+  if (autoTrigger) return '正在判断章间羁绊时机…';
+  if (idle) return '正在结算章间好感…';
+  if (planning) return '正在推演下一步行动…';
+  if (compact) return missing ? '正在结算…' : '正在重新结算…';
+  return missing ? '正在按本楼正文结算好感、线索与路线…' : '正在按当前完整正文重新结算本楼线索与路线…';
+}
+
+export function settlementNotice(info) {
+  const { action, pending, feedback, missing, idle, autoTrigger, combined, preparing, optional, planning } = info;
+  const message = pending ? settlementProgress(info) : feedback?.message ?? (
+    combined ? '正文已变更，请重新结算章间好感与羁绊时机。' :
+    autoTrigger ? '正文已变更，请重新判断章间羁绊。' :
+    idle ? '本楼章间正文已变更，好感结算尚未更新。' :
+    planning ? '下一步行动尚未生成，请补结算本楼。' :
+    optional ? '本楼已关闭自动结算，可按需补算。' :
+    missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
   const status = el('div', 'route-status');
   status.setAttribute('role', !pending && feedback?.failed ? 'alert' : 'status');
-  if (pending && !feedback?.pending) {
+  if (preparing) {
+    status.append(el('span', null, message), button('中断生成', action));
+  } else if (pending && !feedback?.pending) {
     status.textContent = message;
   } else {
-    const labels = idle ? ['补结算章间好感', '重试章间好感结算', '结算中…'] : missing ? ['补结算本楼', '重试补结算', '补结算中…']
-      : ['按当前正文重新结算', '重试重新结算', '重新结算中…'];
+    const labels = combined ? ['补结算章间好感与羁绊时机', '重试章间好感与羁绊时机', '结算中…'] :
+      autoTrigger ? ['重新判断章间羁绊', '重试章间羁绊', '判断中…'] :
+      idle ? ['补结算章间好感', '重试章间好感结算', '结算中…'] :
+      missing ? ['补结算本楼', '重试补结算', '补结算中…'] :
+      ['按当前正文重新结算', '重试重新结算', '重新结算中…'];
     const retrying = feedback?.failed && (missing || !feedback.automatic);
     const label = labels[pending ? 2 : retrying ? 1 : 0];
     const retry = button(label, action);
@@ -222,7 +242,8 @@ export function renderChoices(anchor, b, actions) {
       if (actions.openCoopEvent) line.append(button('打开当前事件面板', actions.openCoopEvent, 'text-button'));
       if (event.requiresRelationship && event.confirmedRelationship && event.turnsPlayed >= event.totalTurns && actions.coop) {
         line.append(archiveButton('按本楼归档', event, actions.coop), el('small', null, '也可继续发送消息收束后自动归档'));
-      } else line.append(el('small', null, '可直接输入你的回应，继续当前格的演出。'));
+      } else line.append(el('small', null, b.standaloneCoop && !event.turnsPlayed
+        ? '事件已安排。发送下一条消息开始演出。' : '可直接输入你的回应，继续当前格的演出。'));
       bar.append(line);
       anchor.after(bar);
       return;

@@ -5,7 +5,7 @@ import { chapterCoopIds } from './coop-model.js';
 import { coopCandidates, generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice, replyDetails } from './dom.js';
-import { chapterSummary, chapterCarryOver, outcomeBadge, settlementNotice } from './ui-choices.js';
+import { chapterSummary, chapterCarryOver, outcomeBadge, settlementNotice, settlementProgress } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
 
 const states = {
@@ -19,7 +19,7 @@ function nodeStatus(b, n) {
   return n.hiddenEnding && !visibleEnding(b, n) ? '未解锁' : states[n.status];
 }
 
-function queueSignature(snapshot, ids = chapterCoopIds(snapshot)) {
+function queueSignature(snapshot, ids) {
   const { coop } = snapshot;
   return JSON.stringify(ids.map(id => {
     const { name, pendingTargetRank } = coop.characters[id];
@@ -298,7 +298,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const applyIntent = button('按当前偏好推荐', () => loadRecommendations());
     if (recommendEnabled) preferences.append(applyIntent);
 
-    const queue = chapterCoopIds(snapshot);
+    const queue = chapterCoopIds(snapshot, s);
     let submitting = false;
     const picks = [];
     let pickerPanel;
@@ -973,6 +973,11 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const { board: b, lastReview, staleSettlement } = snapshot,
       n = b?.nodes[b.currentNodeId];
     const recovery = settlementStatus?.(snapshot);
+    if (b?.standaloneCoop && !staleSettlement) {
+      drawer = null;
+      cancelRecommendation();
+      cancelChapter();
+    }
     const showingChapter = tab === 'map' && (!b || drawer !== null);
     const chat = actions.chatKey?.();
     const chatChanged = lastChat !== chat;
@@ -992,7 +997,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     // Failed submissions keep their form until the selectable characters change.
     const queueChanged = showingChapter && chapterView && !chapterRequest &&
-      chapterView.queueSignature !== queueSignature(snapshot);
+      chapterView.queueSignature !== queueSignature(snapshot, chapterCoopIds(snapshot, settings()));
     if (queueChanged) {
       cancelRecommendation();
       chapterView = null;
@@ -1019,9 +1024,10 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     for (const saveError of saveErrors) {
       const detail = saveError.confirmedMissing
-        ? '已核对服务器：本次操作未写入存档，请刷新聊天同步。'
+        ? (saveError.operation === 'history' ? '历史结算恢复未完整写入存档，请刷新聊天核对。'
+          : '已核对服务器：本次操作未写入存档，请刷新聊天同步。')
         : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
-      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间好感',coopCache:'羁绊计划',finish:'主动结章',outline:'调整阶段目标',undo:'撤销',redo:'恢复'};
+      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间羁绊',coopStart:'触发羁绊',coopCache:'羁绊计划',finish:'主动结章',outline:'调整阶段目标',undo:'撤销',redo:'恢复',history:'历史结算恢复'};
       const label = !saveError.confirmedMissing && !saveError.rolledBack ? (operation[saveError.operation] ?? '棋盘') + ' · ' : '';
       const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + label + detail);
       status.setAttribute('role', 'alert');
@@ -1056,21 +1062,22 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     if (staleSettlement && !recovery?.pending && actions.trustHistory)
       alerts.append(button('信任历史结算并恢复进度', actions.trustHistory));
     const total = b ? Math.max(...Object.values(b.nodes).map((n) => n.layer)) + 1 : 0;
-    const progress = b?.endedEarly ? '本章已主动结束' : b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
+    const progress = b?.standaloneCoop ? n.coop.characterName + ' · 已演 ' + n.coop.turnsPlayed + '/' + n.coop.totalTurns + ' 轮'
+      : b?.endedEarly ? '本章已主动结束' : b ? '第 ' + (n.layer + 1) + '/' + total + ' 层' : '';
     const paused = settings().enabled === false;
     pill.hidden = settings().hideFloatingPill === true;
     pill.dataset.paused = String(paused);
     pill.textContent = paused
       ? '🗺️ 剧情棋盘（已暂停）'
       : recovery?.pending
-        ? '🗺️ 剧情棋盘（' + (recovery.idle ? '正在结算章间好感' : recovery.planning ? '正在推演下一步行动' : recovery.missing ? '正在结算' : '正在重新结算') + '…）'
+        ? '🗺️ 剧情棋盘（' + settlementProgress(recovery, true) + '）'
         : staleSettlement
           ? '🗺️ 剧情棋盘（结算等待更新）'
           : n
             ? '🗺️ ' + progress + ' · ' + getNodeMeta(n.type, b)[0] + ' ' + n.title
             : '🗺️ 剧情棋盘';
     positionPill();
-    floating.hidden = !b || paused || !settings().floatingMap || Boolean(modal.open);
+    floating.hidden = !b || !!b.standaloneCoop || paused || !settings().floatingMap || Boolean(modal.open);
     overviewBody.replaceChildren();
     if (!floating.hidden) {
       floating.dataset.collapsed = String(collapsed);
@@ -1130,7 +1137,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     chapterProgressButton = button(chapterRequest ? '查看推演进度' : '返回生成表单', start);
     chapterProgressButton.hidden = !chapterView || showingChapter;
     tabs.append(chapterProgressButton);
-    if (b && tab === 'map') {
+    if (b && !b.standaloneCoop && tab === 'map') {
       tabs.append(el('span', 'progress', progress));
       undoButton = button(b.endedEarly ? '撤销结章' : '撤销本次位移', () => runHistory(actions.undo));
       redoButton = null;
@@ -1175,6 +1182,13 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     if (tab === 'settings') {
       settingsView(body);
+      return;
+    }
+    if (b?.standaloneCoop && drawer === null) {
+      if (staleSettlement && !recovery) body.append(button('手动开启新副本', () => open('map', 'new-manual')));
+      body.append(el('h3', null, '💎 独立羁绊事件 · ' + progress),
+        el('p', null, '回到聊天发送消息继续演出。事件结束后自动返回原进度。'),
+        button('打开当前事件面板', () => open('coop', 'event'), 'primary'));
       return;
     }
     if (!b || drawer !== null) {

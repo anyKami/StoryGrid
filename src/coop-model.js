@@ -1,5 +1,25 @@
 import { check, id, object, string } from './types.js';
 
+export const COOP_TRIGGERS = {
+  map: '路线图羁绊格（默认）',
+  manual: '手动触发',
+  auto: '章间自动触发',
+  always: '随时自动触发（副本中和章间）',
+};
+
+export function coopTrigger(settings) {
+  return Object.hasOwn(COOP_TRIGGERS, settings?.coopTrigger) ? settings.coopTrigger : 'map';
+}
+
+export function autoBetweenChapters(settings) {
+  return ['auto', 'always'].includes(coopTrigger(settings));
+}
+
+export function autoInChapter(settings, board) {
+  return coopTrigger(settings) === 'always' && board?.status === 'active' && !board.sideStory &&
+    !board.standaloneCoop && board.nodes[board.currentNodeId]?.coop?.status !== 'active';
+}
+
 export const COOP_THRESHOLDS = {
   4: [30, 60, 90, 100],
   7: [15, 30, 45, 60, 75, 90, 100],
@@ -7,6 +27,18 @@ export const COOP_THRESHOLDS = {
 };
 export const emptyCoop = () => ({ characters: {}, capsules: {}, pendingQueue: [] });
 const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+
+// Minimal mode only needs a timing check for an already eligible character.
+export function hasReadyCandidate({ coop, cooldownIds }) {
+  return coop.pendingQueue.some(id => !cooldownIds?.includes(id));
+}
+
+// The scoring prompt allows up to eight affinity points in one reply.
+export function canAutoTrigger(coop, c, score, cooldownIds) {
+  const threshold = COOP_THRESHOLDS[c.rankPlan]?.[c.rank ?? 0];
+  return !cooldownIds?.includes(c.id) && (coop.pendingQueue.includes(c.id) ||
+    (score && !c.locked && threshold !== undefined && c.affinity + 8 >= threshold));
+}
 
 export function reachesCoopThreshold(coop, rows) {
   return rows?.some(({ id, delta }) => {
@@ -98,6 +130,16 @@ export function applyCoopAction(before, action) {
   return state;
 }
 
+export function coopSlot(character, capsule) {
+  validateCapsule(capsule, character);
+  const { title, form, coreIssue, growthGoal, promptDirection, requiresRelationship, boonIdea, beatPlan } = capsule;
+  return {
+    characterId: character.id, characterName: character.name, targetRank: capsule.targetRank,
+    capsuleId: capsule.id, totalTurns: beatPlan.length,
+    capsule: { title, form, coreIssue, growthGoal, promptDirection, requiresRelationship, boonIdea, beatPlan },
+  };
+}
+
 function validateCapsule(capsule, c) {
   check(object(capsule) && id(capsule.id) && capsule.characterId === c.id && c.locked &&
     capsule.targetRank === c.pendingTargetRank, '胶囊与角色待升阶不匹配');
@@ -154,7 +196,8 @@ export function archiveCoop(before, oldBoard, board, floor, reason) {
 }
 
 // Replacing a board frees unplayed invitations. Give them first pick of limited slots.
-export function chapterCoopIds({ coop, board }) {
+export function chapterCoopIds({ coop, board }, settings) {
+  if (coopTrigger(settings) !== 'map') return [];
   const queue = (coop?.pendingQueue ?? []).filter(id => Object.hasOwn(coop.characters, id));
   if (!coop?.readyOrder) return queue;
   const unplayed = new Set(Object.values(board.nodes)
@@ -168,7 +211,7 @@ export function queuedCoop(state, board) {
   const placed = new Set(Object.values(board.nodes).filter(n => n.coop && n.status !== 'missed' &&
     ['pending','active'].includes(n.coop.status)).map(n => n.coop.characterId));
   if (!placed.size) return state;
-  return { ...state, readyOrder: state.pendingQueue, pendingQueue: state.pendingQueue.filter(id => !placed.has(id)) };
+  return { ...state, readyOrder: state.readyOrder ?? state.pendingQueue, pendingQueue: state.pendingQueue.filter(id => !placed.has(id)) };
 }
 
 function validatedCoop(value) {

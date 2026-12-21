@@ -1,14 +1,14 @@
-import { applyAffinity } from './coop-model.js';
-import { check } from './types.js';
+import { applyAffinity, autoInChapter, coopSlot } from './coop-model.js';
+import { adultEnabled, check, GENRES } from './types.js';
 import { previousAffinityContext, samePlayerAction } from './director.js';
-import { beforeTurn, metadata, replay } from './state.js';
-import { settleBoard, transition } from './transitions.js';
+import { beforeTurn, metadata, operationId, replay } from './state.js';
+import { eventFacts, settleBoard, transition } from './transitions.js';
 
 // Trust the committed user input only after the character has posed their question.
 export function withPlayerResponse(result, board, user, turn) {
   const event = board.nodes[board.currentNodeId]?.coop;
   if (!event || event.status !== 'active') return result;
-  const trusted = { ...result };
+  const trusted = board.standaloneCoop ? eventFacts(result) : { ...result };
   delete trusted.coopPlayerResponded;
   const raw = typeof user?.mes === 'string' ? user.mes.trim() : '';
   // Ignore wrappers and appended directives, including an empty action inside a wrapper.
@@ -34,17 +34,39 @@ export function settlementKey({ rosterRevision, coop, sideFloors }, board, chat 
     event.status, event.turnsPlayed, event.confirmedRelationship]]);
 }
 
+// The plan belongs to the triggering reply. Replay must never ask the AI again.
+export async function prepareEvent(character, board, settings, director, signal) {
+  // Respect a deliberately chosen main chapter, never an implicit side-story default.
+  const chapter = board && !board.sideStory ? board : null;
+  const adultMode = chapter?.status !== 'active' && settings.adultMode === 'off'
+    ? 'off' : chapter?.adultMode ?? settings.adultMode;
+  const preferred = chapter ? chapter.genre ?? 'adventure' : settings.genre;
+  const fallback = (!chapter && GENRES[preferred]?.sideStoryDefault) ||
+    (GENRES[preferred]?.adult && !adultEnabled(adultMode));
+  const genre = fallback ? 'romance' : preferred;
+  const genreRule = genre === 'custom' ? (chapter ? chapter.genreRule : settings.customGenreRule) : undefined;
+  const plan = await director.prepareCoopCapsule(character, {
+    genre: chapter && !fallback ? chapter : genre, genreRule, adultMode, turns: settings.coopTurns,
+    chapterIntent: '从当前对话自然切入独立羁绊互动，下一次回复才算首轮。不要安排玩家赶往地图格或推进原有路线。',
+  }, signal);
+  signal.throwIfAborted();
+  const slot = coopSlot(character, { ...plan, id: operationId(), characterId: character.id, targetRank: character.pendingTargetRank });
+  return { slot, genre, genreRule, adultMode, sideStory: chapter ? chapter.sideStory : false };
+}
+
 // A normal pre-turn decision predates the reply. A retrospective judgment
 // (including one saved by older versions) may itself contain facts from it.
 // Re-evaluate those and edited endings from the original pre-move snapshot.
-export async function settleText({ chat, chatMetadata, index, user, board, base, text, director, signal, current, cache, recheck, keepDecision, archiveConfirmed }) {
+export async function settleText({ chat, chatMetadata, index, user, board, base, text, director, signal, current, cache, recheck, keepDecision, archiveConfirmed, settings, pendingTurn }) {
   const info = metadata(chat[index]);
-  const turn = info.ops?.find(op => op.kind === 'turn' && op.id === base);
+  const turn = pendingTurn ?? info.ops?.find(op => op.kind === 'turn' && op.id === base);
   const receipt = metadata(user).receipt;
   const snapshot = replay(chat, index, chatMetadata);
   // Roster edits intentionally leave the movement revision unchanged. A
   // previous swipe's verdict may mention retired IDs, or omit a new role.
-  const key = settlementKey(snapshot, board, chat);
+  const autoTrigger = autoInChapter(settings?.(), board);
+  const oldKey = settlementKey(snapshot, board, chat);
+  const key = autoTrigger ? JSON.stringify(['always', settings().coopTurns, oldKey, ...(snapshot.cooldownIds ?? [])]) : oldKey;
   if (cache && ((cache.settlementKey ?? null) !== key ||
       cache.result?.coopAffinity?.some(row => !Object.hasOwn(snapshot.coop.characters, row.id)))) cache = null;
   const reviewed = turn && (turn.reviewed || (receipt?.op === null && receipt.base === turn.base &&
@@ -74,12 +96,20 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const expected = info.turn?.input ?? receipt?.input;
   const player = expected === undefined || samePlayerAction(expected, user?.mes) ? user : null;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
-    playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, ...(archiveConfirmed && { archiveConfirmed }),
+    playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, autoTrigger,
+    ...(snapshot.cooldownIds && { cooldownIds: snapshot.cooldownIds }), ...(archiveConfirmed && { archiveConfirmed }),
   });
-  const result = withPlayerResponse(raw, board, player, revisedDecision ? {decision:revisedDecision} : turn);
-  applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
+  const { triggerId, ...facts } = raw;
+  const result = withPlayerResponse(facts, board, player, revisedDecision ? {decision:revisedDecision} : turn);
+  const ready = applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
   const settled = settleBoard(board, result);
   const archived = board.nodes[board.currentNodeId].coop?.status === 'active' &&
     settled.nodes[settled.currentNodeId].coop?.status === 'completed';
-  return { archived, record: { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) } };
+  const record = { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };
+  if (autoTrigger && autoInChapter(settings(), settled)) {
+    if (cache?.event) record.event = cache.event;
+    else if (!snapshot.cooldownIds?.includes(triggerId) && ready.pendingQueue.includes(triggerId))
+      return { archived, record, triggerId };
+  }
+  return { archived, record };
 }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { generateChapterSkeleton } from '../src/mapgen.js';
 import { append, metadata, replay, resettlementReply, unsettledTurn, tailAllowsSettlement } from '../src/state.js';
 import { advance, detail, fixture, verdict } from './fixture.js';
+import { planRecovery } from '../src/history-recovery.js';
 
 const character = { type: 'add', id: 'phoebe', name: '菲碧', rankPlan: 4, initialAffinity: 28,
   createdAt: '2026-12-11', notes: '辨认遗物' };
@@ -32,6 +33,25 @@ test('撤销后开局中断留下的有效胶囊在恢复和再次撤销后均�
   }
 });
 
+test('持久化建档和改名不抢占位移版本，撤销再恢复仍可补结算一次', () => {
+  const reply = {mes:'钟楼重逢'};
+  const chat = [reply];
+  append(reply, {kind:'start', id:'s', board:fixture()});
+  append(reply, turn('t', 's', advance()));
+  for (const action of [character, rename])
+    append(reply, {kind:'coop', id:action.type, base:'t', rosterAt:0, action});
+  append(reply, {kind:'undo', id:'undo', base:'t'});
+  assert.equal(unsettledTurn(chat, replay(chat)), null);
+  append(reply, {kind:'redo', id:'redo', base:'undo'});
+  const restored = replay(chat);
+  assert.equal(restored.revision, 'redo');
+  assert.equal(restored.coop.characters.phoebe.name, 'Phoebe');
+  assert.equal(unsettledTurn(chat, restored)?.id, 't');
+  append(reply, settle('post','t',reply.mes,{coopAffinity:change(1,'重逢')}));
+  assert.equal(replay(chat).coop.characters.phoebe.affinity, 29);
+  assert.equal(unsettledTurn(chat, replay(chat)), null);
+});
+
 test('同楼连续撤销两次须完整恢复后才能补结算，已结算不重复', () => {
   const reply = {mes:'到达闸门'};
   const chat = [reply];
@@ -47,6 +67,19 @@ test('同楼连续撤销两次须完整恢复后才能补结算，已结算不�
   append(reply, settle('post','second',reply.mes));
   assert.equal(replay(chat).revision, 'post');
   assert.equal(unsettledTurn(chat, replay(chat)), null);
+});
+
+test('同一正文连续调整羁绊演出只绑定一次，不弹出重复选项', () => {
+  const msg = {mes:'编辑后的对话'};
+  append(msg, {kind:'coop', id:'add', base:null, action:{...character,initialAffinity:30}});
+  append(msg, {kind:'start', id:'s', base:'add', board:invitedBoard()});
+  append(msg, turn('t','s',advance()));
+  for (const [id,base] of [['c1','t'],['c2','c1']])
+    append(msg, {kind:'coop', id, base, text:'旧正文', control:{nodeId:'watch',action:'regenerate',beatPlan:[id,'交接']}});
+  append(msg, {kind:'start',id:'s2',base:'c2',board:fixture()});
+  const plan = planRecovery([msg], undefined, () => assert.fail('同正文的连续操作无需二选一'));
+  assert.equal(plan.changes.length, 1);
+  assert.equal(plan.snapshot.revision, 's2');
 });
 
 function invitedBoard() {

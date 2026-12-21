@@ -49,6 +49,96 @@ test('191 条消息中 81 处历史改词，一次恢复章间和章内好感、
   assert.equal(replay(chat).staleSettlement.index,8);
 });
 
+for (const previous of ['settle', 'undo', 'finish', 'coopIdle']) {
+  test('恢复忽略新章已绕开的旧结算，保留新章开局和后续位移 · ' + previous, () => {
+    const chat = setup();
+    const msg = {mes:'原来的对话',swipe_id:0};
+    chat.push(msg);
+    let base = 'add';
+    if (previous === 'coopIdle') append(msg, idle('old', base), true);
+    else {
+      append(msg, {kind:'start', id:'s1', base, board:fixture()});
+      append(msg, {kind:'turn', id:'t1', base:'s1', decision:advance()});
+      base = 't1';
+      append(msg, {kind:'settle', id:'old', base, text:msg.mes, result:{flags:[],recap:'旧章',
+        coopAffinity:idle('old',base,2).affinity}}, true);
+      if (previous !== 'settle') append(msg, {kind:previous, id:'old-tail', base:'old'});
+    }
+    msg.mes = '改写后直接另开一章';
+    selectReplyBody(msg);
+    assert.equal(replay(chat).revision, base);
+    append(msg, {kind:'start', id:'s2', base, board:{...fixture(),id:'new'}});
+    assert.equal(replay(chat).board.id, 'new');
+    assert.equal(planRecovery(chat).changes.length, 0);
+    const next = {mes:'又一次改写'};
+    chat.push(next);
+    append(next, {kind:'turn', id:'t2', base:'s2', decision:advance()});
+    append(next, {kind:'settle', id:'new-post', base:'t2', text:'第二章原文',
+      result:{flags:[],recap:'新章',coopAffinity:idle('post','t2',1).affinity}});
+    const plan = planRecovery(chat);
+    assert.deepEqual(plan.changes.map(c => c.id), ['new-post']);
+    assert.equal(plan.snapshot.board.id, 'new');
+    assert.equal(plan.snapshot.board.currentNodeId, 'watch');
+    assert.equal(plan.snapshot.coop.characters.p.affinity, 4);
+    bindRecovery(plan.changes);
+    assert.equal(metadata(msg).bodyId, null);
+    assert.deepEqual(replay(chat), plan.snapshot);
+  });
+}
+
+test('更早楼也改词时，跳过废弃分支上的后续结算，恢复新章真实依赖', () => {
+  const chat = setup();
+  const intro = {mes:'改写前缘'}, old = {mes:'改写旧章'}, tail = {mes:'另开的新章'};
+  chat.push(intro, old, tail);
+  append(intro, idle('intro','add'));
+  append(old, {kind:'start',id:'first',base:'intro',board:fixture()});
+  append(old, {kind:'turn',id:'t',base:'first',decision:verdict('stay')});
+  append(old, {kind:'settle',id:'v',base:'t',text:'正文一',result:{flags:[],recap:'一'}});
+  append(tail, {kind:'turn',id:'t2',base:'v',decision:advance()});
+  append(tail, {kind:'settle',id:'v2',base:'t2',text:'正文二',result:{flags:[],recap:'二'}});
+  append(tail, {kind:'start',id:'new',base:'t',board:fixture()});
+  const plan = planRecovery(chat);
+  assert.deepEqual(plan.changes.map(c => c.id), ['intro']);
+  assert.equal(plan.snapshot.revision,'new');
+});
+
+test('同楼多个章间结算版本都已被新章绕开时不再询问或恢复', () => {
+  const chat = setup(), msg = {mes:'旧章间对话已改'};
+  chat.push(msg);
+  append(msg,idle('a','add'));
+  append(msg,idle('b','add'));
+  append(msg,{kind:'start',id:'new',base:'add',board:fixture()});
+  assert.deepEqual(planRecovery(chat).changes,[]);
+});
+
+test('多个版本均有引用时，选中会吞掉有效开局的版本必须在试回放阶段拒绝', () => {
+  const chat = setup(), msg = {mes:'改写过的章间对话'}, next = {mes:'新篇'};
+  chat.push(msg, next);
+  append(msg, idle('a','add'));
+  append(msg, idle('b','add',2));
+  append(next, {kind:'start',id:'s2',base:'a',board:fixture()});
+  const unused = idle('c','add',3);
+  append(msg, unused);
+  append(next, {kind:'undo',id:'old-tail',base:'b'});
+  assert.throws(() => planRecovery(chat,undefined,(_i,options)=>{
+    assert.deepEqual(options.map(op=>op.id),['a','b']);
+    return unused;
+  }),/未选择/);
+  const before = structuredClone(chat);
+  assert.equal(replay(chat).revision,'s2');
+  assert.throws(() => planRecovery(chat,undefined,(_i,options)=>options[1]),/中断已有章节/);
+  assert.deepEqual(chat,before);
+  assert.equal(planRecovery(chat,undefined,(_i,options)=>options[0]).snapshot.revision,'s2');
+});
+
+test('相同正文的不同好感结算在缺少唯一依赖时仍由玩家决定', () => {
+  const chat = setup(), msg = {mes:'改写后'};
+  chat.push(msg);
+  for (const [id,delta] of [['a',1],['b',3]]) append(msg,{...idle(id,'add',delta),text:'相同原文'});
+  assert.throws(() => planRecovery(chat), /多个结算版本/);
+  assert.equal(planRecovery(chat,undefined,(_i,options)=>options[1]).snapshot.coop.characters.p.affinity,6);
+});
+
 test('后续依赖胜过记录顺序，仅修改所选 Swipe，撤回不影响其他版本', () => {
   const chat = setup();
   const msg = {mes:'新正文',swipe_id:1,swipes:['新正文','备用']};

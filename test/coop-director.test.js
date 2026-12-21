@@ -24,6 +24,44 @@ function model(entries = []) {
   return mock;
 }
 
+test('自动触发提示只选一位合适候选，忽略非法角色和关闭时的额外字段', async () => {
+  const m = model(), b = prepareBoard(fixture());
+  const coop = {characters:{phoebe:{...character, locked:true, affinity:90, rank:2}},pendingQueue:['phoebe']};
+  m.reply = () => ({triggerId:'phoebe', flags:[], recap:'两人重逢。'});
+  const opts = {autoTrigger:true, skipAffinity:true};
+  const idle = await m.director.settleIdle(coop,'菲碧带来了航灯。',undefined,opts);
+  assert.equal(idle.triggerId,'phoebe');
+  assert.match(m.calls.at(-1), /不结算好感/);
+  assert.match(m.calls.at(-1), /从候选中选一人/);
+  assert.match(m.calls.at(-1), /不确定都填 null/);
+  assert.match(m.calls.at(-1), /小菲/);
+  const turn = await m.director.settleReply(b,'一起修灯。',undefined,coop,{autoTrigger:true});
+  assert.equal(turn.triggerId,'phoebe');
+  assert.match(m.calls.at(-1), /必填结构 .*triggerId/);
+  assert.equal(m.calls.at(-1).split('小菲').length,2);
+  await m.director.settleIdle(coop,'一起修灯。',undefined,{autoTrigger:true});
+  assert.match(m.calls.at(-1), /输出结构 .*coopAffinity.*triggerId/);
+  assert.equal(m.calls.at(-1).split('会修航灯').length,2);
+  const count = m.calls.length;
+  await m.director.settleIdle(coop,'稍等',undefined,{...opts,cooldownIds:['phoebe']});
+  assert.equal(m.calls.length,count);
+  assert.equal((await m.director.settleReply(b,'稍等',undefined,coop,{autoTrigger:true,cooldownIds:['phoebe']})).triggerId,undefined);
+  assert.doesNotMatch(m.calls.at(-1), /triggerId/);
+  assert.equal((await m.director.settleReply(b,'普通互动',undefined,coop)).triggerId, undefined);
+  assert.doesNotMatch(m.calls.at(-1), /triggerId/);
+  m.reply = () => ({triggerId:'unknown'});
+  assert.equal((await m.director.settleIdle(coop,'她离开了。',undefined,opts)).triggerId, undefined);
+});
+
+test('非地图模式不接受遗留的开局邀约参数', async () => {
+  for (const coopTrigger of ['manual','auto','always']) {
+    const director = createDirector(() => ({chat:[]}), () => ({...DEFAULTS,coopTrigger}),
+      async (_ctx, _s, prompt) => chapterAnswer(prompt));
+    const board = await director.start({seed:4, layers:4, endings:2, coopSlots:[slot]});
+    assert.ok(Object.values(board.nodes).every(n => !n.coop));
+  }
+});
+
 test('智能翻牌后遇到羁绊下格，留到本楼结算再根据现场编写伏笔', async () => {
   const m = model();
   m.reply = chapterAnswer;
@@ -353,4 +391,25 @@ test('首判和补判共用同一好感口径，新结算可切换，跳过评�
   assert.match(m.calls.at(-1), /快速乙/);
   await m.director.settleReply(board,'点头。',undefined,coop,{skipAffinity:true});
   assert.doesNotMatch(m.calls.at(-1),/快速乙|慢热甲/);
+});
+
+test('关闭成人向后仍为独立事件提供自定义题材，演出期间原副本标记只读',async()=>{
+  const m=model();
+  m.reply=()=>capsule;
+  await m.director.prepareCoopCapsule(character,{genre:'custom',genreRule:'只写航海',adultMode:'off'});
+  assert.match(m.calls.at(-1),/只写航海/);
+  const b=prepareBoard(fixture());
+  b.standaloneCoop=true;
+  b.nodes[b.currentNodeId].coop={...slot,status:'active',turnsPlayed:0};
+  b.edges=[];
+  b.endingNodeIds=[];
+  b.flags=[{id:'clue',kind:'clue',text:'失踪的灯'}];
+  m.reply=()=>({recap:'灯下谈话',flags:[{id:'loss',kind:'cost',text:'扣费'}],resolvedFlagIds:['clue'],
+    coopEvent:{progressed:true,completed:false}});
+  const facts=await m.director.settleReply(b,'借灯照明。');
+  assert.match(m.calls.at(-1),/原副本标记只读/);
+  assert.match(m.calls.at(-1),/失踪的灯/);
+  assert.doesNotMatch(m.calls.at(-1),/用 resolvedFlagIds 返回/);
+  assert.deepEqual(facts.flags,[]);
+  assert.ok(!Object.hasOwn(facts,'resolvedFlagIds'));
 });

@@ -1,5 +1,6 @@
 import { editAct } from './chapter-plan.js';
 import { prepareBoard } from './board.js';
+import { createCoopEvent } from './mapgen.js';
 import { applyCoopControl, finishChapter, settleBoard, transition } from './transitions.js';
 import { id, object, string } from './types.js';
 
@@ -130,12 +131,13 @@ function pruneSettlementCaches(chat, currentUser) {
     if (!user) continue;
     const cache = metadata(user).postCache;
     if (!cache?.id || !cache.base || !cache.result || typeof cache.text !== 'string' ||
-        Object.keys(cache).some(key => !['id','base','text','result','settlementKey','revisedDecision'].includes(key))) continue;
+        Object.keys(cache).some(key => !['id','base','text','result','settlementKey','revisedDecision','event'].includes(key))) continue;
     const ops = metadata(message).ops;
     if (!Array.isArray(ops)) continue;
     const op = ops.find(o => o?.kind === 'settle' && o.id === cache.id);
     if (!op || op.base !== cache.base || op.text !== cache.text || op.settlementKey !== cache.settlementKey ||
         JSON.stringify(op.result) !== JSON.stringify(cache.result) ||
+        JSON.stringify(op.event) !== JSON.stringify(cache.event) ||
         JSON.stringify(op.revisedDecision) !== JSON.stringify(cache.revisedDecision)) continue;
     for (const extra of [user.extra, user.swipe_info?.[user.swipe_id]?.extra]) {
       const record = extra?.storyGridMap;
@@ -151,10 +153,10 @@ function pruneSettlementCaches(chat, currentUser) {
 
 // The cache and its settlement belong to one save, including when a swipe
 // changes during verification. Never revert a newer cache or unrelated fields.
-export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey }, chat = []) {
+export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey, event }, chat = []) {
   const previous = metadata(user).postCache;
   const swipe = user.swipe_id;
-  writeMetadata(user, { postCache: { id, base, text, result, settlementKey, ...(revisedDecision && { revisedDecision }) } });
+  writeMetadata(user, { postCache: { id, base, text, result, settlementKey, ...(event && { event }), ...(revisedDecision && { revisedDecision }) } });
   const removed = pruneSettlementCaches(chat, user);
   return () => {
     for (const [record, cache] of removed) record.postCache ??= cache;
@@ -183,14 +185,25 @@ export function sameSettlementText(left, right) {
   const normalize = text => stripIllustrations(text).replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
   return normalize(left) === normalize(right);
 }
-// Only cancel balanced undo/redo chains on this swipe. Keep the real revision
+// Ignore balanced undo/redo and unplayed, dismissed invitations. Keep the real revision
 // for save checks; settlement still belongs to the original turn.
 function pairedHistory(ops) {
-  if (!ops.some(op => op.kind === 'redo')) return null;
+  if (!ops.some(op => op.kind === 'redo' || op.control?.action === 'dismiss')) return null;
+  // Only the same swipe's uninterrupted, unplayed invitation can cancel out.
+  let invitation;
   const stack = [], paired = new Set();
   let last;
   for (const op of ops) {
-    if (op.kind === 'coopCache') continue;
+    if (op.kind === 'coopCache' || Number.isInteger(op.rosterAt)) continue;
+    if (op.kind === 'coopStart') invitation = [op];
+    else if (invitation && op.base === last && op.control?.nodeId === 'coop_event' &&
+        ['regenerate', 'dismiss'].includes(op.control.action)) {
+      invitation.push(op);
+      if (op.control.action === 'dismiss') {
+        for (const step of invitation) paired.add(step);
+        invitation = null;
+      }
+    } else invitation = null;
     if (op.base !== last) stack.length = 0;
     if (op.kind === 'undo' && op.base === last) stack.push(op);
     else if (op.kind === 'redo' && stack.length) {
@@ -216,7 +229,8 @@ export function tailAllowsSettlement(reply, base) {
       if (versions.has(op.base)) versions.add(op.id);
       return true;
     }
-    if (op.kind === 'outline' && (op.base === base || versions.has(op.base)) ||
+    if (op.kind === 'coopStart' && op.automatic && versions.has(op.base) ||
+        op.kind === 'outline' && (op.base === base || versions.has(op.base)) ||
         op.kind === 'settle' && op.base === base ||
         op.kind === 'coop' && op.control && typeof op.text === 'string' && versions.has(op.base)) {
       versions.add(op.id);
@@ -263,6 +277,23 @@ export function unsettledTurn(chat, { board, revision, staleSettlement }) {
 export function unsettledReply(chat, snapshot) {
   const reply = chat.at(-1);
   return usableReply(reply) && unsettledTurn(chat, snapshot) ? reply : null;
+}
+
+// Use the usual stay/settlement protocol without inserting a node in the chapter.
+function eventScene(op, board) {
+  const { slot, genre, genreRule, adultMode } = op.event;
+  const { title, promptDirection, growthGoal } = slot.capsule;
+  const anchor = board?.status === 'active' ? board.nodes[board.currentNodeId] : null;
+  const scene = {
+    id: 'coop_event', layer: 0, col: 0, type: 'coop', status: 'current', hydrated: true,
+    title, situation: anchor?.recap || anchor?.situation || '承接最近的对话和现场，自然切入本次羁绊事件。',
+    script: promptDirection, goal: growthGoal, coop: createCoopEvent(slot, 'active'),
+  };
+  return {
+    id: op.id, standaloneCoop: true, status: 'active', genre, genreRule, adultMode, sideStory: op.event.sideStory, title,
+    premise: scene.situation, currentNodeId: scene.id, nodes: { [scene.id]: scene },
+    edges: [], endingNodeIds: [], flags: anchor ? board.flags : [], anchors: [],
+  };
 }
 
 function updateRoster(board, coop, op) {
@@ -416,6 +447,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     return next;
   }
   const redos = [];
+  let suspended = null, lastMainGenre;
+  const deferred = new Map();
   let board = null,
     revision = null,
     lastReview = null,
@@ -427,6 +460,14 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     if (board?.sideStory && board.status === 'active') sideFloors.set(i, chapterStart);
     const msg = chat[i] ?? {};
     const stored = metadata(msg).ops ?? [];
+    // Count only usable replies on this branch, never player inputs or placeholders.
+    if (deferred.size && usableReply(msg)) {
+      for (const [id, remaining] of deferred) {
+        if (!remaining) deferred.delete(id);
+        else deferred.set(id, remaining - 1);
+      }
+    }
+    const pairs = stored.some(o => o.control?.action === 'dismiss') ? pairedHistory(stored) : null;
     const scheduled = roster.get(i);
     const ops = scheduled ? [...stored] : stored;
     if (scheduled) {
@@ -471,6 +512,12 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             staleSettlement = { index: i, base: revision, ambiguous: true };
             continue;
           }
+          // A prior plan can be superseded by a continuation on this swipe.
+          if (op.event && selected.get(op.kind + ':' + op.base)) continue;
+          if (op.event && i < end) {
+            staleSettlement = { index: i, base: revision };
+            continue;
+          }
           idleStale = { index: i, base: revision };
           skippedIdle.add(op.id);
           for (const row of op.affinity ?? []) changedIdleAffinity.add(row.id);
@@ -478,15 +525,17 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         }
         // Older saves may contain multiple chained settlements for the same
         // normalized body. Keep their revision chain, count the activity once.
-        if (!matchedIdle) coop = historyAffinity(op.affinity, i + 1);
+        if (!matchedIdle && !op.triggerOnly) coop = historyAffinity(op.affinity, i + 1);
         matchedIdle = true;
         idleStale = null;
+      } else if (op.kind === 'coopStart') {
+        if (!matchesBase || staleSettlement || !op.event) continue;
       } else if (op.kind === 'coop') {
         if (op.control) {
           if (!matchesBase || staleSettlement) continue;
-          if (!sameSettlementText(op.text, settlementBody(msg))) continue;
+          if (!sameSettlementText(op.text, settlementBody(msg)) && !pairs?.has(op)) continue;
           if (!releasedInvitations.has(op.control.nodeId)) {
-            const next = applyCoopControl(board, op.control);
+            const next = applyCoopControl(board, op.control, { fromHistory: true });
             coop = archiveCoop(coop, board, next, i + 1, op.control.reason);
             board = next;
           }
@@ -496,7 +545,12 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           redos.length = 0;
           appliedRoster.add(op.id);
           rosterRevision = op.id;
+          if (suspended) suspended.board = updateRoster(suspended.board, coop, op).board;
           ({ board, coop } = updateRoster(board, coop, op));
+          if (suspended && !board.nodes[board.currentNodeId].coop) {
+            ({ board, lastReview, completedAt } = suspended);
+            suspended = null;
+          }
           for (const move of moves) Object.assign(move, updateRoster(move.board, move.coop, op));
           // Older message-level records advanced the revision. Preserve their
           // dependent operations when the original settlement still exists.
@@ -508,10 +562,15 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         }
       } else if (op.kind === 'start') {
         if (Object.hasOwn(op, 'base') && !matchesBase) continue;
+        suspended = null;
         chapterStart = i;
         const snapshot = op.board;
         board = prepareBoard(object(snapshot) && !Object.hasOwn(snapshot, 'genre')
           ? { ...snapshot, genre: 'adventure' } : snapshot);
+        if (!board.sideStory) {
+          const { genre, genreRule, adultMode, sideStory } = board;
+          lastMainGenre = { genre, genreRule, adultMode, sideStory };
+        }
         // An edited idle reply can withdraw the threshold that qualified a
         // character for this invitation. Keep the chapter and its scene usable.
         releasedInvitations.clear();
@@ -603,18 +662,46 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           staleSettlement = null;
         } else continue;
       }
+      if (op.event && ['coopStart', 'coopIdle', 'settle'].includes(op.kind)) {
+        const { characterId, targetRank } = op.event.slot;
+        if (suspended || coop.characters[characterId]?.pendingTargetRank !== targetRank ||
+            !queuedCoop(coop, board).pendingQueue.includes(characterId)) continue;
+        suspended = { board, lastReview, completedAt, boardRevision };
+        board = eventScene(op, board);
+        lastReview = completedAt = null;
+      } else if (suspended) {
+        const event = board.nodes[board.currentNodeId].coop;
+        if (event.status !== 'active') {
+          // Never undo an earned rank with a movement predating the event.
+          if (event.status !== 'missed') moves = [];
+          else {
+            deferred.set(event.characterId, 2);
+            boardRevision = suspended.boardRevision;
+          }
+          const boon = board.flags.find(f => f.id === event.boonId);
+          ({ board, lastReview, completedAt } = suspended);
+          suspended = null;
+          if (boon && board?.status === 'active') {
+            const flag = { ...boon, id: 'coop_boon_event_' + event.capsuleId };
+            board = { ...board, flags: [...board.flags, flag] };
+          }
+        }
+      }
       if (op.kind !== 'undo' && op.kind !== 'redo') redos.length = 0;
       applied?.add(op);
       revision = op.id;
       // Preserve the original turn as the base for a later first settlement.
-      if (op.kind !== 'redo' && op.kind !== 'outline' && (op.kind !== 'coop' || op.control)) boardRevision = revision;
+      if (op.kind !== 'redo' && op.kind !== 'outline' && (op.kind !== 'coop' ||
+          (op.control && op.control.action !== 'dismiss'))) boardRevision = revision;
       skippedIdle.clear();
     }
   }
   const activeSideStart = board?.sideStory && board.status === 'active' ? chapterStart : null;
-  return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !!moves.length,
+  return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !suspended && !!moves.length,
     canRedo: !!redos.length, redoFinish: !!redos.at(-1)?.board.endedEarly,
     sideFloors, activeSideStart,
-    affinityHistory, coop: queuedCoop(coop, board), idleStale: idleStale?.index === until ? idleStale : null };
+    ...(board?.sideStory && lastMainGenre && { lastMainGenre }),
+    ...(deferred.size && { cooldownIds: [...deferred.keys()] }),
+    affinityHistory, coop: queuedCoop(queuedCoop(coop, suspended?.board), board), idleStale: idleStale?.index === until ? idleStale : null };
 }
 export const foldBoardState = (chat, until, chatMetadata) => replay(chat, until, chatMetadata).board;

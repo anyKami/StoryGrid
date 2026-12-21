@@ -392,7 +392,7 @@ function settleCoop(board, node, result) {
   finishCoop(board, node, event);
 }
 
-export function applyCoopControl(before, control) {
+export function applyCoopControl(before, control, { fromHistory = false } = {}) {
   check(before?.status === 'active' && control?.nodeId === before.currentNodeId &&
     coopInProgress(before.nodes[control.nodeId]), '当前没有可操作的羁绊演出');
   const board = structuredClone(before);
@@ -407,7 +407,12 @@ export function applyCoopControl(before, control) {
       check(c.requiresRelationship && c.playerResponded && c.confirmedRelationship, '当前没有已确认的关系');
       c.confirmedRelationship = '';
       break;
+    case 'dismiss':
+      check(board.standaloneCoop && c.turnsPlayed === 0, '只可暂缓尚未开始的独立羁绊事件');
+      Object.assign(c, { status: 'missed', stage: 'missed' });
+      break;
     case 'fail':
+      check(fromHistory || !board.standaloneCoop || c.turnsPlayed > 0, '尚未开始演出，请选择暂不演出');
       check(string(control.reason), '请提供本次失败的真实后果');
       Object.assign(c, { stage: 'failed', status: 'failed', failure: control.reason.trim() });
       break;
@@ -465,9 +470,14 @@ export function cleanSettlement(result) {
   check(string(r.recap), '缺少本格小结');
   return r;
 }
+// Standalone scenes may read main-story flags but only earn their own boon.
+export function eventFacts(result) {
+  const { resolvedFlagIds, ...facts } = result;
+  return { ...facts, flags: [] };
+}
 export function settleBoard(before, result) {
   check(['active', 'completed'].includes(before?.status), '没有可结算的副本');
-  const r = cleanSettlement(result);
+  const r = cleanSettlement(before.standaloneCoop ? eventFacts(result) : result);
   const b = structuredClone(before);
   const current = b.nodes[b.currentNodeId];
   const { near, seen } = applyUpdates(b, current, r, false);
