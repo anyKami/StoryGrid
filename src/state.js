@@ -88,7 +88,7 @@ export function selectReplyBody(message, original) {
   return true;
 }
 
-const hasBody = op => op.kind === 'settle' || op.kind === 'coopIdle' || op.reviewText !== undefined;
+const hasBody = op => (op.kind === 'settle' && !op.corePatch) || op.kind === 'coopIdle' || op.reviewText !== undefined;
 
 export function append(message, record, bindBody = false) {
   const { ops = [], bodyId } = metadata(message);
@@ -224,14 +224,14 @@ export function tailAllowsSettlement(reply, base) {
   if (index < 0) return false;
   const versions = new Set();
   return ops.slice(index + 1).every(op => {
-    if (paired?.has(op) || op.kind === 'coopCache') return true;
+    if (paired?.has(op) || op.kind === 'coopCache' || op.corePatch) return true;
     if (op.kind === 'coop' && !op.control) {
       if (versions.has(op.base)) versions.add(op.id);
       return true;
     }
     if (op.kind === 'coopStart' && op.automatic && versions.has(op.base) ||
         op.kind === 'outline' && (op.base === base || versions.has(op.base)) ||
-        op.kind === 'settle' && op.base === base ||
+        op.kind === 'settle' && (op.base === base || versions.has(op.base)) ||
         op.kind === 'coop' && op.control && typeof op.text === 'string' && versions.has(op.base)) {
       versions.add(op.id);
       return true;
@@ -393,7 +393,7 @@ function chooseVersion(versions, op, chat, index, end, selectedBase) {
 // The preceding recap used for scoring must follow the same branch as replay.
 export function previousSettlement(chat, index) {
   const message = chat[index];
-  const versions = metadata(message).ops?.filter(o => o.kind === 'settle') ?? [];
+  const versions = metadata(message).ops?.filter(o => o.kind === 'settle' && !o.corePatch) ?? [];
   const body = settlementBody(message);
   const candidate = versions.findLast(o => o.text === body) ??
     versions.findLast(o => sameSettlementText(o.text, body));
@@ -478,7 +478,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     }
     // Older saves can contain different verdicts for different image placements.
     // Prefer the exact historical revision so subsequent moves retain their base.
-    const versions = ops.filter(o => o.kind === 'settle' || o.kind === 'coopIdle');
+    const versions = ops.filter(o => (o.kind === 'settle' && !o.corePatch) || o.kind === 'coopIdle');
     const selected = new Map();
     const matchesText = o => {
       const key = o.kind + ':' + o.base;
@@ -621,7 +621,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             (s.revisedDecision || op.reviewText !== undefined) && matchesText(s));
           const decision = settlement?.revisedDecision ?? op.decision;
           const next = transition(board, decision, {
-            fromHistory: true, deferExits: op.deferExits === true && !settlement?.revisedDecision,
+            fromHistory: true, floor: i + 1, deferExits: op.deferExits === true && !settlement?.revisedDecision,
           });
           if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
             moves.push({ board, lastReview, completedAt, coop, affinityHistory });
@@ -644,6 +644,13 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             else if (!settlement) staleSettlement = { index: i, base: op.id };
           }
         } else if (op.kind === 'settle') {
+          if (op.corePatch === true) {
+            if (!sameSettlementText(op.text, settlementBody(msg)) || board.status !== 'completed' || staleSettlement) continue;
+            board = settleBoard(board, op.result, i + 1, { corePatch: true });
+            applied?.add(op);
+            // Overlay only achievement/core/title/summary without advancing revision or duplicating affinity history.
+            continue;
+          }
           if (!matchesText(op)) {
             if (ambiguous(op)) {
               staleSettlement = { index: i, base: op.base, ambiguous: true };
@@ -653,7 +660,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             }
             continue;
           }
-          const next = settleBoard(board, op.result);
+          const next = settleBoard(board, op.result, i + 1);
           if (!board.sideStory) {
             coop = historyAffinity(op.result.coopAffinity, i + 1, op.base);
             coop = archiveCoop(coop, board, next, i + 1);

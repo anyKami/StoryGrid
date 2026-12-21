@@ -2,6 +2,7 @@ import { getFlavorMeta, getNodeMeta, getOutcomeMeta, inertModelText } from './ty
 import { routes, activeFlags } from './board.js';
 import { el, button, notice, replyDetails } from './dom.js';
 import { archiveButton, relationshipBar, stageNames } from './ui-coop.js';
+import { renderScoreSection } from './ui-achievements.js';
 
 function brief(text, limit) {
   const chars = Array.from(text.trim());
@@ -47,11 +48,12 @@ export function chapterSummary(board, inherit) {
     if (!picked && group.length > limit) return highlights(group.reverse(), limit, seen).reverse();
     return highlights(group, limit, seen);
   }
+  const pendingTone = Boolean(outcome?.score?.pending);
   return {
     chapterTitle: brief(board.title, 60),
-    endingTitle: brief(ending.title, 60),
-    tone: outcome?.tone ?? '',
-    toneLabel: getOutcomeMeta(outcome?.tone)?.[1] ?? '',
+    endingTitle: brief(outcome?.title || ending.title, 60),
+    tone: pendingTone ? '' : outcome?.tone ?? '',
+    toneLabel: pendingTone ? '' : getOutcomeMeta(outcome?.tone)?.[1] ?? '',
     summary, aftermath,
     unresolvedCosts: select(true, 3),
     keyStates: select(false, 5),
@@ -98,7 +100,7 @@ function endingHistory(board) {
   return history;
 }
 
-function endingReport(board, start) {
+function endingReport(board, start, actions = {}) {
   const { endingTitle, tone, summary, aftermath, unresolvedCosts, keyStates } = chapterSummary(board, false);
   const report = el('section', 'ending-report');
   const heading = el('header', 'outcome-head');
@@ -106,6 +108,12 @@ function endingReport(board, start) {
   const badge = outcomeBadge(tone);
   if (badge) heading.append(badge);
   report.append(heading, el('h3', 'ending-title', endingTitle), el('p', null, summary));
+  const scoreSection = renderScoreSection(board, {
+    animate: actions.shouldAnimateEnding?.(board),
+    onSkip: () => actions.markEndingAnimated?.(board),
+    notice,
+  });
+  if (scoreSection) report.append(scoreSection);
 
   const groups = el('div', 'ending-groups');
   const payoffs = board.outcome?.payoffs;
@@ -165,11 +173,12 @@ export function settlementProgress({ preparing, combined, autoTrigger, idle, pla
 }
 
 export function settlementNotice(info) {
-  const { action, pending, feedback, missing, idle, autoTrigger, combined, preparing, optional, planning } = info;
+  const { action, pending, feedback, missing, idle, autoTrigger, combined, preparing, optional, planning, pendingCore } = info;
   const message = pending ? settlementProgress(info) : feedback?.message ?? (
     combined ? '正文已变更，请重新结算章间好感与羁绊时机。' :
     autoTrigger ? '正文已变更，请重新判断章间羁绊。' :
     idle ? '本楼章间正文已变更，好感结算尚未更新。' :
+    pendingCore ? '终局核心目标待核对，请手动补结算完成评级。' :
     planning ? '下一步行动尚未生成，请补结算本楼。' :
     optional ? '本楼已关闭自动结算，可按需补算。' :
     missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
@@ -201,7 +210,8 @@ export function renderChoices(anchor, b, actions) {
   const bar = el('section', 'route-bar');
   if (actions.settlementStatus) {
     bar.append(settlementNotice(actions.settlementStatus));
-    if (!actions.settlementStatus.missing || !b || b.pendingRoutes) {
+    const showEndingAlongside = b?.status === 'completed' && actions.settlementStatus.pendingCore;
+    if (!showEndingAlongside && (!actions.settlementStatus.missing || !b || b.pendingRoutes)) {
       anchor.after(bar);
       return;
     }
@@ -228,7 +238,7 @@ export function renderChoices(anchor, b, actions) {
     }
   }
   if (b.status === 'completed') {
-    bar.append(endingReport(b, actions.start));
+    bar.append(endingReport(b, actions.start, actions));
   } else {
     const current = b.nodes[b.currentNodeId];
     const confirmation = relationshipBar(current, actions.coop);
@@ -249,6 +259,7 @@ export function renderChoices(anchor, b, actions) {
       return;
     }
     const selected = actions.selection;
+    const achSelected = actions.achievementSelection;
     if (selected && b.nodes[selected.to]) {
       const lock = el('div', 'route-status');
       lock.append(
@@ -258,6 +269,17 @@ export function renderChoices(anchor, b, actions) {
           '已锁定路线：' + getNodeMeta(b.nodes[selected.to].type, b)[0] + ' ' + selected.actionTitle,
         ),
         button('取消锁定', actions.clearSelection),
+      );
+      bar.append(lock);
+    } else if (achSelected?.item) {
+      const lock = el('div', 'route-status');
+      lock.append(
+        el(
+          'span',
+          null,
+          '已引用经历：🏅 ' + (achSelected.actionTitle || achSelected.item.name),
+        ),
+        button('取消关联', actions.clearSelection),
       );
       bar.append(lock);
     }
@@ -283,6 +305,27 @@ export function renderChoices(anchor, b, actions) {
         'edit',
       );
       shortcut.setAttribute('aria-label', (draft ? '直接发送路线：' : '编辑路线：') + edge.actionTitle);
+      card.append(go, shortcut);
+      grid.append(card);
+    }
+    const special = b.achievements?.special;
+    if (special && actions.chooseSpecial) {
+      const card = el('div', 'route-card');
+      card.dataset.flavor = 'special';
+      const go = button('', () => actions.chooseSpecial(special), 'route-go');
+      go.append(
+        el('small', 'route-flavor', '🏅 过往经历 · 特殊行动'),
+        el('strong', null, '✨ ' + special.actionTitle),
+        el('span', 'action-copy', inertModelText(special.actionPrompt)),
+      );
+      if (special.opportunityCost) go.append(el('small', 'cost', '⚠ ' + special.opportunityCost));
+      if (special.mayReplan) go.append(el('small', 'replan-warn', '⚠ 此行动可能改变整个副本的后续走向'));
+      const shortcut = button(
+        draft ? '↗ 直接发送' : '✏ 编辑',
+        () => actions.chooseSpecial(special, draft ? 'send' : 'edit'),
+        'edit',
+      );
+      shortcut.setAttribute('aria-label', (draft ? '直接发送特殊行动：' : '编辑特殊行动：') + special.actionTitle);
       card.append(go, shortcut);
       grid.append(card);
     }

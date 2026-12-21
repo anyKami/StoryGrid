@@ -1,3 +1,4 @@
+import { earned } from './achievements.js';
 import { applyAffinity, autoInChapter, coopSlot } from './coop-model.js';
 import { adultEnabled, check, GENRES } from './types.js';
 import { previousAffinityContext, samePlayerAction } from './director.js';
@@ -57,14 +58,25 @@ export async function prepareEvent(character, board, settings, director, signal)
 // A normal pre-turn decision predates the reply. A retrospective judgment
 // (including one saved by older versions) may itself contain facts from it.
 // Re-evaluate those and edited endings from the original pre-move snapshot.
-export async function settleText({ chat, chatMetadata, index, user, board, base, text, director, signal, current, cache, recheck, keepDecision, archiveConfirmed, settings, pendingTurn }) {
+export async function settleText({ chat, chatMetadata, index, user, board, base, text, director, signal, current, cache, recheck, keepDecision, archiveConfirmed, settings, pendingTurn, skipAffinity = false, corePatch = false }) {
+  const effectiveSkipAffinity = skipAffinity || corePatch;
   const info = metadata(chat[index]);
-  const turn = pendingTurn ?? info.ops?.find(op => op.kind === 'turn' && op.id === base);
+  let turn = pendingTurn ?? info.ops?.find(op => op.kind === 'turn' && op.id === base);
+  if (!turn && info.ops?.length) {
+    let cursor = base;
+    const seen = new Set();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const op = info.ops.find(row => row.id === cursor);
+      if (op?.kind === 'turn') { turn = op; break; }
+      cursor = op?.kind === 'settle' ? op.base : null;
+    }
+  }
   const receipt = metadata(user).receipt;
   const snapshot = replay(chat, index, chatMetadata);
   // Roster edits intentionally leave the movement revision unchanged. A
   // previous swipe's verdict may mention retired IDs, or omit a new role.
-  const autoTrigger = autoInChapter(settings?.(), board);
+  const autoTrigger = !effectiveSkipAffinity && autoInChapter(settings?.(), board);
   const oldKey = settlementKey(snapshot, board, chat);
   const key = autoTrigger ? JSON.stringify(['always', settings().coopTurns, oldKey, ...(snapshot.cooldownIds ?? [])]) : oldKey;
   if (cache && ((cache.settlementKey ?? null) !== key ||
@@ -82,7 +94,8 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
       // A previously selected ending must retain its destination and route.
       // For a skipped turn the route itself depended on the old reply.
       const ending = reviewed ? undefined : turn.decision;
-      revisedDecision = await director.decide(before.board, input, null, false, signal, text, ending, before.coop);
+      const experience = earned(before.board).find(i => i.id === turn.decision.usedAchievementId);
+      revisedDecision = await director.decide(before.board, input, null, false, signal, text, ending, before.coop, experience);
       signal.throwIfAborted();
       if (!current()) return null;
       if (ending) {
@@ -91,22 +104,26 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
         if (ending.edgeId) revisedDecision = { ...revisedDecision, edgeId: ending.edgeId };
       }
     }
-    board = transition(before.board, revisedDecision);
+    board = transition(before.board, revisedDecision, { floor: index + 1 });
   }
   const expected = info.turn?.input ?? receipt?.input;
   const player = expected === undefined || samePlayerAction(expected, user?.mes) ? user : null;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
     playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, autoTrigger,
+    ...(effectiveSkipAffinity && { skipAffinity: true }),
     ...(snapshot.cooldownIds && { cooldownIds: snapshot.cooldownIds }), ...(archiveConfirmed && { archiveConfirmed }),
   });
   const { triggerId, ...facts } = raw;
-  const result = withPlayerResponse(facts, board, player, revisedDecision ? {decision:revisedDecision} : turn);
-  const ready = applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
-  const settled = settleBoard(board, result);
-  const archived = board.nodes[board.currentNodeId].coop?.status === 'active' &&
+  if (effectiveSkipAffinity) delete facts.coopAffinity;
+  const result = corePatch
+    ? { recap: facts.recap, flags: [], ...(facts.achievements && { achievements: facts.achievements }) }
+    : withPlayerResponse(facts, board, player, revisedDecision ? {decision:revisedDecision} : turn);
+  const ready = effectiveSkipAffinity ? snapshot.coop : applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
+  const settled = settleBoard(board, result, index + 1, { corePatch });
+  const archived = !corePatch && board.nodes[board.currentNodeId].coop?.status === 'active' &&
     settled.nodes[settled.currentNodeId].coop?.status === 'completed';
   const record = { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };
-  if (autoTrigger && autoInChapter(settings(), settled)) {
+  if (!effectiveSkipAffinity && autoTrigger && autoInChapter(settings(), settled)) {
     if (cache?.event) record.event = cache.event;
     else if (!snapshot.cooldownIds?.includes(triggerId) && ready.pendingQueue.includes(triggerId))
       return { archived, record, triggerId };

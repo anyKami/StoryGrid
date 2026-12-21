@@ -741,7 +741,7 @@ test('勾选框底色默认松绿，六种预设切换后同步应用于角色�
   const display = color.parentNode.parentNode;
   assert.equal(display.children[0].textContent, '界面显示');
   assert.deepEqual(display.children.slice(1).filter(row => row.tagName === 'LABEL').map(row => row.children[0].textContent),
-    ['显示迷雾格标题', '显示悬浮路线图', '隐藏悬浮按钮', '勾选框选中底色']);
+    ['显示迷雾格标题', '显示悬浮路线图', '隐藏悬浮按钮', '勾选框选中底色', '成就查看模式', '成就达成弹窗', '部分进度微提示', 'AI 楼层迷你勋章', '成就达成音效', '首次结章结算动画']);
   assert.equal(color.value, 'green');
   const modal = find(e => e.id === 'sg-board-modal');
   assert.equal(modal.dataset.checkColor, 'green');

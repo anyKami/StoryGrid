@@ -1,4 +1,5 @@
 import { append, beforeTurn, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, settlementBase, tailAllowsSettlement, writeMetadata } from './state.js';
+import { findEarned, hasAchievementPayload } from './achievements.js';
 import { playerAction, samePlayerAction } from './director.js';
 import { readProsePreferences } from './prompt-worldbook.js';
 import { buildPrompt, readPromptSnapshot } from './prompt.js';
@@ -128,6 +129,7 @@ export function createEngine({
   onTrigger,
   persistSettlement,
   persistOrdinary,
+  confirmReplan = () => false,
   onStale = () => {},
   onRouteChanged = () => {},
   uid = operationId,
@@ -181,8 +183,20 @@ export function createEngine({
       edit,
     };
   }
+  function selectAchievement(id, actionPrompt, meta = {}) {
+    const ctx = context(), { revision } = replayContext(ctx);
+    selection = { chatId: chatKey(ctx), base: revision, achievementId: id, actionPrompt, edit: true, locked: true, meta };
+  }
+  function selectedAchievement(board, revision) {
+    if (!selection?.achievementId || !selection.locked || selection.base !== revision || selection.chatId !== chatKey(context())) return null;
+    return findEarned(board, selection.achievementId);
+  }
+  function selectedAchievementMeta(board, revision) {
+    const item = selectedAchievement(board, revision);
+    return item ? { item, ...selection.meta, actionPrompt: selection.actionPrompt } : null;
+  }
   function selectedEdge(board, revision) {
-    return board && selection?.locked && selection.chatId === chatKey(context()) && selection.base === revision
+    return board && selection?.edge && selection.locked && selection.chatId === chatKey(context()) && selection.base === revision
       ? (routes(board).find(e => sameRoute(e, selection.edge)) ?? null)
       : null;
   }
@@ -288,6 +302,7 @@ export function createEngine({
       replayContext(context()).revision === revision;
     updateDraft(playerAction(input));
     const edge = selectedEdge(board, revision);
+    const experience = selectedAchievement(board, revision);
     selection = null;
     pending = null;
     inject('');
@@ -296,10 +311,16 @@ export function createEngine({
         prompt = '';
       while (current()) {
         try {
-          const local = judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
-          const decision = local?.decision ?? await director.decide(board, input, edge, false, signal);
+          const local = !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
+          const decision = local?.decision ?? await director.decide(board, input, edge, false, signal, undefined, undefined, undefined, experience);
+          if (experience) decision.usedAchievementId = experience.id;
           const deferExits = local?.deferExits === true;
           const next = transition(board, decision, { deferExits });
+          if (!current()) return;
+          if (experience && decision.route === 'replan' && !await confirmReplan(decision.recap, signal)) {
+            return { cancelled: true, user, input };
+          }
+          if (!current()) return;
           const preferences = await readProsePreferences(ctx, settings(), signal);
           if (!current()) return;
           prompt = buildPrompt(next, settings(), preferences, decision.route);
@@ -325,7 +346,7 @@ export function createEngine({
     const job = judge();
     inflight = { job, chatId, user, base: revision, input, controller };
     try {
-      await job;
+      return await job;
     } finally {
       if (inflight?.job === job) inflight = null;
     }
@@ -382,18 +403,19 @@ export function createEngine({
         const { archived, record } = resolved;
         const op = { kind: 'settle', id: uid(), base, text, ...record };
         const critical = !!op.event || reachesCoopThreshold(coop, op.result.coopAffinity) ||
-          archived || op.revisedDecision?.outcome;
+          archived || op.revisedDecision?.outcome || (board.outcome?.score?.pending && Boolean(op.result.achievements?.core));
         const verify = shouldVerifySave(settings().saveVerification, critical,
           mandatory || op.result.flags?.length || op.result.resolvedFlagIds?.length ||
           op.result.carryFlagIds || op.result.choices?.length ||
-          op.result.details?.length || op.result.planUpdates || op.result.currentScene || op.revisedDecision || op.result.coopAffinity?.some(row => row.delta !== 0));
+          op.result.details?.length || op.result.planUpdates || op.result.currentScene || op.revisedDecision ||
+          hasAchievementPayload(op.result.achievements) || op.result.coopAffinity?.some(row => row.delta !== 0));
         const persist = (verify && persistSettlement) || persistOrdinary || saveLocal;
         phase = 'save';
         await persist(context(), reply, index, op, user);
         if (selection?.chatId === chatId && selection.base === base && chatKey(context()) === chatId) {
           const latest = replayContext(context());
           selection.base = op.id;
-          if (selection.locked && !selectedEdge(latest.board, latest.revision)) {
+          if (selection.locked && !selectedEdge(latest.board, latest.revision) && !selectedAchievement(latest.board, latest.revision)) {
             selection = null;
             onRouteChanged();
           }
@@ -472,7 +494,7 @@ export function createEngine({
     const event = activeEvent(before.board) || destination?.type === 'coop';
     const verify = shouldVerifySave(settings().saveVerification, destination?.type === 'ending',
       event || (decision && (decision.route !== 'stay' || decision.flags?.length ||
-        decision.choices?.length || decision.details?.length)));
+        decision.choices?.length || decision.details?.length || hasAchievementPayload(decision.achievements))));
     const deferred = entry.op?.deferExits || (before.board?.pendingRoutes && decision?.route === 'stay');
     // The current reply can be the first one after a cooldown expires.
     const needsTiming = autoInChapter(settings(), before.board) && destination?.type !== 'ending' &&
@@ -520,6 +542,9 @@ export function createEngine({
     select,
     reset,
     selectedEdge,
+    selectAchievement,
+    selectedAchievement,
+    selectedAchievementMeta,
     updateDraft,
     cancelSettlement,
     generationEnded() {

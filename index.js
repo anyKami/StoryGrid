@@ -1,10 +1,10 @@
-import { isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, judgeMode, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
+import { ACHIEVEMENT_VIEWS, isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, judgeMode, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
 import { bindRecovery, planRecovery } from './src/history-recovery.js';
 import { editAct } from './src/chapter-plan.js';
-import { createDirector, samePlayerAction } from './src/director.js';
+import { createDirector, playerAction, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
 import { watchReplyEdits } from './src/reply-edit.js';
-import { append, settlementBody, selectReplyBody, tailAllowsSettlement, cacheSettlement, metadata, operationId, replay, resettlementReply, unsettledReply, unsettledTurn, rollbackOperation, sameSettlementText, usableReply, writeMetadata } from './src/state.js';
+import { append, settlementBase, settlementBody, selectReplyBody, tailAllowsSettlement, cacheSettlement, metadata, operationId, replay, resettlementReply, unsettledReply, unsettledTurn, rollbackOperation, sameSettlementText, usableReply, writeMetadata } from './src/state.js';
 import { prepareEvent, settleText } from './src/settlement.js';
 import { buildPrompt } from './src/prompt.js';
 import { transition } from './src/transitions.js';
@@ -18,7 +18,9 @@ import { renderSettings } from './src/ui-settings.js';
 import { resolveHostModule } from './src/main-request.js';
 import { endpoint, testConnection, listModels, withDeadline } from './src/llm.js';
 import { chatPresetList } from './src/presets.js';
-import { button, el, notice, judgeError } from './src/dom.js';
+import { button, confirmDialog, el, notice, judgeError } from './src/dom.js';
+import { findEarned } from './src/achievements.js';
+import { createAchievementNotifier, diffAchievementEvents, renderFloorBadges, seedNotifiedKeys } from './src/ui-achievements.js';
 
 // saveChatConditional in SillyTavern may resolve even when the server refused
 // the write. Check the original chat and swipe, including after navigation.
@@ -87,6 +89,18 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       ? hostSettings.storyGrid.recommendChapters : DEFAULTS.recommendChapters,
     saveVerification: Object.hasOwn(SAVE_VERIFICATION, hostSettings.storyGrid?.saveVerification)
       ? hostSettings.storyGrid.saveVerification : DEFAULTS.saveVerification,
+    achievementView: Object.hasOwn(ACHIEVEMENT_VIEWS, hostSettings.storyGrid?.achievementView)
+      ? hostSettings.storyGrid.achievementView : DEFAULTS.achievementView,
+    achievementPopup: typeof hostSettings.storyGrid?.achievementPopup === 'boolean'
+      ? hostSettings.storyGrid.achievementPopup : DEFAULTS.achievementPopup,
+    achievementProgressToast: typeof hostSettings.storyGrid?.achievementProgressToast === 'boolean'
+      ? hostSettings.storyGrid.achievementProgressToast : DEFAULTS.achievementProgressToast,
+    achievementFloorBadges: typeof hostSettings.storyGrid?.achievementFloorBadges === 'boolean'
+      ? hostSettings.storyGrid.achievementFloorBadges : DEFAULTS.achievementFloorBadges,
+    achievementSound: typeof hostSettings.storyGrid?.achievementSound === 'boolean'
+      ? hostSettings.storyGrid.achievementSound : DEFAULTS.achievementSound,
+    achievementEndingAnim: typeof hostSettings.storyGrid?.achievementEndingAnim === 'boolean'
+      ? hostSettings.storyGrid.achievementEndingAnim : DEFAULTS.achievementEndingAnim,
     length: normalizeLength(hostSettings.storyGrid?.length, hostSettings.storyGrid?.notes),
     layers: normalizeLayers(hostSettings.storyGrid?.layers),
   };
@@ -107,6 +121,20 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   const saveDiagnostics = new Map();
   // Keep unverified writes independent of the latest definite error.
   const pendingChecks = new Map();
+  const notifiedByChat = new Map();
+  const pendingNotify = new Map();
+  const animatedEndings = new Map();
+  let recentSent = null;
+  function notifiedSet(key) {
+    let set = notifiedByChat.get(key);
+    if (!set) { set = new Set(); notifiedByChat.set(key, set); }
+    return set;
+  }
+  function syncNotifiedBaseline(key = owner(context())) {
+    const snap = state();
+    if (snap.board) seedNotifiedKeys(snap.board, notifiedSet(key));
+  }
+  const notifier = createAchievementNotifier({ getSettings: settings, flashPill: () => map?.flashPill?.() });
   function queueCheck(key, target, issue) {
     const entries = pendingChecks.get(key) ?? [];
     entries.push({ ...issue, target });
@@ -145,6 +173,17 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       const remaining = pendingChecks.get(key).filter(row => row !== pending);
       if (remaining.length) pendingChecks.set(key, remaining);
       else pendingChecks.delete(key);
+      const deferred = pendingNotify.get(pending);
+      if (deferred) {
+        pendingNotify.delete(pending);
+        if (owner(context()) === deferred.chatId && deferred.anchor.swipe_id === deferred.swipe &&
+            metadata(deferred.anchor).branchId === deferred.branchId) {
+          const seen = notifiedSet(deferred.chatId);
+          const { events, keys } = diffAchievementEvents(deferred.beforeBoard, state().board, seen);
+          for (const k of keys) seen.add(k);
+          notifier.enqueue(events);
+        }
+      }
     }
     reconcileMissing(key, file);
     render();
@@ -196,6 +235,14 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     persistSettlement: persistRecord,
     persistOrdinary: (ctx, reply, index, op, user, turn) =>
       persistRecord(ctx, reply, index, op, user, turn, null, false),
+    confirmReplan: (recap, signal) => confirmDialog({
+      title: '⚠ 确认改变整个副本的后续走向？',
+      message: (recap ? '判定结果：' + recap + '\n' : '') +
+        '此行动将重绘后续大纲、路线与终点。确认后继续生成；返回改写将停止生成并保留输入。',
+      confirmText: '确认改变走向',
+      cancelText: '返回改写',
+      signal,
+    }),
     onStale: message => notice(canResettle(context().chat, state())
       ? '本楼结算等待更新。可点击「按当前正文重新结算」、恢复原文或手动开启新副本。'
       : message),
@@ -217,6 +264,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const last = settlement ?? op;
     const chatId = owner(ctx), swipe = anchor.swipe_id, previous = metadata(anchor);
     check(!savingChats.has(chatId), '请等待本轮保存完成');
+    const tracksAch = ['turn', 'settle'].includes(last.kind);
+    const beforeBoard = tracksAch ? state().board : null;
     // Mirror independent roster edits outside swipe-bound message metadata.
     const rosterStore = Number.isInteger(op.rosterAt) ? (ctx.chatMetadata ?? ctx.chat[0]) : null;
     const hadRoster = rosterStore && Object.hasOwn(rosterStore, 'storyGridCoopOps');
@@ -225,7 +274,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     savingChats.set(chatId, new Promise(resolve => { release = resolve; }));
     try {
       if (rosterStore) rosterStore.storyGridCoopOps = [...(rosterStore.storyGridCoopOps ?? []), op];
-      append(anchor, op, true);
+      append(anchor, op, !op.corePatch);
       if (turn) writeMetadata(anchor, { turn });
       branchId = metadata(anchor).branchId;
       if (settlement) append(anchor, settlement, true);
@@ -238,11 +287,22 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         check(containsWrite(file, readback), rosterLocation ? '存档未写入本次角色维护操作' : '存档未写入本次棋盘操作');
       }
       saveDiagnostics.delete(chatId);
+      if (tracksAch && owner(context()) === chatId && anchor.swipe_id === swipe &&
+          metadata(anchor).branchId === branchId) {
+        const seen = notifiedSet(chatId);
+        const { events, keys } = diffAchievementEvents(beforeBoard, state().board, seen);
+        for (const k of keys) seen.add(k);
+        notifier.enqueue(events);
+      }
       return branchId;
     } catch (error) {
       unverified = Boolean(error?.unverified);
       const issue = { floor: index + 1, operation: last.kind, rolledBack: !unverified, message: error.message };
-      if (unverified && readback) queueCheck(chatId, readback, issue);
+      if (unverified && readback) {
+        queueCheck(chatId, readback, issue);
+        const queued = pendingChecks.get(chatId)?.at(-1);
+        if (tracksAch && queued) pendingNotify.set(queued, { chatId, anchor, swipe, branchId, beforeBoard });
+      }
       else saveDiagnostics.set(chatId, issue);
       if (!unverified) {
         if (rosterStore?.storyGridCoopOps?.some(row => row.id === op.id)) {
@@ -369,6 +429,55 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       report(e);
     }
   }
+  function chooseSpecial(special, mode = 'default') {
+    try {
+      check(!manualRequest && !savingChats.has(owner(context())) && !generating && settings().enabled, '请等待当前操作完成');
+      const { board, staleSettlement } = state();
+      check(!staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
+      check(!board?.pendingRoutes, '请先完成本楼的行动推演');
+      const current = board?.achievements?.special;
+      check(current && current.id === special.id && current.actionPrompt === special.actionPrompt,
+        '该特殊行动已变化，请重新选择');
+      const edit = mode === 'edit' || (mode === 'default' && settings().actionMode === 'draft');
+      fillRoute({ id: 'special:' + current.id, actionPrompt: current.actionPrompt }, edit, {
+        chatKey: owner(context()),
+        textarea: document.querySelector('#send_textarea'),
+        send: document.querySelector('#send_but'),
+        select: () => {
+          engine.selectAchievement(current.id, current.actionPrompt, { special: true, actionTitle: current.actionTitle });
+          scheduleChoices();
+        },
+        close: map.close,
+      });
+    } catch (e) {
+      report(e);
+    }
+  }
+  function useExperience(item, customPrompt) {
+    try {
+      check(!manualRequest && !savingChats.has(owner(context())) && !generating && settings().enabled, '请等待当前操作完成');
+      const { board, staleSettlement } = state();
+      check(!staleSettlement, '结算等待更新，请恢复原文或手动开启新副本');
+      check(!board?.pendingRoutes, '请先完成本楼的行动推演');
+      check(board?.status === 'active' && !board.standaloneCoop && findEarned(board, item?.id),
+        '该经历当前不可用，请重新打开路线图');
+      check(typeof customPrompt === 'string' && customPrompt.trim(), '请先填写如何使用该经历');
+      fillRoute({ id: 'exp:' + item.id, actionPrompt: customPrompt }, true, {
+        chatKey: owner(context()),
+        textarea: document.querySelector('#send_textarea'),
+        send: document.querySelector('#send_but'),
+        select: () => {
+          engine.selectAchievement(item.id, customPrompt, { special: false, name: item.name });
+          scheduleChoices();
+        },
+        close: map.close,
+      });
+      return true;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+  }
   function recommendKey() {
     const current = context(), { chat } = current, chatId = owner(current);
     const s = settings();
@@ -425,12 +534,39 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   function canResettle(chat, snapshot) {
     return typeof director.settleReply === 'function' && resettlementReply(chat, snapshot);
   }
-  function settlementCandidate(chat, snapshot) {
+  function pendingEndingTarget(chat, chatMetadata, snapshot) {
+    if (typeof director.settleReply !== 'function' || snapshot?.board?.status !== 'completed' ||
+        !snapshot.board.outcome?.score?.pending || snapshot.staleSettlement || snapshot.board.standaloneCoop ||
+        !Number.isInteger(snapshot.completedAt)) return null;
+    const index = snapshot.completedAt, reply = chat[index];
+    if (!usableReply(reply)) return null;
+    // Allow subsequent interlude affinity/roster ops while verifying the ending board itself is still pending.
+    const endSnap = replay(chat, index, chatMetadata);
+    if (endSnap.board?.id !== snapshot.board.id || endSnap.board?.status !== 'completed' ||
+        !endSnap.board.outcome?.score?.pending || endSnap.staleSettlement) return null;
+    const ops = metadata(reply).ops ?? [];
+    const latestRev = settlementBase(reply, endSnap.revision);
+    let cursor = latestRev, baseTurnId = null;
+    const seen = new Set();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const op = ops.find(row => row.id === cursor);
+      if (op?.kind === 'turn') { baseTurnId = op.id; break; }
+      cursor = op?.kind === 'settle' ? op.base : null;
+    }
+    if (!baseTurnId) return null;
+    const alreadySettled = ops.some(op => op.kind === 'settle' && !op.corePatch && (op.base === baseTurnId || op.id === latestRev));
+    const hasSubsequentOps = endSnap.revision !== snapshot.revision;
+    const useCorePatch = alreadySettled || hasSubsequentOps;
+    return { index, reply, baseTurnId, endRevision: endSnap.revision, alreadySettled, useCorePatch };
+  }
+  function settlementCandidate(chat, snapshot, chatMetadata = context().chatMetadata) {
     if (canResettle(chat, snapshot)) return 'stale';
     if (typeof director.settleReply === 'function' && usableReply(chat.at(-1))) {
       const turn = unsettledTurn(chat, snapshot);
       if (turn) return turn.postDisabled ? 'optional' : 'missing';
     }
+    if (pendingEndingTarget(chat, chatMetadata, snapshot)) return 'pendingEnding';
     return null;
   }
   function idleRetryKey(ctx, reply) {
@@ -463,16 +599,24 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       return { pending: !!idleFeedback?.pending, feedback: idleFeedback, idle: true, ...idleScope(snapshot),
         action: () => settleIdleHere(reply, idleFeedback) };
     }
-    const candidate = settlementCandidate(chat, snapshot);
+    const candidate = settlementCandidate(chat, snapshot, current.chatMetadata);
     if (!feedback?.pending && !candidate) return null;
-    const missing = candidate === 'missing' || candidate === 'optional' || feedback?.missing === true;
+    const pendingTarget = candidate === 'pendingEnding' ? pendingEndingTarget(chat, current.chatMetadata, snapshot) : null;
+    const targetIndex = pendingTarget ? pendingTarget.index : chat.length - 1;
+    const targetReply = pendingTarget ? pendingTarget.reply : reply;
+    const targetFeedback = targetReply === reply ? feedback
+      : (resettleFeedback?.chatId === chatId && resettleFeedback.reply === targetReply &&
+          (resettleFeedback.swipe ?? 0) === (targetReply?.swipe_id ?? 0) ? resettleFeedback : null);
+    const missing = candidate === 'missing' || candidate === 'optional' || candidate === 'pendingEnding' || targetFeedback?.missing === true;
     return {
-      action: () => resettleHere(reply),
-      pending: !!feedback?.pending || engine.settlingReply(reply) ||
+      action: () => resettleHere(targetReply, targetIndex),
+      pending: !!targetFeedback?.pending || engine.settlingReply(targetReply) ||
         (missing && (generating || savingChats.has(chatId))),
-      feedback,
+      feedback: targetFeedback,
+      targetIndex,
       planning: missing && !!snapshot.board?.pendingRoutes,
-      optional: candidate === 'optional',
+      pendingCore: Boolean(pendingTarget || snapshot.board?.outcome?.score?.pending),
+      optional: candidate === 'optional' || candidate === 'pendingEnding',
       missing,
     };
   }
@@ -548,6 +692,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           engine.reset();
           automaticSettlementFailure = resettleFeedback = null;
           recommendRevision++;
+          syncNotifiedBaseline(key);
         }
         render();
       }
@@ -582,17 +727,24 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     check(settings().enabled, '请先在设置中启用剧情棋盘');
     const initial = context(),
       chatId = owner(initial),
-      anchor = initial.chat.at(-1),
       snapshot = state(),
       { board, revision, canUndo, staleSettlement } = snapshot;
+    const resettle = kind === 'resettle';
+    const recovery = resettle && settlementCandidate(initial.chat, snapshot, initial.chatMetadata);
+    const pendingTarget = resettle && recovery === 'pendingEnding'
+      ? pendingEndingTarget(initial.chat, initial.chatMetadata, snapshot) : null;
+    const anchorIndex = pendingTarget ? pendingTarget.index
+      : (resettle && Number.isInteger(options?.targetIndex) ? options.targetIndex : initial.chat.length - 1);
+    const anchor = initial.chat[anchorIndex];
     const mode = coopTrigger(settings());
     const trigger = kind === 'coop' && options.type === 'trigger';
     const idle = kind === 'coopIdle';
     const autoTrigger = idle && autoBetweenChapters(settings());
     const skipAffinity = autoTrigger && !settings().coopIdleSettlement;
-    const resettle = kind === 'resettle';
-    const recovery = resettle && settlementCandidate(initial.chat, snapshot);
     check(anchor && initial.chatId, '请先打开含有消息的角色聊天');
+    if (resettle && Number.isInteger(options?.targetIndex) && recovery === 'pendingEnding') {
+      check(pendingTarget && pendingTarget.index === options.targetIndex, '结局楼已变化，请重新打开路线图');
+    }
     if (trigger) check(usableReply(anchor), '请等待角色回复后再手动触发羁绊事件');
     check(resettle ? recovery : kind === 'start' || !staleSettlement ||
       (kind === 'coopIdle' && canRepairIdle(initial.chat,snapshot)),
@@ -654,7 +806,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       (metadata(anchor).turn?.op?.id === revision || unsettledReply(initial.chat, snapshot));
     if (archive && board?.standaloneCoop) check(event.turnsPlayed > 0 || repairCoop, '请先发送消息开始演出');
     const usesInput = resettle || retry || archive || idle;
-    const user = usesInput && initial.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system);
+    const user = usesInput && initial.chat.slice(0, anchorIndex).findLast(m => m.is_user && !m.is_system);
     const turn = metadata(anchor).turn ?? metadata(user).receipt;
     const userText = user?.mes;
     if (kind === 'undo') check(canUndo, '没有可撤销的位移');
@@ -670,8 +822,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     if (usesInput) {
       check(usableReply(anchor), '需要当前楼完整正文');
       const stream = initial.streamingProcessor;
-      const partial = isPartial(initial, initial.chat.length - 1, anchor);
-      const interrupted = stream?.messageId === initial.chat.length - 1 &&
+      const partial = isPartial(initial, anchorIndex, anchor);
+      const interrupted = stream?.messageId === anchorIndex &&
         (stream.isStopped || stream.abortController?.signal?.aborted);
       check(interrupted || hasCompletedReply(initial, anchor, initial.chat.length - 1), '请等待本楼正文生成完成');
       if (interrupted || partial) {
@@ -856,16 +1008,19 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         check(
           !generating &&
             owner(now) === chatId &&
-            now.chat.at(-1) === anchor &&
+            (pendingTarget ? now.chat[anchorIndex] === anchor : now.chat.at(-1) === anchor) &&
             latest.revision === revision &&
             (!(idle || trigger || kind === 'start') || (mode === coopTrigger(settings()) && latest.rosterRevision === snapshot.rosterRevision)) &&
             (!(idle || trigger) || (usableReply(anchor) && anchor.mes === replyText)) &&
             (!autoTrigger || skipAffinity === !settings().coopIdleSettlement) &&
-            (resettle ? settlementCandidate(now.chat, latest) === recovery : kind === 'start' || !latest.staleSettlement ||
+            (resettle ? settlementCandidate(now.chat, latest, now.chatMetadata) === recovery &&
+              (!pendingTarget || (pendingEndingTarget(now.chat, now.chatMetadata, latest)?.index === anchorIndex &&
+                pendingEndingTarget(now.chat, now.chatMetadata, latest)?.endRevision === pendingTarget.endRevision))
+              : kind === 'start' || !latest.staleSettlement ||
               (kind === 'coopIdle' && canRepairIdle(now.chat,latest))) &&
             anchor.swipe_id === swipe && metadata(anchor).branchId === branch &&
             (!usesInput || (usableReply(anchor) && samePlayerAction(userText, user?.mes) &&
-              user === now.chat.slice(0, -1).findLast(m => m.is_user && !m.is_system))),
+              user === now.chat.slice(0, anchorIndex).findLast(m => m.is_user && !m.is_system))),
           '聊天或棋盘已改变，本次结果已放弃',
         );
         return now;
@@ -900,15 +1055,21 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         options?.progress?.(recovery !== 'stale' ? '正在补结算本楼…' : '正在按当前正文重新结算…');
         // An optional catch-up belongs to the reviewed version. Only an explicit
         // recheck selects a different display body and reopens a retrospective move.
-        const text = recovery === 'optional' ? settlementBody(anchor) ?? replyText : replyText;
-        op.base = unsettledTurn(initial.chat, snapshot)?.id ?? revision;
+        const text = (recovery === 'optional' || recovery === 'pendingEnding') ? settlementBody(anchor) ?? replyText : replyText;
+        // Overlay core-only patches onto the ending's own revision so original settlement data and later interlude ops stay intact.
+        op.base = pendingTarget
+          ? (pendingTarget.useCorePatch ? pendingTarget.endRevision : pendingTarget.baseTurnId)
+          : (unsettledTurn(initial.chat, snapshot)?.id ?? revision);
+        if (pendingTarget?.useCorePatch) op.corePatch = true;
         const resolved = await settleText({
-          chat: initial.chat, chatMetadata: initial.chatMetadata, index: initial.chat.length - 1, user, board, base: op.base, text,
+          chat: initial.chat, chatMetadata: initial.chatMetadata, index: anchorIndex, user, board, base: op.base, text,
           director, signal: controller.signal, current: confirmCurrent, recheck: recovery === 'stale',
           keepDecision: recovery !== 'stale', settings,
+          skipAffinity: Boolean(pendingTarget?.useCorePatch),
+          corePatch: Boolean(pendingTarget?.useCorePatch),
         });
         plannedId = resolved.triggerId;
-        applyAffinity(snapshot.coop, resolved.record.result.coopAffinity, initial.chat.length);
+        if (!pendingTarget?.useCorePatch) applyAffinity(snapshot.coop, resolved.record.result.coopAffinity, anchorIndex + 1);
         Object.assign(op, { kind: 'settle', text, ...resolved.record });
       }
       const now = confirmCurrent();
@@ -917,9 +1078,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       const profileOnly = op.action?.type === 'edit' && op.action.name === snapshot.coop.characters[op.action.id]?.name;
       const critical = kind === 'coopIdle' ? !!op.event || !options?.automatic || reachesCoopThreshold(snapshot.coop, op.affinity)
         : kind !== 'refresh' && !profileOnly;
-      const cacheUser = user && samePlayerAction(turn?.input, userText) && (retry || turn.op?.id === op.base) ? user : null;
+      const cacheUser = user && samePlayerAction(turn?.input, userText) && (retry || turn?.op?.id === op.base) ? user : null;
       try {
-        await persistRecord(now, anchor, now.chat.length - 1, op, cacheUser,
+        await persistRecord(now, anchor, anchorIndex, op, cacheUser,
           retry ? { ...skipped, op, prompt, promptFieldsClean: true } : null, settlement,
           shouldVerifySave(settings().saveVerification, critical, true));
       } catch (error) {
@@ -929,6 +1090,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (plannedId) await planAfterSettlement(anchor, (settlement ?? op).id, plannedId, controller.signal);
       if (manualRequest === controller && owner(context()) === chatId) {
         if (!generating) engine.reset();
+        if (historyAction) syncNotifiedBaseline(chatId);
         render();
         if (archive) {
           const current = state().board;
@@ -948,6 +1110,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     settlementStatus,
     actions: {
       choose,
+      useExperience,
       coop: coopAction,
       trustHistory,
       coopBusy: () => !!capsuleController,
@@ -1000,6 +1163,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         save: () => {
           context().saveSettingsDebounced();
           if (!settings().enabled) resetHost();
+          if (!settings().enabled || (!settings().achievementPopup && !settings().achievementProgressToast))
+            notifier.clear();
           const snapshot = state(), { board } = snapshot;
           if (judgeMode(settings()) === 'minimal' && !board?.pendingRoutes &&
               board?.nodes[board.currentNodeId]?.coop?.status !== 'active' &&
@@ -1088,10 +1253,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (owner(context()) === chatId) render();
     }
   }
-  async function resettleHere(reply) {
+  async function resettleHere(reply, targetIndex) {
     const current = context(), { chat } = current, chatId = owner(current);
-    const candidate = settlementCandidate(chat, state());
-    if (!candidate || chat.at(-1) !== reply || resettleFeedback?.pending || engine.settlingReply(reply) ||
+    const snap = state();
+    const candidate = settlementCandidate(chat, snap, current.chatMetadata);
+    const idx = candidate === 'pendingEnding' && Number.isInteger(targetIndex) ? targetIndex : chat.length - 1;
+    if (!candidate || chat[idx] !== reply || resettleFeedback?.pending || engine.settlingReply(reply) ||
         generating || savingChats.has(chatId)) return;
     const missing = candidate !== 'stale';
     const feedback = { chatId, reply, swipe: reply.swipe_id, text: reply.mes, pending: true, missing };
@@ -1100,7 +1267,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (resettleFeedback === feedback) render();
     };
     try {
-      await manual('resettle', { progress });
+      await manual('resettle', { progress, ...(candidate === 'pendingEnding' && { targetIndex: idx }) });
     } catch (error) {
       if (resettleFeedback === feedback) {
         if (error?.unverified) report(error);
@@ -1123,7 +1290,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const { board, revision, completedAt, staleSettlement } = snapshot;
     const recovery = settlementStatus(snapshot);
     const completedReply = Number.isInteger(completedAt) && chat[completedAt];
-    const targetIdx = recovery ? chat.length - 1 : board?.status === 'completed'
+    const targetIdx = recovery ? (recovery.targetIndex ?? chat.length - 1) : board?.status === 'completed'
       ? (completedReply && !completedReply.is_user && !completedReply.is_system ? completedAt : -1)
       : idx;
     const reply = chat[targetIdx];
@@ -1140,6 +1307,22 @@ export function mount({ context, director: substitute, connectionTest, loadModel
           if (owner(context()) !== chatId) return notice('聊天已切换，请重新选择路线');
           choose(edge, mode);
         },
+        chooseSpecial: (special, mode) => {
+          if (owner(context()) !== chatId) return notice('聊天已切换，请重新选择行动');
+          chooseSpecial(special, mode);
+        },
+        shouldAnimateEnding: b => {
+          if (!settings().achievementEndingAnim || !b?.outcome?.score || b.outcome.score.pending || b.endedEarly) return false;
+          const key = chatId + ':' + b.id + ':' + b.currentNodeId;
+          const now = Date.now();
+          const until = animatedEndings.get(key);
+          if (until !== undefined) return now < until;
+          animatedEndings.set(key, now + 1500);
+          return true;
+        },
+        markEndingAnimated: b => {
+          if (b) animatedEndings.set(chatId + ':' + b.id + ':' + b.currentNodeId, 0);
+        },
         coop: action => owner(context()) === chatId ? coopAction(action) : Promise.reject(new Error('聊天已切换，请重新打开面板')),
         openCoopEvent: () => map.open('coop', 'event'),
         actionMode: settings().actionMode,
@@ -1150,6 +1333,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         settlementStatus: recovery,
         start: map.start,
         selection: engine.selectedEdge(board, revision),
+        achievementSelection: engine.selectedAchievementMeta(board, revision),
         settling: engine.settling && targetIdx === idx,
         clearSelection: () => {
           engine.clearSelection();
@@ -1157,6 +1341,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         },
       },
     );
+    renderFloorBadges(chat, settings().enabled && !staleSettlement ? board : null, settings());
   }
   function entry() {
     const menu = document.querySelector('#extensionsMenu');
@@ -1182,6 +1367,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     }
   }
   globalThis.storyGridInterceptor = async (_chat, _size, _abort, type, dryRun = false) => {
+    const startChatId = owner(context());
     try {
       if (!dryRun && type !== 'quiet' && type !== 'dryRun') {
         cancelSkipped?.();
@@ -1201,7 +1387,54 @@ export function mount({ context, director: substitute, connectionTest, loadModel
               tail?.swipe_id !== swipe || !(tail?.is_user ? samePlayerAction(text, tail.mes) : sameSettlementText(text, tail?.mes))) return;
         }
       }
-      await engine.intercept(type, dryRun);
+      const outcome = await engine.intercept(type, dryRun);
+      if (outcome?.cancelled) {
+        _abort?.(true);
+        generating = false;
+        inject('');
+        engine.clearSelection();
+        const now = context();
+        if (owner(now) !== startChatId) return;
+        const box = document.querySelector('#send_textarea');
+        const cleanInput = playerAction(outcome.input);
+        const currentDraft = box?.value?.trim() ?? '';
+        const hasOtherDraft = Boolean(currentDraft && currentDraft !== cleanInput.trim());
+        const restoreDraft = () => {
+          if (box && !box.value?.trim()) {
+            box.value = cleanInput;
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+            box.focus?.();
+          }
+        };
+        const canRollback = !hasOtherDraft && now.chat.at(-1) === outcome.user && !metadata(outcome.user).receipt &&
+          recentSent?.chatId === startChatId && recentSent.message === outcome.user &&
+          typeof now.deleteLastMessage === 'function';
+        if (canRollback) {
+          recentSent = null;
+          // Restore the player's draft before deleting or saving so a save failure cannot lose it.
+          restoreDraft();
+          let rollbackFailed = false;
+          try {
+            await now.deleteLastMessage();
+            const saved = await save();
+            if (saved === false) rollbackFailed = true;
+          } catch {
+            rollbackFailed = true;
+          }
+          restoreDraft();
+          notice(rollbackFailed
+            ? '已取消改变走向并恢复原输入，但删除聊天消息保存失败，请检查聊天记录后再发送。'
+            : '已取消改变走向，原输入已放回输入框供改写。');
+        } else if (hasOtherDraft && now.chat.at(-1) === outcome.user && !metadata(outcome.user).receipt) {
+          notice('已取消改变走向。检测到输入框已有新草稿，已保留新草稿与上一条消息，你可以直接编辑或调整后再发送。');
+        } else if (now.chat.at(-1) === outcome.user && !metadata(outcome.user).receipt) {
+          notice('已取消改变走向，请直接编辑上一条消息后重新发送。');
+        } else {
+          restoreDraft();
+          notice('已取消改变走向，原输入已放回输入框供改写。');
+        }
+        scheduleChoices();
+      }
     } catch (e) {
       generating = false;
       engine.reset();
@@ -1213,7 +1446,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   const listen = (name, fn) => {
     if (events?.[name]) source.on(events[name], fn);
   };
+  listen('MESSAGE_SENT', index => {
+    const c = context(), msg = c.chat[Number(index)];
+    if (msg?.is_user) recentSent = { chatId: owner(c), message: msg };
+  });
   listen('MESSAGE_RECEIVED', async (i, type) => {
+    recentSent = null;
     if (type !== 'quiet' && type !== 'dryRun') {
       generating = false;
       recommendRevision++;
@@ -1261,6 +1499,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   });
   function resetHost(clearEdit = true) {
     if (clearEdit) edits.clear();
+    notifier.clear();
     optionalPlan?.abort();
     if (optionalPlan === capsuleController) capsuleController = null;
     optionalPlan = null;
@@ -1282,9 +1521,15 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   for (const name of ['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED'])
     listen(name, index => {
       if (name === 'CHAT_CHANGED') {
+        recentSent = null;
+        notifier.clear();
         const c = context(), key = owner(c);
         if (pendingChecks.get(key)?.some(row => row.confirmedMissing))
           reconcileMissing(key, [{ chat_metadata: c.chatMetadata ?? {} }, ...c.chat], true);
+        syncNotifiedBaseline(key);
+      } else if (name === 'MESSAGE_DELETED' || name === 'MESSAGE_SWIPED' || name === 'MESSAGE_SWIPE_DELETED') {
+        if (name === 'MESSAGE_DELETED') recentSent = null;
+        syncNotifiedBaseline();
       }
       if (name === 'MESSAGE_EDITED' || name === 'MESSAGE_SWIPE_DELETED') recommendRevision++;
       if (name === 'MESSAGE_EDITED') {
@@ -1316,7 +1561,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   listen('MESSAGE_UPDATED', index => {
     if (!edits.finish(index)) schedule();
   });
-  for (const name of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED'])
+  for (const name of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MORE_MESSAGES_LOADED'])
     listen(name, schedule);
   listen('GENERATION_STOPPED', () => {
     const c = context();
@@ -1337,9 +1582,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     schedule();
   });
   void syncPromptWorldbook(ctx).catch(report);
+  syncNotifiedBaseline(owner(ctx));
   entry();
   schedule();
-  return { map, engine, render, manual, choose };
+  return { map, engine, render, manual, choose, chooseSpecial, useExperience };
 }
 if (globalThis.SillyTavern?.getContext)
   mount({ context: () => globalThis.SillyTavern.getContext() });
