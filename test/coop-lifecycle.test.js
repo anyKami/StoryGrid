@@ -2486,6 +2486,100 @@ for (const action of ['切换回复','企划写盘失败','直接发下一楼'])
   assert.equal(h.state().board.nodes.watch.recap,'塔上重逢');
 });
 
+for (const first of ['成功','企划失败','写盘失败','主动中断','暂缓','在途切换','未选人']) {
+  test('新同文 Swipe 复用时机判断，独立准备企划 · ' + first, async t => {
+    let id, decisions=0, judgments=0, plans=0, release, signal;
+    const director=createDirector(()=>h.ctx,()=>h.ctx.extensionSettings.storyGrid,
+      async (_ctx,_settings,prompt,_unused,s)=>{
+        if(!prompt.includes('【Coop 事件胶囊】')){
+          judgments++;
+          assert.match(prompt,/【羁绊事件时机】/);
+          return {flags:[],recap:'塔上重逢',triggerId:first==='未选人'?null:id,
+            coopAffinity:[{id,delta:1,reason:'相遇'}]};
+        }
+        plans++;
+        if(plans===1 && first==='企划失败') throw Error('超时');
+        if(plans===1 && ['主动中断','在途切换'].includes(first)){
+          signal=s;
+          return new Promise(resolve=>{release=resolve;});
+        }
+        return capsule('修灯'+plans);
+      });
+    const h=setup(t,{...director,start:async()=>fixture(),decide:async()=>{decisions++;return advance();}});
+    id=await h.add('菲碧',29);
+    h.ctx.extensionSettings.storyGrid.coopTrigger='always';
+    await h.app.manual('start',{});
+    const text='菲碧在塔上迎接我。';
+    const msg={mes:text,swipe_id:0,swipe_info:[{},{}],swipes:[text,text]};
+    const user={is_user:true,mes:'进塔'};
+    h.ctx.saveChat=async()=>!(first==='写盘失败' && msg.swipe_id===0 &&
+      metadata(msg).ops?.at(-1)?.kind==='coopStart');
+    h.ctx.chat.push(user);
+    await h.app.engine.intercept('normal');
+    h.ctx.chat.push(msg);
+    await h.events.received(2,'normal');
+    await tick();
+    if(first==='主动中断'){
+      h.app.map.open();
+      [...document.body.descendants()].find(el=>el.textContent==='中断生成').click();
+      assert.ok(signal.aborted);
+      release(capsule());
+      await tick();
+    }
+    if(first==='暂缓') await h.app.manual('coop',{type:'dismiss',id});
+    const original=structuredClone(metadata(msg));
+    const cached=metadata(user).postCache;
+    assert.equal(cached.id,original.ops[1].id);
+    assert.equal(cached.event,undefined);
+    assert.equal(h.state().coop.characters[id].affinity,30);
+    assert.equal(plans,first==='未选人'?0:1);
+    assert.equal(currentEvent(h)?.characterId,first==='成功'?id:undefined);
+    assert.deepEqual(h.state().cooldownIds,first==='暂缓'?[id]:undefined);
+    function select(i){
+      msg.swipe_id=i;
+      msg.extra=structuredClone(msg.swipe_info[i].extra ?? {});
+      h.events.swipe();
+    }
+    select(1);
+    await h.app.engine.intercept('swipe');
+    await h.events.received(2,'swipe');
+    await tick();
+    if(first==='在途切换'){
+      assert.ok(signal.aborted);
+      release(capsule('迟到'));
+      await tick();
+    }
+    const [turn,settle,start]=metadata(msg).ops;
+    assert.notEqual(metadata(msg).branchId,original.branchId);
+    assert.equal(turn.id,cached.base);
+    assert.notEqual(settle.id,cached.id);
+    assert.equal(settle.settlementKey,cached.settlementKey);
+    assert.deepEqual(settle.result,cached.result);
+    assert.equal(h.state().coop.characters[id].affinity,30);
+    assert.equal(h.state().cooldownIds,undefined);
+    const counts={decisions:1,judgments:1,plans:first==='未选人'?0:2};
+    assert.deepEqual({decisions,judgments,plans},counts);
+    if(first==='未选人') assert.equal(start,undefined);
+    else {
+      assert.equal(start.kind,'coopStart');
+      assert.equal(start.base,settle.id);
+      assert.notEqual(start.id,original.ops[2]?.id);
+      assert.equal(start.event.slot.capsule.title,'修灯2');
+      assert.equal(currentEvent(h).characterId,id);
+      assert.equal(currentEvent(h).turnsPlayed,0);
+    }
+    select(0);
+    await tick();
+    assert.deepEqual(metadata(msg),original);
+    assert.equal(currentEvent(h)?.characterId,first==='成功'?id:undefined);
+    assert.deepEqual(h.state().cooldownIds,first==='暂缓'?[id]:undefined);
+    select(1);
+    await tick();
+    assert.equal(currentEvent(h)?.characterId,first==='未选人'?undefined:id);
+    assert.deepEqual({decisions,judgments,plans},counts);
+  });
+}
+
 test('同楼暂缓只在操作所属 Swipe 生效',async t=>{
   const h=setup(t,{prepareCoopCapsule:async()=>capsule()});
   const id=await h.add('菲碧');

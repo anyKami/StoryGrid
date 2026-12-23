@@ -131,12 +131,12 @@ function pruneSettlementCaches(chat, currentUser) {
     if (!user) continue;
     const cache = metadata(user).postCache;
     if (!cache?.id || !cache.base || !cache.result || typeof cache.text !== 'string' ||
-        Object.keys(cache).some(key => !['id','base','text','result','settlementKey','revisedDecision','event'].includes(key))) continue;
+        Object.keys(cache).some(key => !['id','base','text','result','settlementKey','revisedDecision','event','triggerId'].includes(key))) continue;
     const ops = metadata(message).ops;
     if (!Array.isArray(ops)) continue;
     const op = ops.find(o => o?.kind === 'settle' && o.id === cache.id);
     if (!op || op.base !== cache.base || op.text !== cache.text || op.settlementKey !== cache.settlementKey ||
-        JSON.stringify(op.result) !== JSON.stringify(cache.result) ||
+        op.triggerId !== cache.triggerId || JSON.stringify(op.result) !== JSON.stringify(cache.result) ||
         JSON.stringify(op.event) !== JSON.stringify(cache.event) ||
         JSON.stringify(op.revisedDecision) !== JSON.stringify(cache.revisedDecision)) continue;
     for (const extra of [user.extra, user.swipe_info?.[user.swipe_id]?.extra]) {
@@ -153,10 +153,11 @@ function pruneSettlementCaches(chat, currentUser) {
 
 // The cache and its settlement belong to one save, including when a swipe
 // changes during verification. Never revert a newer cache or unrelated fields.
-export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey, event }, chat = []) {
+export function cacheSettlement(user, { id, base, text, result, revisedDecision, settlementKey, event, triggerId }, chat = []) {
   const previous = metadata(user).postCache;
   const swipe = user.swipe_id;
-  writeMetadata(user, { postCache: { id, base, text, result, settlementKey, ...(event && { event }), ...(revisedDecision && { revisedDecision }) } });
+  writeMetadata(user, { postCache: { id, base, text, result, settlementKey, ...(triggerId && { triggerId }),
+    ...(event && { event }), ...(revisedDecision && { revisedDecision }) } });
   const removed = pruneSettlementCaches(chat, user);
   return () => {
     for (const [record, cache] of removed) record.postCache ??= cache;

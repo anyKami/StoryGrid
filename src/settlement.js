@@ -99,7 +99,7 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
     playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, autoTrigger,
     ...(snapshot.cooldownIds && { cooldownIds: snapshot.cooldownIds }), ...(archiveConfirmed && { archiveConfirmed }),
   });
-  const { triggerId, ...facts } = raw;
+  const { triggerId = cache?.triggerId, ...facts } = raw;
   const result = withPlayerResponse(facts, board, player, revisedDecision ? {decision:revisedDecision} : turn);
   const ready = applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
   const settled = settleBoard(board, result);
@@ -108,8 +108,11 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const record = { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };
   if (autoTrigger && autoInChapter(settings(), settled)) {
     if (cache?.event) record.event = cache.event;
-    else if (!snapshot.cooldownIds?.includes(triggerId) && ready.pendingQueue.includes(triggerId))
+    else if (!snapshot.cooldownIds?.includes(triggerId) && ready.pendingQueue.includes(triggerId)) {
+      // A new swipe may reuse the timing verdict. Its plan belongs to its own coopStart.
+      record.triggerId = triggerId;
       return { archived, record, triggerId };
+    }
   }
   return { archived, record };
 }

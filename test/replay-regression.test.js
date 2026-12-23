@@ -214,13 +214,15 @@ test('只清理可核实的旧结算副本，保留其他 Swipe、孤立缓存�
   const chat=[];
   const record = (id, text) => ({id,kind:'settle',base:'turn'+id,text,
     result:{flags:[],recap:text},settlementKey:'roster'});
-  for (const id of ['exact','missing','different','otherSwipe']) {
+  for (const id of ['exact','missing','different','otherSwipe','differentTrigger']) {
     const user={is_user:true,mes:'行动',swipe_id:0,swipes:['行动','备选'],swipe_info:[{},{}]};
     const reply={mes:'答复',swipe_id:0,swipes:['答复','备用答复'],swipe_info:[{},{}]};
     chat.push(user,reply);
     const op=record(id,reply.mes);
+    if (id==='exact' || id==='differentTrigger') op.triggerId='phoebe';
     cacheSettlement(user,op);
     if (id==='missing') continue;
+    if (id==='differentTrigger') op.triggerId='kate';
     if (id==='different') op.result.recap='另一份裁决';
     if (id==='otherSwipe') reply.swipe_id=1;
     append(reply,op);
