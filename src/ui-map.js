@@ -7,6 +7,8 @@ import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice, replyDetails } from './dom.js';
 import { chapterSummary, chapterCarryOver, outcomeBadge, settlementNotice, settlementProgress } from './ui-choices.js';
 import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
+import { groupedEarned } from './ui-achievements.js';
+import { sourceId, visibleItems } from './achievements.js';
 
 const states = {
   fog: '迷雾',
@@ -764,6 +766,12 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       card.setAttribute('aria-label', label);
       card.title = label;
       card.append(el('span', 'node-icon', p.icon));
+      if (!overview && b.achievements?.log?.length && ['current', 'completed'].includes(n.status) &&
+          b.achievements.log.some(r => r.node === n.id && (r.level === 2 || r.effect))) {
+        const medal = el('span', 'node-medal', '🏅');
+        medal.setAttribute('aria-hidden', 'true');
+        card.append(medal);
+      }
       if (!overview) {
         card.setAttribute('aria-controls', 'sg-node-intel');
         if (role !== 'token' || n.coop || (showFogTitles && n.status === 'fog'))
@@ -852,6 +860,24 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       box.append(info);
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
+    if (n.type === 'ending' && n.status !== 'missed' && visibleEnding(b, n) &&
+        settings().achievementView === 'hints' && b.achievements?.items.some(i => i.end === n.id)) {
+      const endRows = b.achievements.items.filter(i => i.end === n.id);
+      const hintBox = el('section', 'ach-hint-box');
+      hintBox.append(el('strong', null, '本终点关键目标'));
+      const currentLayer = b.nodes[b.currentNodeId].layer;
+      if (b.status === 'active' && n.layer - currentLayer <= 2) {
+        const ready = endRows[0]?.level === 2;
+        hintBox.append(el('small', 'ach-hint-state', ready ? '蓄势待发' : '尚缺关键'));
+      }
+      const ul = el('ul');
+      for (const row of endRows) {
+        const icon = row.level === 2 ? '●' : row.level === 1 ? '◐' : '○';
+        ul.append(el('li', null, `${icon} ${row.max === 40 ? '[核心] ' : ''}${row.name}`));
+      }
+      hintBox.append(ul);
+      box.append(hintBox);
+    }
     const access = staleSettlement ? [] : routes(b).filter((e) => e.to === n.id);
     const displayedChat = actions.chatKey?.();
     const actionLabel = settings().actionMode === 'draft' ? '填入此路线草稿' : '从此路线出发';
@@ -909,7 +935,96 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     body.append(box);
   }
-  let outlineView;
+  let outlineView, achievementsView, pillFlashTimer;
+  function flashPill() {
+    pill.dataset.flash = 'true';
+    clearTimeout(pillFlashTimer);
+    pillFlashTimer = setTimeout(() => { delete pill.dataset.flash; }, 1500);
+  }
+  function achievementsPanel(board, revision, editable, chat) {
+    const panel = el('details', 'achievements-panel');
+    panel.open = Boolean(achievementsView?.panel.open);
+    const view = { panel, revision, boardId: board.id, editing: 0 };
+    achievementsView = view;
+    const list = groupedEarned(board);
+    panel.append(el('summary', null, `本章成就 · 已得 ${list.length} 项`));
+    if (list.length) {
+      for (const { item, effects } of list) {
+        const row = el('div', 'ach-row');
+        const head = el('div', 'ach-row-head');
+        head.append(el('span', null, (item.bonus ? '✦ ' : item.max === 40 ? '👑 ' : '🏅 ') + item.name));
+        const toggle = button('查看 / 使用', () => {
+          const existing = Array.from(row.children).find(c => c.className === 'sg-ach-detail');
+          if (existing) {
+            if (existing.dataset.editing === 'true') view.editing = Math.max(0, view.editing - 1);
+            existing.remove();
+            return;
+          }
+          const detail = el('div', 'ach-detail');
+          detail.append(el('p', null, '获得依据：' + (item.reason || '已达成')));
+          if (effects.length) {
+            for (const u of effects) {
+              detail.append(el('small', null, `第 ${u.floor} 楼生效：${u.reason}` + (u.waived ? `（免除：${u.waived}）` : '')));
+            }
+          }
+          if (editable && board.status === 'active' && actions.useExperience) {
+            const input = field('如何利用这项经历？', 'textarea', '');
+            detail.dataset.editing = 'true';
+            view.editing++;
+            const apply = button('填入输入框', () => {
+              if (actions.chatKey?.() !== chat) return notice('聊天已切换，请重新打开路线图');
+              const prompt = input.control.value.trim();
+              if (!prompt) return notice('请先写下你想如何使用这项经历');
+              if (actions.useExperience(item, prompt)) {
+                detail.dataset.editing = 'false';
+                view.editing = Math.max(0, view.editing - 1);
+                detail.remove();
+              }
+            });
+            const closeBtn = button('收起', () => {
+              if (detail.dataset.editing === 'true') {
+                detail.dataset.editing = 'false';
+                view.editing = Math.max(0, view.editing - 1);
+              }
+              detail.remove();
+            }, 'text-button');
+            detail.append(input.wrap, apply, closeBtn);
+          }
+          row.append(detail);
+        }, 'text-button');
+        head.append(toggle);
+        row.append(head);
+        panel.append(row);
+      }
+    } else {
+      panel.append(el('small', null, '本章尚未获得完整成就，自由行动或推进剧情即可触发。'));
+    }
+    const vis = visibleItems(board);
+    if (settings().achievementView === 'hints') {
+      const endIds = [...new Set(vis.map(i => i.end))];
+      const currentLayer = board.nodes[board.currentNodeId].layer;
+      for (const endId of endIds) {
+        const node = board.nodes[endId];
+        if (!node) continue;
+        const rows = vis.filter(i => i.end === endId);
+        const group = el('div', 'ach-hint-box');
+        const label = presentation(board, node).title;
+        const near = board.status === 'active' && node.layer - currentLayer <= 2;
+        group.append(el('strong', null, label + (near ? (rows[0]?.level === 2 ? ' · 蓄势待发' : ' · 尚缺关键') : '')));
+        const ul = el('ul');
+        for (const r of rows) {
+          const icon = r.level === 2 ? '●' : r.level === 1 ? '◐' : '○';
+          ul.append(el('li', null, `${icon} ${r.max === 40 ? '[核心] ' : ''}${r.name}`));
+        }
+        group.append(ul);
+        panel.append(group);
+      }
+    } else {
+      const started = new Set(vis.filter(i => i.level === 1).map(i => sourceId(i))).size;
+      if (started) panel.append(el('small', null, `已有 ${started} 项未知目标露出眉目。`));
+    }
+    return panel;
+  }
   function outlinePanel(board, revision, editable, chat) {
     const panel = el('details', 'outline');
     panel.open = Boolean(outlineView?.panel.open);
@@ -983,6 +1098,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const chatChanged = lastChat !== chat;
     if (chatChanged || outlineView?.boardId !== b?.id || tab !== 'map' || showingChapter || !modal.open)
       outlineView = null;
+    if (chatChanged || achievementsView?.boardId !== b?.id || tab !== 'map' || showingChapter || !modal.open)
+      achievementsView = null;
     lastChat = chat;
     if (chatChanged) {
       cancelRecommendation();
@@ -1091,6 +1208,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     // Keep the live inputs (including IME composition) only on the same playable revision.
     if (!userAction && outlineView?.editing && outlineView.panel.isConnected &&
         outlineView.revision === snapshot.revision && !paused && !staleSettlement && !recovery?.pending) return;
+    if (!userAction && achievementsView?.editing && achievementsView.panel.isConnected &&
+        achievementsView.revision === snapshot.revision && !paused && !staleSettlement && !recovery?.pending) return;
     if (!userAction && !chatChanged && tab === 'coop' &&
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
       for (let ancestor = document.activeElement; ancestor; ancestor = ancestor.parentNode) {
@@ -1202,6 +1321,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     body.append(el('p', 'premise', b.premise));
     if (b.chapterPlan && b.status === 'active')
       body.append(outlinePanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
+    if (b.achievements && !b.standaloneCoop)
+      body.append(achievementsPanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
     if (b.status === 'completed' && !staleSettlement && !recovery?.pending) {
       const { endingTitle, tone, summary, aftermath } = chapterSummary(b, true);
       const card = el('section', 'settled');
@@ -1235,6 +1356,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     open,
     close,
     start,
+    flashPill,
     cancelPending() {
       const view = chapterView;
       cancelRecommendation();

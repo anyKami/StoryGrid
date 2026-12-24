@@ -91,7 +91,8 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
   );
   const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => visibleEnding(b, n));
   const outcome = b.status === 'completed' ? b.outcome : null;
-  const tone = outcome && getOutcomeMeta(outcome.tone);
+  const pendingScore = Boolean(outcome?.score?.pending);
+  const tone = outcome && !pendingScore ? getOutcomeMeta(outcome.tone) : null;
   const [states, costs] = historyForProse(b, n, outcome);
   // Keep player-authored genre rules, notes and templates available to the host's macro engine.
   return [
@@ -123,14 +124,20 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
     b.standaloneCoop && '这是独立羁绊事件。从当前对话自然切入，按本轮计划演出，不能推进原副本路线或替玩家决定。进入事件前的正文不算已演轮次。',
     ...coopGuidance(n, preferences),
+    b.achievements?.activeEffect && '本轮过往经历带来的实际帮助（融入正文，不提系统）：' + inertModelText(b.achievements.activeEffect.reason) +
+      (b.achievements.activeEffect.waived ? '。以下原代价已免除，不得再次发生：' + inertModelText(b.achievements.activeEffect.waived) : ''),
     n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),
     '前情摘录仅供承接，省略不代表失效，不逐项复述。',
     '已获得的状态与线索：' + states,
     '已背负的未解代价：' + costs,
-    ...(tone ? [
+    ...(outcome && (tone || pendingScore) ? [
       '【本章终局定调与必兑现因果】',
-      '结局成色：' + tone.join(' ') + ' —— ' + inertModelText(outcome.summary),
-      '按本次裁决写实际结果。若旧目标或终点预告与之冲突，以裁决为准，不擅自扭转成败。以下前情因果必须在本楼终局冲突、对话或结果中正面兑现，严禁一笔带过或无视：',
+      pendingScore
+        ? '结局成色：待核对（核心目标尚未确认，请按已发生的事实与必兑现因果中性收束，严禁提前宣布完满或彻底失败） —— ' + inertModelText(outcome.summary)
+        : '结局成色：' + tone.join(' ') + (outcome.score ? '（程序已核定，总分 ' + outcome.score.total + '/100，核心状态 ' + outcome.score.core + '）' : '') + ' —— ' + inertModelText(outcome.summary),
+      outcome.score?.reason && '核心目标的实际情况：' + inertModelText(outcome.score.reason),
+      outcome.score?.core === 'failed' && '核心目标已明确不可逆地失败：必须写出失败后果，可保留已取得的局部收获，严禁改写为达成或强行圆满。',
+      '按本次裁决写实际结果。若局势摘要、旧目标或终点预告与上述最终定调/核心现状冲突，必须严格以最终定调和核心现状为准，严禁擅自扭转成败。以下前情因果必须在本楼终局冲突、对话或结果中正面兑现，严禁一笔带过或无视：',
       ...outcome.payoffs.map((item, i) => (i + 1) + '、' + inertModelText(item)),
       outcome.aftermath && '留给下一章的余波与钩子：' + inertModelText(outcome.aftermath),
     ] : []),

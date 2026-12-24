@@ -346,6 +346,11 @@ export const SAVE_VERIFICATION = {
   light: '轻量模式',
 };
 
+export const ACHIEVEMENT_VIEWS = {
+  immersive: '沉浸模式（默认，仅显示已得与笼统进展）',
+  hints: '提示模式（显示公开/已解锁终点目标名与三态图标）',
+};
+
 export function shouldVerifySave(mode, critical, strict) {
   return mode !== 'light' && Boolean(critical || (mode === 'strict' && strict));
 }
@@ -356,6 +361,12 @@ export const DEFAULTS = {
   showFogTitles: false,
   floatingMap: true,
   hideFloatingPill: false,
+  achievementView: 'immersive',
+  achievementPopup: true,
+  achievementProgressToast: true,
+  achievementFloorBadges: true,
+  achievementSound: false,
+  achievementEndingAnim: true,
   actionMode: 'draft',
   judgeMode: 'smart',
   postTurn: true,

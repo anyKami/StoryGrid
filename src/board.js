@@ -268,7 +268,7 @@ export function prepareBoard(input) {
       'genre',
       'maxPerLayer',
     ],
-    ['status', 'replanCount', 'genreRule', 'adultMode', 'sideStory', 'chapterPlan'],
+    ['status', 'replanCount', 'genreRule', 'adultMode', 'sideStory', 'chapterPlan', 'achievements'],
   );
   check(Object.hasOwn(GENRES, raw.genre), '故事类型无效');
   if ('sideStory' in raw) check(typeof raw.sideStory === 'boolean' && GENRES[raw.genre].sideStoryDefault &&

@@ -29,6 +29,8 @@ import {
 
 import { actGuides, actRanges, reconcileScene, reviseFuture, writeActs } from './chapter-plan.js';
 
+import { applyAchievements, itemCount, sourceId, visibleItems, useAchievement } from './achievements.js';
+
 const requiredDecision = ['route', 'audit', 'flags', 'details', 'choices'];
 const routeFields = {
   stay: [],
@@ -40,7 +42,7 @@ const routeFields = {
 };
 // Keep known control fields for route-specific validation (e.g. stay cannot move).
 const optionalDecision = [...new Set(Object.values(routeFields).flat())];
-const decisionFields = [...requiredDecision, ...optionalDecision, 'planUpdates'];
+const decisionFields = [...requiredDecision, ...optionalDecision, 'planUpdates', 'achievements', 'usedAchievementId'];
 const coopSettlementFields = ['coopAffinity', 'coopEvent', 'coopPlayerResponded'];
 const affinityFields = ['id', 'delta', 'reason'];
 const eventRequired = ['progressed', 'completed'];
@@ -232,7 +234,7 @@ function insertWildcard(b, r, fromHistory) {
 }
 function replaceFuture(b, r) {
   const part = r.replacement;
-  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts']);
+  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts', 'achievements']);
   anchors(part.anchors);
   check(Array.isArray(part.nodes) && part.nodes.length && Array.isArray(part.edges), '重绘片段无效');
   check(!r.details.length && !r.choices.length, '重绘内容应写入新的分岔');
@@ -291,6 +293,46 @@ function replaceFuture(b, r) {
   }
   b.anchors = part.anchors;
   b.endingNodeIds = part.endingNodeIds;
+  if (b.achievements) {
+    const book = b.achievements;
+    const incoming = part.achievements?.items ?? [];
+    if (incoming.length) {
+      check(Array.isArray(incoming), '重绘评分表格式无效');
+      const endSet = new Set(part.endingNodeIds);
+      const count = itemCount({ nodes: b.nodes, endingNodeIds: part.endingNodeIds });
+      const prevById = new Map(book.items.map(i => [i.id, i]));
+      const prevBySource = new Map();
+      for (const item of book.items) {
+        if (item.level <= 0) continue;
+        const key = sourceId(item);
+        const cur = prevBySource.get(key);
+        if (!cur || item.level > cur.level) prevBySource.set(key, item);
+      }
+      const grouped = new Map();
+      for (const item of incoming) {
+        check(endSet.has(item?.end) && string(item.name) && string(item.goal), '重绘评分项无效');
+        const list = grouped.get(item.end) ?? [];
+        list.push(item);
+        grouped.set(item.end, list);
+      }
+      for (const [end, list] of grouped) {
+        check(list.length === count, '重绘评分项数量不符');
+        const usedOrigins = new Set();
+        for (const [i, item] of list.entries()) {
+          const expectedMax = i ? 60 / (count - 1) : 40;
+          check(item.id === end + '.' + (i + 1) && item.max === expectedMax && [0, 1, 2].includes(item.level), '重绘评分项权重或编号无效');
+          if (item.level > 0) {
+            const origin = item.inherited;
+            const prev = (origin && prevBySource.get(origin)) ?? prevById.get(item.id);
+            check(prev && prev.level >= item.level && origin && !usedOrigins.has(origin), '重绘评分项继承进度无效');
+            usedOrigins.add(origin);
+          }
+        }
+      }
+    }
+    book.items = book.items.filter(item => item.level > 0).concat(incoming);
+    delete book.special;
+  }
   b.replanCount++;
   const anchorText = (key) => b.anchors.find((a) => a.id === key).description;
   Object.assign(current, {
@@ -438,7 +480,7 @@ export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'currentScene', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
+  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'achievements', 'currentScene', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
   if (typeof r.remainingAftermath !== 'string') delete r.remainingAftermath;
   for (const key of flagLists) {
     if (!(key in r)) continue;
@@ -475,10 +517,14 @@ export function eventFacts(result) {
   const { resolvedFlagIds, ...facts } = result;
   return { ...facts, flags: [] };
 }
-export function settleBoard(before, result) {
+export function settleBoard(before, result, floor = 0, { corePatch = false } = {}) {
   check(['active', 'completed'].includes(before?.status), '没有可结算的副本');
   const r = cleanSettlement(before.standaloneCoop ? eventFacts(result) : result);
   const b = structuredClone(before);
+  if (corePatch && b.status === 'completed') {
+    applyAchievements(b, r.achievements, floor, { settlement: true });
+    return b;
+  }
   const current = b.nodes[b.currentNodeId];
   const { near, seen } = applyUpdates(b, current, r, false);
   if (b.pendingRoutes) {
@@ -513,13 +559,14 @@ export function settleBoard(before, result) {
   }
   current.recap = r.recap;
   settleCoop(b, current, r);
+  applyAchievements(b, r.achievements, floor, { settlement: true, eligible: new Set(visibleItems(before).map(i => i.id)) });
   return b;
 }
-export function transition(before, decision, { fromHistory = false, deferExits = false } = {}) {
+export function transition(before, decision, { fromHistory = false, deferExits = false, floor = 0, preTurn = false } = {}) {
   check(before?.status === 'active', '本章已结束');
   const r = cleanDecision(decision);
   check(typeof r.route === 'string' && Object.hasOwn(routeFields, r.route), '未知路由');
-  fields(r, requiredDecision, [...routeFields[r.route], 'planUpdates']);
+  fields(r, requiredDecision, [...routeFields[r.route], 'planUpdates', 'achievements', 'usedAchievementId']);
   fields(r.audit, auditFields, [], 'audit');
   check(
     Object.values(r.audit).every((v) => typeof v === 'boolean'),
@@ -538,11 +585,15 @@ export function transition(before, decision, { fromHistory = false, deferExits =
     );
   const b = structuredClone(before),
     old = b.nodes[b.currentNodeId];
+  if (b.achievements) delete b.achievements.activeEffect;
   if (coopInProgress(old)) check(r.route === 'stay', '羁绊演出完成前须留在本格');
   // Leaving the scene supersedes any unfinished writing for its exits.
   if (r.route !== 'stay') delete b.pendingRoutes;
   const options = routes(b, fromHistory);
   const accessible = reachable(b, b.currentNodeId, true, fromHistory);
+  const award = () => applyAchievements(b, r.achievements, floor, { route: r.route,
+    usedAchievementId: r.usedAchievementId, preTurn,
+    eligible: r.route === 'replan' ? undefined : new Set(visibleItems(before).map(i => i.id)) });
   mergeFlags(b, r.flags);
   if (r.route === 'stay') {
     check(
@@ -552,6 +603,8 @@ export function transition(before, decision, { fromHistory = false, deferExits =
         !r.choices.length,
       '留在格内只允许更新标记',
     );
+    useAchievement(b, r, floor);
+    award();
     return b;
   }
   let key = old.id,
@@ -573,7 +626,9 @@ export function transition(before, decision, { fromHistory = false, deferExits =
     }
     if (r.route === 'wildcard') key = insertWildcard(b, r, fromHistory);
     if (r.route === 'replan') {
+      useAchievement(b, r, floor);
       replaceFuture(b, r);
+      award();
       validateBoardGraph(b);
       check(routes(b).length, '重绘后没有可选出口');
       return b;
@@ -589,7 +644,8 @@ export function transition(before, decision, { fromHistory = false, deferExits =
     b.walkedEdges ??= [];
     const traversed = selected ?? outgoing(b, old.id).findLast((e) => e.to === key);
     if (traversed) b.walkedEdges.push(traversed.id);
-    settle(b, old, target, selected, r);
+    const waived = useAchievement(b, r, floor, selected, target);
+    settle(b, old, target, waived ? undefined : selected, r);
   }
   if (deferExits) {
     const target = before.nodes[key];
@@ -604,6 +660,8 @@ export function transition(before, decision, { fromHistory = false, deferExits =
   reviseFuture(b, r.planUpdates, before);
   validateBoardGraph(b);
   check(b.status === 'completed' || coopInProgress(b.nodes[key]) || routes(b).length, '当前格没有可选出口');
+  if (r.route === 'refresh' && b.achievements) delete b.achievements.special;
   if (deferExits) b.pendingRoutes = true;
+  award();
   return b;
 }

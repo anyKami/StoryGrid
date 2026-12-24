@@ -1,5 +1,5 @@
 import {
-  DEFAULTS, JUDGE_MODES, judgeMode, CHECK_COLORS, SAVE_VERIFICATION, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
+  DEFAULTS, JUDGE_MODES, judgeMode, CHECK_COLORS, SAVE_VERIFICATION, ACHIEVEMENT_VIEWS, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -487,6 +487,13 @@ export function renderSettings(container, s, actions, active = '常规') {
   add(display, 'floatingMap', '显示悬浮路线图', 'checkbox');
   add(display, 'hideFloatingPill', '隐藏悬浮按钮', 'checkbox');
   add(display, 'checkColor', '勾选框选中底色', 'select', { items: CHECK_COLORS });
+  add(display, 'achievementView', '成就查看模式', 'select', { items: ACHIEVEMENT_VIEWS });
+  display.append(el('small', null, '沉浸模式只展示已获经历与笼统进展。提示模式会在公开或已解锁终点显示目标名称、核心标识与三态图标，不透露分值、攻略或未揭晓内容。'));
+  add(display, 'achievementPopup', '成就达成弹窗', 'checkbox');
+  add(display, 'achievementProgressToast', '部分进度微提示', 'checkbox');
+  add(display, 'achievementFloorBadges', 'AI 楼层迷你勋章', 'checkbox');
+  add(display, 'achievementSound', '成就达成音效', 'checkbox');
+  add(display, 'achievementEndingAnim', '首次结章结算动画', 'checkbox');
 
   const tabs = el('div', 'settings-tabs');
   tabs.setAttribute('role', 'group');

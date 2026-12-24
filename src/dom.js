@@ -76,3 +76,24 @@ export function judgeError(error, signal) {
     (document.querySelector('#sg-board-modal[open]') ?? document.body).append(box);
   });
 }
+export function confirmDialog({ title, message, confirmText = '确认', cancelText = '取消', signal }) {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const box = el('div', 'recovery');
+    box.setAttribute('role', 'alertdialog');
+    const finish = (accepted) => {
+      signal?.removeEventListener('abort', cancel);
+      box.remove();
+      resolve(accepted);
+    };
+    const cancel = () => finish(false);
+    signal?.addEventListener('abort', cancel, { once: true });
+    box.append(
+      el('strong', null, title),
+      el('span', null, message),
+      button(confirmText, () => finish(true), 'primary'),
+      button(cancelText, cancel),
+    );
+    (document.querySelector('#sg-board-modal[open]') ?? document.body).append(box);
+  });
+}
