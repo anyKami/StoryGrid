@@ -870,7 +870,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             capsuleController = controller;
             render();
             const result = await director.prepareCoopCapsule(character, {
-              adultMode, genre, genreRule, chapterIntent, turns: settings().coopTurns, previous: coopSlots.map(s => ({form:s.capsule.form,coreIssue:s.capsule.coreIssue})),
+              targetLength: options.targetLength, adultMode, genre, genreRule, chapterIntent, turns: settings().coopTurns, previous: coopSlots.map(s => ({form:s.capsule.form,coreIssue:s.capsule.coreIssue})),
             }, controller.signal);
             const now = confirmCurrent();
             capsule = { ...result, id: operationId(), characterId: id, targetRank, ...(adultGenre && { adultMode, adultGenre }), ...(genreRule && { genreRule }) };

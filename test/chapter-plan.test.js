@@ -318,6 +318,23 @@ test('番外只进入本章裁判上下文，切回正篇后略过番外正文�
   assert.doesNotMatch(text,/番外/);
 });
 
+test('本章字数覆盖全局，读档后继续影响裁判和正文', async () => {
+  const { director, model, s } = writer({ length: 'brief' });
+  const start = model.answer;
+  model.answer = () => ({ recommendations: directions });
+  await director.recommend({ layers: 4, targetLength: 'epic' });
+  model.answer = start;
+  const b = JSON.parse(JSON.stringify(await director.start({ layers: 4, seed: 23, targetLength: 'epic' })));
+  assert.equal(b.targetLength, 'epic');
+  model.answer = () => verdict('stay');
+  await director.decide(b, '问问近况', null);
+  model.answer = () => ({ recap: '近况', flags: [] });
+  await director.settleReply(b, '大家谈了谈近况。');
+  assert.equal(model.calls.length, 4);
+  for (const text of [...model.calls, buildPrompt(b, s)]) assert.match(text, /2500 字左右/);
+  assert.equal(s.length, 'brief');
+});
+
 test('目标字数只有四档，旧代码不换档，自定义说明按字数就近迁移，未知设置默认完整场景', t => {
   const { body, find } = installDOM(t);
   const settings = { ...DEFAULTS, length: 'custom', notes: '约 3500 字，侧重对话' };

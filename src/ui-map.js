@@ -288,8 +288,11 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       '勾选后不继承上章结算，不编入羁绊格或结算 Coop 好感，番外结局不传给下章。酒馆聊天记录仍保留。'));
     const layers = field('副本层数', 'select', normalizeLayers(s.layers), { items: layerItems });
     const { width, ends } = sizeFields(s);
+    const defaultLength = normalizeLength(s.length, s.notes);
+    const lengthField = field('目标字数', 'select', defaultLength, { items: LENGTHS });
+    const lengthOption = () => lengthField.control.value === defaultLength ? {} : { targetLength: lengthField.control.value };
     const row = el('div', 'form-row');
-    row.append(layers.wrap, width.wrap, ends.wrap);
+    row.append(layers.wrap, width.wrap, ends.wrap, lengthField.wrap);
 
     const preferences = el('details', 'log');
     const chapterGoal = field('章节目标（可留空）', 'text', '', { placeholder: '例如：把失散的船员都带回港口' });
@@ -381,7 +384,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const size = chosen ? plannedMap.layers : layerItems.find(([k]) => String(k) === String(layers.control.value))?.[1];
       const title = recommended ? direction?.title : theme.control.value?.trim() || getGenre(genre.value).name;
       plan.textContent = [title, isolated ? '独立番外' : inherit?.control.checked ? '继承上章' : '独立开局',
-        typeof size === 'number' ? size + ' 层' : size, width.control.value + ' 列', LENGTHS[normalizeLength(s.length, s.notes)],
+        typeof size === 'number' ? size + ' 层' : size, width.control.value + ' 列', LENGTHS[lengthField.control.value],
         chosen ? '编入 ' + chosen + ' 人，未缓存的事件将逐人生成' : null].filter(Boolean).join(' · ');
     }
     for (const control of [extra.control, theme.control, genre, layers.control, width.control, ends.control, inherit?.control, ...picks.map(p => p.control)]) {
@@ -394,8 +397,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       const baseGenre = current?.sideStory ? s.genre : current?.genre ?? s.genre;
       const baseGenreRule = current?.genre === 'custom' ? current.genreRule ?? '' : s.customGenreRule ?? '';
       const carryOver = selectedCarryOver(current);
-      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, adultMode, carryOver, current?.id, s.length]);
-      return { key, options: { baseGenre, baseGenreRule, adultMode, ...(carryOver && { carryOver }) } };
+      const key = JSON.stringify([actions.recommendKey?.(), baseGenre, baseGenreRule, adultMode, carryOver, current?.id, lengthField.control.value]);
+      return { key, options: { baseGenre, baseGenreRule, adultMode, ...lengthOption(), ...(carryOver && { carryOver }) } };
     }
 
     function updateControls() {
@@ -405,7 +408,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       applyIntent.hidden = !recommended;
       applyIntent.disabled = submitting;
       chapterGoal.control.disabled = endingPreference.control.disabled = submitting;
-      for (const f of [layers, width, ends]) f.control.disabled = submitting;
+      for (const f of [layers, width, ends, lengthField]) f.control.disabled = submitting;
       for (const field of [theme.control, genre, rule, adult.control, ...directionCards]) field.disabled = submitting;
       syncPicker();
       describePlan();
@@ -544,7 +547,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         genre: genre.value,
         genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
       };
-      Object.assign(options, intent());
+      Object.assign(options, intent(), lengthOption());
       options.adultMode = adult.control.value;
       if (selectedGenre()?.sideStoryDefault) options.sideStory = extra.control.checked;
       options.layers = normalizeLayers(layers.control.value);
@@ -665,7 +668,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         updateControls();
       },
     };
-    adult.control.addEventListener('change', () => {
+    for (const control of [adult.control, lengthField.control]) control.addEventListener('change', () => {
       if (recommended) loadRecommendations();
       else describePlan();
     });

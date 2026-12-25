@@ -506,6 +506,11 @@ export function createDirector(getContext, settings, request = requestJSON) {
   // Capsule batches, chapter creation and repair requests share an operation
   // signal. Never retarget a prompt prepared under an earlier connection.
   const operationSettings = new WeakMap();
+  function useChapterLength(signal, targetLength) {
+    if (signal && targetLength) {
+      operationSettings.set(signal, { ...(operationSettings.get(signal) ?? settings()), length: targetLength });
+    }
+  }
   const pendingAnswers = new WeakMap();
   // Attach diagnostics only on failure, never to an operation saved in chat.
   function withDiagnostics(method, signalIndex) {
@@ -648,7 +653,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       .filter(c => c.relationship).map(({ name, relationship }) => ({ name, relationship }));
   }
   const api = {
-    async prepareCoopCapsule(character, { turns = 3, adultMode, genre, genreRule, chapterIntent = '', previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
+    async prepareCoopCapsule(character, { targetLength, turns = 3, adultMode, genre, genreRule, chapterIntent = '', previous = [], extra = '', currentCapsule, played = 0 } = {}, signal) {
+      useChapterLength(signal, targetLength);
       const { id, name, notes, aliases, rankPlan, pendingTargetRank: targetRank, relationship, summaries = [], failures = [] } = character;
       check([4, 7, 10].includes(rankPlan) && Number.isInteger(targetRank) && targetRank >= 1 && targetRank <= rankPlan, '人物没有待编入阶级');
       check(turns === 2 || turns === 3, '羁绊事件需要两轮或三轮');
@@ -706,7 +712,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       return { ...Object.fromEntries(texts.map(key => [key, result[key].trim()])), requiresRelationship,
         beatPlan: result.beatPlan.map(beat => beat.trim()) };
     },
-    async recommend(options = {}, signal) {
+    async recommend(options = {}, signal = new AbortController().signal) {
+      useChapterLength(signal, options.targetLength);
       const s = settings();
       const adultMode = options.adultMode ?? s.adultMode ?? DEFAULTS.adultMode;
       const base = getGenre(options.baseGenre ?? s.genre);
@@ -790,6 +797,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       });
     },
     async start(options = {}, signal = new AbortController().signal) {
+      useChapterLength(signal, options.targetLength);
       const s = settings();
       const preference = (value, fallback) => (value === '' ? undefined : value) ?? fallback;
       const layers = normalizeLayers(preference(options.layers, s.layers));
@@ -878,6 +886,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       return prepareBoard({
         id: 'chapter_' + seed, genre, adultMode, ...(GENRES[genre].sideStoryDefault && { sideStory }), ...(genre === 'custom' ? { genreRule } : {}),
         title: raw.title, premise: raw.premise, anchors: raw.anchors, flags: [], chapterPlan,
+        ...(options.targetLength && { targetLength: options.targetLength }),
         achievements: makeBook(map, nodes),
         maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, { nodes, choices: raw.choices }, genre, true),
       });
@@ -903,7 +912,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       if (candidates.some(c => c.id === answer.triggerId)) result.triggerId = answer.triggerId;
       return result;
     },
-    async settleReply(board, replyText, signal, coop, options) {
+    async settleReply(board, replyText, signal = new AbortController().signal, coop, options) {
+      useChapterLength(signal, board.targetLength);
       const current = board.nodes[board.currentNodeId];
       const roster = board.sideStory || options?.skipAffinity ? [] : affinityRoster(coop);
       const inEvent = coopInProgress(current);
@@ -993,6 +1003,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       return cleaned;
     },
     async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop, experience) {
+      useChapterLength(signal, b.targetLength);
       if (b.standaloneCoop || isFastRoute(b, edge)) return localDecision(b, input, edge, getContext().chat);
       input = playerAction(input);
       const current = b.nodes[b.currentNodeId];

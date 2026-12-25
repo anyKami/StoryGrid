@@ -102,7 +102,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle)),
     proseGuidance(settings),
     '【本楼节奏与篇幅要求】',
-    pacing(settings, staying || coopInProgress(n)) + (settings.notes ?? ''),
+    pacing(b.targetLength ? { length: b.targetLength } : settings, staying || coopInProgress(n)) + (settings.notes ?? ''),
     !coopInProgress(n) && !staying && '在玩家已决定的行动范围内写足结果，合并无关紧要的赶路与反复确认。需要玩家做新决定就停下，不强制跳时。',
     act && !staying && !coopInProgress(n) && '本幕节奏：' + actPhase(b.chapterPlan.acts, act) + '。只指导情绪起伏，顺接现场，不按幕名另起活动。发现、惊喜或理解也可以是高点。',
     act && !coopInProgress(n) && '本阶段方向（仅供承接，以已发生的事实为准，不重复已达成的目标）：' + inertModelText(act.goal),

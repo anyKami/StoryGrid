@@ -2776,6 +2776,38 @@ function sampleDirections(baseGenre, batch = 1) {
   }));
 }
 
+test('开局目标字数刷新推荐和摘要，手动和推荐开局共享本章选择', async t => {
+  const requests = [], starts = [];
+  const { settings, map, control, byText, find } = setup(t, undefined, {
+    recommend: async options => {
+      requests.push(options);
+      return sampleDirections(options.baseGenre, requests.length);
+    },
+    start: async options => { starts.push(options); },
+  });
+  settings.length = 'epic';
+  map.open();
+  byText('AI 推荐新副本').click();
+  await nextTick();
+  assert.equal(control('目标字数').value, 'epic');
+  change(control('目标字数'), 'saga');
+  await nextTick();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].targetLength, 'saga');
+  assert.ok(find(e => e.textContent?.includes('列 · 4000 字以上')));
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[0].targetLength, 'saga');
+  byText('手动开启新副本').click();
+  assert.equal(control('目标字数').value, 'epic');
+  change(control('目标字数'), 'brief');
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[1].targetLength, 'brief');
+  assert.equal(settings.length, 'epic');
+  assert.equal(requests.length, 2);
+});
+
 test('开局默认推荐，复用同进度缓存，按继承切换与换一批，选中方向可生成', async (t) => {
   assert.equal(DEFAULTS.recommendChapters, true);
   const requests = [], starts = [];
