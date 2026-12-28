@@ -6,7 +6,7 @@ import { coopCandidates, generateChapterSkeleton } from './mapgen.js';
 import { coopNodeStatus, relationshipNames, renderCoop } from './ui-coop.js';
 import { el, button, notice, replyDetails } from './dom.js';
 import { chapterSummary, chapterCarryOver, outcomeBadge, settlementNotice, settlementProgress } from './ui-choices.js';
-import { field, genreFields, layerItems, sizeFields } from './ui-settings.js';
+import { field, genreFields, layerItems, mapApiItems, sizeFields } from './ui-settings.js';
 import { groupedEarned } from './ui-achievements.js';
 import { sourceId, visibleItems } from './achievements.js';
 
@@ -288,6 +288,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       '勾选后不继承上章结算，不编入羁绊格或结算 Coop 好感，番外结局不传给下章。酒馆聊天记录仍保留。'));
     const layers = field('副本层数', 'select', normalizeLayers(s.layers), { items: layerItems });
     const { width, ends } = sizeFields(s);
+    const mapApi = field('本次路线图 API', 'select', s.mapApiConfig, { items: mapApiItems(s) });
     const defaultLength = normalizeLength(s.length, s.notes);
     const lengthField = field('目标字数', 'select', defaultLength, { items: LENGTHS });
     const lengthOption = () => lengthField.control.value === defaultLength ? {} : { targetLength: lengthField.control.value };
@@ -408,7 +409,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       applyIntent.hidden = !recommended;
       applyIntent.disabled = submitting;
       chapterGoal.control.disabled = endingPreference.control.disabled = submitting;
-      for (const f of [layers, width, ends, lengthField]) f.control.disabled = submitting;
+      for (const f of [layers, width, ends, lengthField, mapApi]) f.control.disabled = submitting;
       for (const field of [theme.control, genre, rule, adult.control, ...directionCards]) field.disabled = submitting;
       syncPicker();
       describePlan();
@@ -548,6 +549,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         genreRule: genre.value === 'custom' ? rule.value.trim() : getGenre(genre.value).rule,
       };
       Object.assign(options, intent(), lengthOption());
+      if (mapApi.control.value || s.mapApiConfig) options.mapApiConfig = mapApi.control.value;
       options.adultMode = adult.control.value;
       if (selectedGenre()?.sideStoryDefault) options.sideStory = extra.control.checked;
       options.layers = normalizeLayers(layers.control.value);
@@ -643,7 +645,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     if (recommendEnabled) body.append(recommendation);
     body.append(manualFields, extraPanel);
     if (pickerPanel) body.append(pickerPanel);
-    body.append(row, plan, generationError, generationStatus, controls);
+    body.append(row, mapApi.wrap, el('small', null, '仅用于本次生成和终点补写。可在「设置 → API 连接」添加配置或指定默认值。'),
+      plan, generationError, generationStatus, controls);
     checkRecommendationProgress = () => {
       if (!recommended || submitting || visibleKey === selectionContext().key) return;
       cancelRecommendation();

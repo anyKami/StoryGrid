@@ -378,6 +378,7 @@ export const DEFAULTS = {
   coopIdleSettlement: false,
   apiConfigName: '默认配置',
   savedApiConfigs: [],
+  mapApiConfig: '',
   chatPreset: '@oracle',
   mode: 'main',
   profile: '',
@@ -406,6 +407,13 @@ export const DEFAULTS = {
   recent: 12,
   chars: 30000,
 };
+const apiFields = ['apiConfigName', 'mode', 'profile', 'url', 'key', 'model', 'customParams', 'viaTavern',
+  'temperature', 'timeout', 'tokens', 'chatPreset'];
+
+export function apiConfig(source) {
+  return Object.fromEntries(apiFields.map(key => [key, source[key] ?? DEFAULTS[key]]));
+}
+
 export function check(ok, message) {
   if (!ok) throw new Error(message);
 }

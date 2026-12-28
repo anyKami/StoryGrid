@@ -1,5 +1,5 @@
 import {
-  DEFAULTS, JUDGE_MODES, judgeMode, CHECK_COLORS, SAVE_VERIFICATION, ACHIEVEMENT_VIEWS, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
+  apiConfig, DEFAULTS, JUDGE_MODES, judgeMode, CHECK_COLORS, SAVE_VERIFICATION, ACHIEVEMENT_VIEWS, TYPES, NARRATIVE_MODES, LENGTHS, LAYER_OPTIONS, ADULT_MODES, availableGenres, getGenre, getNodeMeta, normalizeLayers, normalizeLength, resolveTemplate,
 } from './types.js';
 import { parseCustomParams } from './llm.js';
 import { el, button, notice } from './dom.js';
@@ -104,11 +104,9 @@ export function promptBookPanel(bookStatus, refreshBook) {
 
 // The selected configuration stays in the existing flat settings. Only inactive
 // configurations need a separate copy, so ordinary field edits still autosave.
-const apiFields = ['apiConfigName', 'mode', 'profile', 'url', 'key', 'model', 'customParams', 'viaTavern',
-  'temperature', 'timeout', 'tokens', 'chatPreset'];
-
-function apiConfig(source) {
-  return Object.fromEntries(apiFields.map(key => [key, source[key] ?? DEFAULTS[key]]));
+export function mapApiItems(s) {
+  const names = [s.apiConfigName, ...s.savedApiConfigs.map(item => item.apiConfigName)];
+  return [['', '跟随当前裁判（' + s.apiConfigName + '）'], ...names.sort((a, b) => a.localeCompare(b)).map(name => [name, name])];
 }
 
 function apiConfigPicker(s, refresh, saveCurrent) {
@@ -142,6 +140,7 @@ function apiConfigPicker(s, refresh, saveCurrent) {
         return;
       }
       if (rename) {
+        if (s.mapApiConfig === active) s.mapApiConfig = name;
         s.apiConfigName = name;
         refresh();
       } else {
@@ -156,8 +155,10 @@ function apiConfigPicker(s, refresh, saveCurrent) {
   }
   const remove = button('删除配置', () => {
     const next = others[0];
-    if (next && globalThis.confirm('删除「' + active + '」及其保存的连接信息？将切换到「' + next.apiConfigName + '」。'))
+    if (next && globalThis.confirm('删除「' + active + '」及其保存的连接信息？将切换到「' + next.apiConfigName + '」。')) {
+      if (s.mapApiConfig === active) s.mapApiConfig = '';
       activate(next, false);
+    }
   });
   remove.disabled = !others.length;
   tools.append(
@@ -238,6 +239,8 @@ export function renderSettings(container, s, actions, active = '常规') {
     save();
     notice('已提交保存 API 配置「' + s.apiConfigName + '」');
   }));
+  add(link, 'mapApiConfig', '默认路线图 API', 'select', { items: mapApiItems(s) });
+  link.append(el('small', null, '仅用于生成新副本路线图和补写终点。开局时可临时改选，推荐、羁绊准备和后续判路与结算仍用当前裁判。'));
   const { current, names } = chatPresets();
   const items = [
     [ORACLE_PRESET, ORACLE_PRESET_LABEL],

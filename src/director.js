@@ -2,7 +2,7 @@ import { activeFlags, prepareBoard, outgoing, openRoutes, readyEntry, reachable,
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
-  adultEnabled, isSideStory, availableGenres, check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
+  apiConfig, adultEnabled, isSideStory, availableGenres, check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
   copyModelObject, dropBlank, fields, judgeMode, object, retainFields, string, genreGuidance, genrePrinciple, genreTone, getFlavorMeta, getGenre, getNodeMeta, normalizeLayers,
 } from './types.js';
 import { metadata, previousSettlement, replay, sameSettlementText, stripIllustrations } from './state.js';
@@ -525,6 +525,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         throw error;
       } finally {
         pendingAnswers.delete(signal);
+        if (method === api.start) operationSettings.delete(signal);
       }
     };
   }
@@ -798,7 +799,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
     },
     async start(options = {}, signal = new AbortController().signal) {
       useChapterLength(signal, options.targetLength);
-      const s = settings();
+      const s = operationSettings.get(signal) ?? settings();
+      const name = options.mapApiConfig ?? s.mapApiConfig;
+      if (name && name !== s.apiConfigName) {
+        const config = s.savedApiConfigs?.find(item => item.apiConfigName === name);
+        check(config, '路线图 API 配置已删除或重命名，请重新选择');
+        operationSettings.set(signal, { ...s, ...apiConfig(config) });
+      }
       const preference = (value, fallback) => (value === '' ? undefined : value) ?? fallback;
       const layers = normalizeLayers(preference(options.layers, s.layers));
       const [minLayers, maxLayers] = typeof layers === 'number' ? [layers, layers] : LAYER_RANGES[layers];

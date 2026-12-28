@@ -2908,6 +2908,58 @@ function sampleDirections(baseGenre, batch = 1) {
   }));
 }
 
+test('默认路线图 API 独立保存，配置改名、切换和删除时保持一致', t => {
+  const { map, control, byText, settings } = setup(t);
+  t.after(() => clearTimeout(notice.timer));
+  map.open('settings');
+  byText('API 连接').click();
+  assert.equal(control('默认路线图 API').value, '');
+  saveNamedConfig(byText, control, '新建配置', '地图');
+  change(control('默认路线图 API'), '地图');
+  saveNamedConfig(byText, control, '重命名', '地图新版');
+  assert.equal(settings.mapApiConfig, '地图新版');
+  change(control('API 配置'), '默认配置');
+  assert.equal(control('默认路线图 API').value, '地图新版');
+  change(control('API 配置'), '地图新版');
+  const previous = globalThis.confirm;
+  t.after(() => { globalThis.confirm = previous; });
+  globalThis.confirm = () => true;
+  byText('删除配置').click();
+  assert.equal(settings.mapApiConfig, '');
+  assert.equal(control('默认路线图 API').value, '');
+});
+
+test('手动与推荐开局可临时改选路线图 API，不重发推荐或传递密钥', async t => {
+  const starts = [], requests = [];
+  const { settings, map, control, byText } = setup(t, undefined, {
+    recommend: async options => {
+      requests.push(options);
+      return sampleDirections(options.baseGenre, 1);
+    },
+    start: async options => { starts.push(options); },
+  });
+  settings.savedApiConfigs = [{ apiConfigName: '绘图', key: 'test-map-key' }];
+  settings.mapApiConfig = '绘图';
+  map.open();
+  byText('AI 推荐新副本').click();
+  await nextTick();
+  assert.equal(control('本次路线图 API').value, '绘图');
+  change(control('本次路线图 API'), '');
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[0].mapApiConfig, '');
+  byText('手动开启新副本').click();
+  assert.equal(control('本次路线图 API').value, '绘图');
+  byText('生成棋盘').click();
+  await nextTick();
+  assert.equal(starts[1].mapApiConfig, '绘图');
+  assert.equal(settings.apiConfigName, '默认配置');
+  assert.equal(settings.mapApiConfig, '绘图');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].mapApiConfig, undefined);
+  assert.doesNotMatch(JSON.stringify(starts), /test-map-key/);
+});
+
 test('开局目标字数刷新推荐和摘要，手动和推荐开局共享本章选择', async t => {
   const requests = [], starts = [];
   const { settings, map, control, byText, find } = setup(t, undefined, {

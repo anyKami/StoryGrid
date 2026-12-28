@@ -790,6 +790,47 @@ test('楼后结算只列出进行中章节尚未错失的隐藏终点', async ()
   assert.doesNotMatch(lastPrompt, /hiddenTargets|hidden_key_\d/);
 });
 
+test('生成和终点补写锁定同一份路线图 API，后续结算仍走当前裁判', async () => {
+  const map = { apiConfigName: '绘图', mode: 'custom', url: 'https://map.invalid', key: 'test-map-key',
+    model: 'writer', chatPreset: '', tokens: 7000, temperature: 0, timeout: 90, viaTavern: true,
+    customParams: '{"top_p":0.8}' };
+  const original = { ...map };
+  const settings = { ...DEFAULTS, mode: 'profile', profile: 'judge', model: 'judge',
+    mapApiConfig: '绘图', savedApiConfigs: [map] };
+  const calls = [];
+  let patch;
+  const director = createDirector(() => ({ chat: [] }), () => settings, async (_, s, prompt) => {
+    calls.push(s);
+    assert.doesNotMatch(prompt, /test-map-key/);
+    if (calls.length === 1) {
+      const result = chapterAnswer(prompt);
+      const id = promptSkeleton(prompt).endingNodeIds[0];
+      patch = { nodes: { [id]: { situation: result.nodes[id].situation } } };
+      delete result.nodes[id].situation;
+      map.model = 'changed';
+      return result;
+    }
+    if (calls.length === 2) return patch;
+    if (calls.length === 3) return { flags: [], recap: '守卫离去' };
+    return chapterAnswer(prompt);
+  });
+  const signal = new AbortController().signal;
+  const board = await director.start({ seed: 20, layers: 4, targetLength: 'epic' }, signal);
+  assert.equal(calls.length, 2);
+  for (const s of calls) {
+    for (const [key, value] of Object.entries(original)) assert.equal(s[key], value);
+    assert.equal(s.length, 'epic');
+    assert.equal(s.profile, '');
+  }
+  assert.doesNotMatch(JSON.stringify(board), /test-map-key|mapApiConfig|map\.invalid/);
+  await director.settleReply(afterOpening(board), '守卫离去', signal);
+  await director.start({ seed: 20, layers: 4, mapApiConfig: '' });
+  assert.deepEqual(calls.slice(2).map(s => s.profile), ['judge', 'judge']);
+  assert.equal(settings.model, 'judge');
+  await assert.rejects(director.start({ mapApiConfig: '已删除' }), /重新选择/);
+  assert.equal(calls.length, 4);
+});
+
 test('四终点局只补缺失字段，传递唯一隐藏条件并保留已有文本和模型原响应', async () => {
   const { director, model } = directorMock();
   let original, saved, patch, savedPatch, first, second;
