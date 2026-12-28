@@ -8,6 +8,7 @@ import { requestJSON, listModels, parseJSON } from '../src/llm.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { fillRoute } from '../src/ui-choices.js';
 import { routes } from '../src/board.js';
+import { afterOpening } from './fixture.js';
 import { chapterAnswer } from './writing-fixture.js';
 import { installDOM } from './dom-fixture.js';
 
@@ -69,7 +70,7 @@ test('Generated route text starting with a slash must never reach the send butto
     if (error instanceof TypeError || error instanceof ReferenceError) throw error;
     return null;
   });
-  if (board) submit(routes(board)[0]);
+  if (board) submit(routes(afterOpening(board))[0]);
   // Previously saved routes still reach the send path even if new model responses are rejected.
   submit({ id: 'old', actionTitle: '旧路线', actionPrompt: '  /echo SG_AUDIT' });
   assert.deepEqual(sent.filter(line => line.trimStart().startsWith('/')), [],

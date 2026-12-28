@@ -4,7 +4,7 @@ import { createDirector, isFastRoute } from '../src/director.js';
 import { outgoing, prepareBoard } from '../src/board.js';
 import { transition } from '../src/transitions.js';
 import { DEFAULTS } from '../src/types.js';
-import { detail, fixture, verdict } from './fixture.js';
+import { afterOpening, detail, fixture, verdict } from './fixture.js';
 import { chapterAnswer } from './writing-fixture.js';
 
 const capsule = { title: '两人的旧约', form: '手艺修缮', coreIssue: '究竟修补还是替换', growthGoal: '商量责任边界',
@@ -157,7 +157,7 @@ test('自由输入远跳羁绊格，锁定目标之后才读取远处胶囊并�
   m.reply = chapterAnswer;
   let board, target;
   for (let seed = 0; seed < 12; seed++) {
-    board = await m.director.start({seed, layers:10, endings:2, coopSlots:[slot]});
+    board = afterOpening(await m.director.start({seed, layers:10, endings:2, coopSlots:[slot]}));
     target = Object.values(board.nodes).find(n => n.coop);
     if (target.layer > 2) break;
   }

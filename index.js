@@ -404,6 +404,22 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       }
     });
   }
+  function playOpening(id, chatId) {
+    try {
+      const { board, staleSettlement } = state();
+      check(owner(context()) === chatId && board?.id === id && board.status === 'active' &&
+        board.opening && !board.pendingRoutes && !staleSettlement, '开篇状态已变化，请重新查看棋盘');
+      check(!manualRequest && !savingChats.has(chatId) && !generating && settings().enabled, '请等待当前操作完成');
+      const textarea = document.querySelector('#send_textarea');
+      check(!textarea?.value?.trim(), '输入框已有草稿，直接发送即可演出开篇，或清空后再点击开始。');
+      fillRoute({ id: 'opening', actionPrompt: '（开始本章剧情）' }, false, {
+        chatKey: chatId, textarea, send: document.querySelector('#send_but'),
+        select: () => engine.clearSelection(), close: map.close,
+      });
+    } catch (e) {
+      report(e);
+    }
+  }
   function choose(edge, mode = 'default') {
     try {
       check(!manualRequest && !savingChats.has(owner(context())) && !generating && settings().enabled, '请等待当前操作完成');
@@ -1110,6 +1126,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     settlementStatus,
     actions: {
       choose,
+      playOpening,
       useExperience,
       coop: coopAction,
       trustHistory,
@@ -1303,6 +1320,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       targetIdx < 0 ? null : document.querySelector('#chat .mes[mesid="' + targetIdx + '"] .mes_text'),
       settings().enabled && !staleSettlement ? board : null,
       {
+        playOpening: () => playOpening(board.id, chatId),
         choose: (edge, mode) => {
           if (owner(context()) !== chatId) return notice('聊天已切换，请重新选择路线');
           choose(edge, mode);

@@ -538,6 +538,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false } = {
     const missing = outgoing(b).filter(e => near.has(e.to) && !r.choices.some(c => c.id === e.id));
     check(!missing.length, '尚未推演下一步行动：' + missing.map(e => e.id).join('、'));
     delete b.pendingRoutes;
+    delete b.opening;
   }
   reconcileScene(b, r.currentScene);
   reviseFuture(b, r.planUpdates);
@@ -586,6 +587,10 @@ export function transition(before, decision, { fromHistory = false, deferExits =
   const b = structuredClone(before),
     old = b.nodes[b.currentNodeId];
   if (b.achievements) delete b.achievements.activeEffect;
+  if (b.opening) {
+    check(r.route === 'stay', '开篇结算完成前须留在起点');
+    b.pendingRoutes = true;
+  }
   if (coopInProgress(old)) check(r.route === 'stay', '羁绊演出完成前须留在本格');
   // Leaving the scene supersedes any unfinished writing for its exits.
   if (r.route !== 'stay') delete b.pendingRoutes;

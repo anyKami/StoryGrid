@@ -5,7 +5,7 @@ import { prepareBoard, routes, visibleEnding } from '../src/board.js';
 import { createDirector } from '../src/director.js';
 import { DEFAULTS } from '../src/types.js';
 import { settleBoard, transition } from '../src/transitions.js';
-import { advance, audit, detail, fixture, verdict } from './fixture.js';
+import { afterOpening, advance, audit, detail, fixture, verdict } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { judgeError } from '../src/dom.js';
@@ -203,7 +203,7 @@ test('开局与重绘兼容带编号数组，不按数组顺序猜测，不接�
     return verdict('replan', { audit: { ...audit, goal: false }, recap: '港口已被封锁',
       replacement: asArrays(writeSkeleton(map, false)) });
   });
-  const start = await director.start({ layers: 5, endings: 4, seed: 42 });
+  const start = afterOpening(await director.start({ layers: 5, endings: 4, seed: 42 }));
   assert.equal(start.endingNodeIds.length, 4);
   assert.ok(routes(start).every(edge => edge.actionTitle === '潮路' + edge.to));
   const replanned = transition(start, await director.decide(start, '绕行'));

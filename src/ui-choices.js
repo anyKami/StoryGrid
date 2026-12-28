@@ -240,6 +240,12 @@ export function renderChoices(anchor, b, actions) {
   if (b.status === 'completed') {
     bar.append(endingReport(b, actions.start, actions));
   } else {
+    if (b.opening) {
+      if (!b.pendingRoutes) bar.append(el('strong', 'route-heading', b.title),
+        button('开始本章剧情', actions.playOpening), el('small', null, '也可直接输入行动，从起点开始。'));
+      anchor.after(bar);
+      return;
+    }
     const current = b.nodes[b.currentNodeId];
     const confirmation = relationshipBar(current, actions.coop);
     if (confirmation) bar.append(confirmation);

@@ -311,7 +311,10 @@ export function createEngine({
         prompt = '';
       while (current()) {
         try {
-          const local = !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
+          const local = board.opening ? { decision: {
+            route: 'stay', audit: { stage: true, goal: true, bottleneck: true },
+            flags: [], details: [], choices: [],
+          } } : !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
           const decision = local?.decision ?? await director.decide(board, input, edge, false, signal, undefined, undefined, undefined, experience);
           if (experience) decision.usedAchievementId = experience.id;
           const deferExits = local?.deferExits === true;
@@ -323,7 +326,8 @@ export function createEngine({
           if (!current()) return;
           const preferences = await readProsePreferences(ctx, settings(), signal);
           if (!current()) return;
-          prompt = buildPrompt(next, settings(), preferences, decision.route);
+          // A second message before the opening settles continues the scene, never restarts it.
+          prompt = buildPrompt(next, settings(), preferences, decision.route, board.opening && !board.pendingRoutes);
           op = { kind: 'turn', id: uid(), base: revision, decision, ...(deferExits && { deferExits }) };
           break;
         } catch (error) {
@@ -495,7 +499,7 @@ export function createEngine({
     const verify = shouldVerifySave(settings().saveVerification, destination?.type === 'ending',
       event || (decision && (decision.route !== 'stay' || decision.flags?.length ||
         decision.choices?.length || decision.details?.length || hasAchievementPayload(decision.achievements))));
-    const deferred = entry.op?.deferExits || (before.board?.pendingRoutes && decision?.route === 'stay');
+    const deferred = entry.op?.deferExits || ((before.board?.opening || before.board?.pendingRoutes) && decision?.route === 'stay');
     // The current reply can be the first one after a cooldown expires.
     const needsTiming = autoInChapter(settings(), before.board) && destination?.type !== 'ending' &&
       hasReadyCandidate(before.cooldownIds ? replayContext(ctx, index) : before);

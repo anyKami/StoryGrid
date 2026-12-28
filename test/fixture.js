@@ -1,3 +1,15 @@
+import { transition, settleBoard } from '../src/transitions.js';
+
+export function openingFacts(board) {
+  const choices = board.edges.filter(e => e.from === board.currentNodeId)
+    .map(({ id, actionTitle, actionPrompt }) => ({ id, actionTitle, actionPrompt }));
+  return { flags: [], recap: '开篇已经演出', details: [], choices };
+}
+
+export function afterOpening(board) {
+  return settleBoard(transition(board, verdict('stay')), openingFacts(board));
+}
+
 export const detail = (id) => ({
   id,
   title: '场景' + id,

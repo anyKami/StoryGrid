@@ -827,6 +827,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
         intentInstructions(intent), outlineInstructions(guides, adultMode), goalInstructions(map),
+        '起点将单独演出一楼。从最近正文的现场开始，写清开篇诱因如何发生，停在玩家需要选择的地方。首批行动承接这段开篇，不替玩家预选路线。',
         '字段结构示意 {title,premise,anchors,outline,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
         ...(string(options.direction?.title) && string(options.direction?.summary) ? [
           '【已选定剧情方向】',
@@ -884,7 +885,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         }
       }
       return prepareBoard({
-        id: 'chapter_' + seed, genre, adultMode, ...(GENRES[genre].sideStoryDefault && { sideStory }), ...(genre === 'custom' ? { genreRule } : {}),
+        id: 'chapter_' + seed, opening: true, genre, adultMode, ...(GENRES[genre].sideStoryDefault && { sideStory }), ...(genre === 'custom' ? { genreRule } : {}),
         title: raw.title, premise: raw.premise, anchors: raw.anchors, flags: [], chapterPlan,
         ...(options.targetLength && { targetLength: options.targetLength }),
         achievements: makeBook(map, nodes),
@@ -961,7 +962,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '结局预判余波（以实际正文为准）：' + JSON.stringify(board.outcome.aftermath) +
           '。若已全部解决，返回 remainingAftermath:""；如有变化，仅写仍存在的余波。未改变时省略。',
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
-        planning && '本楼已按玩家选择移动一次。只在同一 JSON 对象内补齐直连出口，不再判路。以正文最后的真实处境为起点，不要求重做已完成的事。角色、世界书及近期对话用于衔接剧情。只按本楼正文结算新事实，背景资料与后续设想不能写入本楼 flags 或 recap。' +
+        planning && (board.opening ? '本楼是起点开篇，玩家尚未选择出口。' : '本楼已按玩家选择移动一次。') +
+          '只在同一 JSON 对象内补齐直连出口，不再判路。以正文最后的真实处境为起点，不要求重做已完成的事。角色、世界书及近期对话用于衔接剧情。只按本楼正文结算新事实，背景资料与后续设想不能写入本楼 flags 或 recap。' +
           '顶层 choices 数组必须覆盖 exits 中每条 edge.id（含隐藏边），每条一次。' + updateInstructions +
           'actionPrompt 用第一人称写玩家现在能做的行动，不预设结果。没有代价写 opportunityCost:null。' +
           '顶层 details 数组按 node.id 为每个未填活下格（含终点，未翻牌未知格除外）各写一项，无须填写时给 []。已有地标名可沿用或细化，仍须写出正式标题与局势，不得保留迷雾占位。保留终点主题与解锁条件。' +

@@ -13,7 +13,7 @@ import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { installDOM } from './dom-fixture.js';
 import { settlementKey } from '../src/settlement.js';
-import { advance, detail, endingOutcome, fixture, verdict, wild } from './fixture.js';
+import { afterOpening, openingFacts, advance, detail, endingOutcome, fixture, verdict, wild } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
 
 const intent = { chapterGoal: '让失散的船员重聚', endingPreference: '希望和解但可以留有遗憾' };
@@ -54,7 +54,7 @@ test('四种题材的重点模式贯穿推荐、开局、正文、改道和结�
     await director.recommend();
     assert.match(model.calls[0], /summary 直接写出角色的具体欲望/);
     model.answer = chapterAnswer;
-    const b = await director.start({ seed: 32, layers: 13 });
+    const b = afterOpening(await director.start({ seed: 32, layers: 13 }));
     assert.ok(b.chapterPlan.acts[3].goal.includes(peak), '缺失大纲时高点也要保留流派特色');
     model.answer = p => verdict('replan', { replacement: writeSkeleton(promptSkeleton(p, '重绘候选：'), false),
       audit:{stage:false, goal:true, bottleneck:true}, recap:'离开会场' });
@@ -110,7 +110,8 @@ test('长短章各自安排戏剧节奏，目标与转折分离', async () => {
     assert.match(model.calls.at(-1), /紧急局势直接开始.*发现、惊喜、理解或体验深化/);
     assert.match(buildPrompt(b,s),/本幕节奏：承接/);
     assert.doesNotMatch(buildPrompt(b,s),/幕后甲|幕后乙/);
-    assert.doesNotMatch(buildPrompt(b,s,{},'stay'),/本幕节奏/);
+    assert.match(buildPrompt(b,s,{},'stay'),/本幕节奏：承接/);
+    assert.doesNotMatch(buildPrompt(afterOpening(b),s,{},'stay'),/本幕节奏/);
   }
 });
 
@@ -159,7 +160,7 @@ test('番外不开羁绊格、不记录好感、不继承章节，手动关闭�
   assert.doesNotMatch(model.calls.at(-1), /上章私密标记/);
   assert.match(buildPrompt(b), /独立番外/);
   const score=[{id:'friend',delta:7,reason:'演出'}];
-  model.answer=()=>({flags:[],recap:'散场',coopAffinity:score});
+  model.answer=()=>({...openingFacts(b),recap:'散场',coopAffinity:score});
   const result=await director.settleReply(b,'散场',undefined,{characters:{friend:{id:'friend',name:'小白'}}});
   assert.equal(result.coopAffinity,undefined);
   assert.doesNotMatch(model.calls.at(-1), /coopAffinity|小白/);
@@ -365,7 +366,7 @@ test('四档从推荐、开局、临近填活到正文与结算一致，每步�
     model.answer = () => ({ recommendations: directions });
     const [direction] = await director.recommend({ layers: 4, ...intent });
     model.answer = start;
-    const b = await director.start({ layers: 4, seed: 23, direction, ...intent });
+    const b = afterOpening(await director.start({ layers: 4, seed: 23, direction, ...intent }));
     const chosen = routes(b)[0], exits = outgoing(b, chosen.to);
     model.answer = () => verdict('align', { target: chosen.to, recap: '出了港口',
       details: [chosen.to, ...new Set(exits.map(e => e.to))].map(detail),

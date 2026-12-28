@@ -6,7 +6,7 @@ import { buildPrompt } from '../src/prompt.js';
 import { append, replay } from '../src/state.js';
 import { settleBoard, transition } from '../src/transitions.js';
 import { DEFAULTS, genreGuidance, getFlavorMeta, getGenre, getNodeMeta } from '../src/types.js';
-import { advance, detail, edge, endingOutcome, fixture, node, verdict, wild } from './fixture.js';
+import { afterOpening, advance, detail, edge, endingOutcome, fixture, node, verdict, wild } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
 
 function directorMock(prefs = {}) {
@@ -111,7 +111,11 @@ test('开局题材快照贯穿裁判、重绘、结算和正文，设置变更�
     settings.genreTemplates = { [genre]: { story: '本局专用写法' }, intrigue: { story: '别局写法' } };
     const msg = {};
     append(msg, { kind: 'start', id: 'chapter', board });
-    const restored = replay([msg]).board;
+    const pending = replay([msg]).board;
+    assert.equal(pending.opening, true);
+    assert.equal(routes(pending).length, 0);
+    assert.throws(() => transition(pending, advance()), /开篇结算完成前/);
+    const restored = afterOpening(pending);
     model.answer = redrawAnswer;
     await director.decide(restored, '我改变了局势。');
     model.answer = () => ({ flags: [], recap: '人物留在原地交谈。' });
@@ -135,7 +139,7 @@ test('迷雾格标题可随开局和重绘一起生成，漏写仍可使用占�
   await director.start(options);
   assert.match(model.prompts[0], /建议整个省略/);
   settings.showFogTitles = true;
-  const b = await director.start(options);
+  const b = afterOpening(await director.start(options));
   assert.ok(Object.values(b.nodes).some(n => n.status === 'fog' && !n.hydrated && n.title.startsWith('迷雾中的')));
   model.answer = redrawAnswer;
   await director.decide(b, '局势改变了，要换个办法。');
@@ -148,7 +152,7 @@ test('迷雾格标题可随开局和重绘一起生成，漏写仍可使用占�
 
 test('开局和下游重绘要求公开终点有不同实际取舍和可识别的无剧透标题', async () => {
   const { director, model } = directorMock({ genre: 'daily' });
-  const board = await director.start({ endings: 2, includeHidden: false, seed: 12 });
+  const board = afterOpening(await director.start({ endings: 2, includeHidden: false, seed: 12 }));
   model.answer = redrawAnswer;
   await director.decide(board, '局势改变了，要换个办法。');
   for (const prompt of model.prompts) {
@@ -163,7 +167,7 @@ test('开局只需填写近景、出发行动与终点，5–7 列均保留完�
   const { director, model } = directorMock({ genre: 'romance' });
   for (const maxPerLayer of [5, 6, 7]) {
     for (const endings of [2, 3, 4]) {
-      const b = await director.start({ maxPerLayer, endings, layers: 20, seed: 49 });
+      const b = afterOpening(await director.start({ maxPerLayer, endings, layers: 20, seed: 49 }));
       const map = promptSkeleton(model.prompts.at(-1));
       assert.deepEqual(b.endingNodeIds, map.endingNodeIds);
       assert.equal(b.endingNodeIds.length, endings);
@@ -394,7 +398,7 @@ test('开局与重绘清洗模型附言和空字段，保留原响应与无代�
     snapshot = structuredClone(original);
     return original;
   };
-  const opened = await director.start({ genre: 'daily', endings: 2, includeHidden: false });
+  const opened = afterOpening(await director.start({ genre: 'daily', endings: 2, includeHidden: false }));
   assert.deepEqual(original, snapshot);
   model.answer = prompt => {
     const map = promptSkeleton(prompt, '重绘候选：');
@@ -431,7 +435,7 @@ test('开局与重绘把英文变体和题材中文风味还原为协议键', as
     startIds = localize(original, map);
     return original;
   };
-  const opened = await director.start({ seed: 23, endings: 3, layers: 8 });
+  const opened = afterOpening(await director.start({ seed: 23, endings: 3, layers: 8 }));
   assert.deepEqual(startIds.map(id => opened.edges.find(e => e.id === id).flavor), ['safe', 'aggressive']);
   assert.equal(original.choices[startIds[0]].flavor, '  SAFE ');
   assert.ok(opened.edges.some(e => e.conditionFlag && e.flavor === 'hidden'));
@@ -470,7 +474,7 @@ test('开局与重绘接受 1–4 数字风味，隐藏边省略风味也能还�
     ids = numberedChoices(writing, map);
     return writing;
   };
-  const opened = await director.start({ seed: 23, endings: 3, layers: 8 });
+  const opened = afterOpening(await director.start({ seed: 23, endings: 3, layers: 8 }));
   const flavors = ['aggressive', 'stealth', 'safe', 'story'];
   assert.deepEqual(ids.map(id => opened.edges.find(e => e.id === id).flavor), flavors);
   assert.ok(opened.edges.some(e => e.conditionFlag && e.flavor === 'hidden'));
@@ -635,7 +639,7 @@ test('中远层可只命名或只定风味，其余剧情与行动仍待临近�
 
 test('临近迷雾格一次补上正式标题、局势、剧本和出边，拒绝沿用占位文本', async () => {
   const { director, model } = directorMock();
-  const b = await director.start({ seed: 81, layers: 9 });
+  const b = afterOpening(await director.start({ seed: 81, layers: 9 }));
   const chosen = routes(b)[0], kids = outgoing(b, chosen.to);
   const options = kids.map(({ id }) => ({ id, actionTitle: '跟踪来客', actionPrompt: '我跟上来客。' }));
   const result = verdict('align', { target: chosen.to, recap: '玩家进入港区。',
@@ -661,7 +665,7 @@ test('临近迷雾格一次补上正式标题、局势、剧本和出边，拒�
 
 test('重绘一次请求提供全部新选择，连续重绘不碰撞且重放不取随机数', async () => {
   const { director, model } = directorMock();
-  const before = await director.start({ maxPerLayer: 7, layers: 8, endings: 4 });
+  const before = afterOpening(await director.start({ maxPerLayer: 7, layers: 8, endings: 4 }));
   const current = before.nodes[before.currentNodeId];
   model.answer = redrawAnswer;
   let previous = before;
@@ -1088,7 +1092,7 @@ test('成人向随棋盘回放并穿过重绘、结算与正文，旧档不读�
   const msg = {};
   const board = await director.start({ genre: 'desire', adultMode: 'focus' });
   append(msg, { kind: 'start', id: 'chapter', board });
-  const restored = replay([msg]).board;
+  const restored = afterOpening(replay([msg]).board);
   assert.equal(restored.adultMode, 'focus');
   model.answer = redrawAnswer;
   await director.decide(restored, '换条路线。');

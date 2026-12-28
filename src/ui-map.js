@@ -1322,6 +1322,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       return;
     }
     body.append(el('p', 'premise', b.premise));
+    if (b.status === 'active' && b.opening && !b.pendingRoutes && !paused && !staleSettlement)
+      body.append(button('开始本章剧情', () => actions.playOpening(b.id, chat)));
     if (b.chapterPlan && b.status === 'active')
       body.append(outlinePanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
     if (b.achievements && !b.standaloneCoop)

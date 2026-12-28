@@ -11,7 +11,7 @@ import { append, metadata, replay, selectReplyBody, writeMetadata } from '../src
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
 import * as chatPresets from '../src/presets.js';
-import { advance, detail, endingOutcome, fixture, verdict } from './fixture.js';
+import { advance, detail, endingOutcome, fixture, openingFacts, verdict } from './fixture.js';
 
 import { Element, installDOM } from './dom-fixture.js';
 
@@ -1847,6 +1847,138 @@ test('隔离演练的七列开局、奇招、重绘与 Swipe 走实际事件入�
   assert.equal(nodes().filter(e => e.dataset.role === 'ending').length, 2);
 });
 
+
+for (const mode of ['smart', 'precise', 'minimal']) test('新副本开篇先在起点演出，结算成功再显示行动 · ' + mode, async t => {
+  const prompts = [];
+  let finish;
+  const source = fixture();
+  source.opening = true;
+  source.premise = '黎明时分，港口忽然停航。';
+  source.nodes.dock.script = '让信使当面交付一封密信。';
+  const choices = source.edges.filter(e => e.from === 'dock').map(({ id, actionPrompt }) =>
+    ({ id, actionPrompt, actionTitle: '查验密信' }));
+  const facts = { flags: [{ id: 'letter', kind: 'clue', text: '收到密信' }], recap: '信使递来密信', details: [], choices };
+  const director = createDirector(() => h.ctx, () => h.ctx.extensionSettings.storyGrid, async (_, s, prompt) => {
+    prompts.push(prompt);
+    if (prompts.length === 1) return new Promise(resolve => { finish = resolve; });
+    return facts;
+  });
+  const h = setupRetry(t, '我留在码头询问信使。', '信使递来密信。', { ...director, start: async () => source });
+  t.after(() => clearTimeout(notice.timer));
+  const { chat } = h.ctx;
+  const user = chat[1];
+  chat.length = 1;
+  chat[0].mes = '我刚走下船。';
+  h.ctx.extensionSettings.storyGrid.judgeMode = mode;
+  const board = () => replay(chat).board;
+  const button = label => h.find(e => e.textContent === label);
+  assert.equal(routes(board()).length, 3, '旧档仍可直接选卡');
+  await h.app.manual('start', {});
+  assert.equal(routes(board()).length, 0);
+  assert.ok(button('开始本章剧情'));
+  assert.equal(button('↻ 重推下格路线'), undefined);
+  h.app.map.open();
+  assert.equal(document.querySelectorAll('.sg-route-card').length, 0);
+  if (mode === 'smart') {
+    const input = new Element('textarea'), send = new Element('button');
+    input.id = 'send_textarea';
+    send.id = 'send_but';
+    document.body.append(input, send);
+    const sent = [];
+    send.addEventListener('click', () => sent.push(input.value));
+    input.value = '保留手写草稿';
+    button('开始本章剧情').click();
+    assert.equal(input.value, '保留手写草稿');
+    assert.deepEqual(sent, []);
+    input.value = '';
+    button('开始本章剧情').click();
+    assert.deepEqual(sent, ['（开始本章剧情）']);
+    user.mes = sent[0];
+  }
+  chat.push(user);
+  await globalThis.storyGridInterceptor(null, 0, null, 'normal');
+  assert.equal(prompts.length, 0);
+  const { op, prompt, input } = metadata(user).receipt;
+  assert.equal(input, user.mes);
+  assert.equal(op.decision.route, 'stay');
+  assert.ok(prompt.includes(source.premise) && prompt.includes(source.nodes.dock.script));
+  assert.ok(!prompt.includes('本楼留在当前局势'));
+  assert.equal(board().pendingRoutes, undefined);
+  if (mode === 'precise') {
+    chat.push({ mes: '信使递…', swipe_id: 0 });
+    h.ctx.streamingProcessor = { messageId: 2, isStopped: true };
+    await h.events.received(2, 'normal');
+    assert.equal(prompts.length, 0);
+    assert.ok(board().opening && !board().pendingRoutes);
+    delete h.ctx.streamingProcessor;
+    chat.pop();
+    await globalThis.storyGridInterceptor(null, 0, null, 'normal');
+  }
+  chat.push(h.reply);
+  await h.events.received(2, 'normal');
+  await nextTick();
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /起点开篇/);
+  assert.doesNotMatch(prompts[0], /本楼已按玩家选择移动一次/);
+  assert.equal(board().pendingRoutes, true);
+  assert.equal(routes(board()).length, 0);
+  h.app.map.open();
+  assert.ok(!button('开始本章剧情'));
+  finish(mode === 'minimal' ? { ...facts, choices: [] } : facts);
+  await nextTick();
+  if (mode === 'minimal') {
+    assert.equal(routes(board()).length, 0);
+    button('重试补结算').click();
+    await nextTick();
+  }
+  assert.deepEqual(metadata(h.reply).ops.map(o => o.kind), ['turn', 'settle']);
+  assert.equal(board().currentNodeId, 'dock');
+  assert.equal(board().nodes.dock.recap, facts.recap);
+  assert.equal(board().flags.filter(f => f.id === 'letter').length, 1);
+  assert.equal(routes(board())[0].actionTitle, '查验密信');
+  assert.equal(replay(chat).canUndo, false);
+  assert.equal(document.querySelectorAll('.sg-route-card').length, 3);
+  assert.equal(replay(chat.slice(0, 1)).board.opening, true);
+  h.reply.swipe_id = 1;
+  assert.equal(board().opening, true);
+  assert.equal(routes(board()).length, 0);
+  h.reply.swipe_id = 0;
+  assert.equal(routes(board()).length, 3);
+  const moved = { mes: '抵达钟楼。' };
+  append(moved, { kind: 'turn', id: 'move', base: replay(chat).revision, decision: advance() });
+  chat.push(moved);
+  assert.equal(board().currentNodeId, 'watch');
+  append(moved, { kind: 'undo', id: 'undo', base: 'move' });
+  assert.equal(board().currentNodeId, 'dock');
+  assert.equal(routes(board())[0].actionTitle, '查验密信');
+});
+
+test('开篇等待结算时继续输入只承接现场，不重复演出；迟到结果不污染新楼', async t => {
+  let resolveOld;
+  const source = { ...fixture(), opening: true };
+  const h = setupRetry(t, '来到码头', '打开信封。', {
+    start: async () => source,
+    settleReply: () => new Promise(resolve => { resolveOld = resolve; }),
+  });
+  const { chat } = h.ctx;
+  const user = chat[1];
+  chat.length = 1;
+  await h.app.manual('start', {});
+  chat.push(user);
+  await h.app.engine.intercept();
+  chat.push(h.reply);
+  await h.app.engine.received(2, 'normal');
+  await nextTick();
+  const follow = { is_user: true, mes: '再问信使' };
+  chat.push(follow);
+  await h.app.engine.intercept();
+  assert.match(metadata(follow).receipt.prompt, /开篇已演出/);
+  assert.doesNotMatch(metadata(follow).receipt.prompt, /【本章开篇演出】/);
+  resolveOld(openingFacts(source));
+  await nextTick();
+  assert.equal(metadata(h.reply).ops.length, 1);
+  assert.equal(routes(replay(chat).board).length, 0);
+});
 
 function setupRetry(t, input, replyText, director) {
   const { body, find } = installDOM(t);

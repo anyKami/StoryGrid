@@ -76,10 +76,10 @@ function historyForProse(board, node, outcome) {
   return [select(false, 520, 6), select(true, 270, 3)];
 }
 
-export function buildPrompt(b, settings = {}, preferences = {}, route) {
+export function buildPrompt(b, settings = {}, preferences = {}, route, opening = b.opening) {
   const n = b.nodes[b.currentNodeId],
     type = getNodeMeta(n.type, b);
-  const staying = route === 'stay' || route === 'replan';
+  const staying = !opening && (route === 'stay' || route === 'replan');
   const act = b.chapterPlan?.acts.find(a => a.from <= n.layer + 1 && a.to >= n.layer + 1);
   const next = routes(b)
     .map((e) => b.nodes[e.to])
@@ -101,6 +101,9 @@ export function buildPrompt(b, settings = {}, preferences = {}, route) {
     b.sideStory && '独立番外。角色反差和临时约定仅限本章，不改变正篇身份与长期关系。',
     adultEnabled(b.adultMode) && proseWithNames(adultGuidance(b.adultMode, preferences.adultStyle)),
     proseGuidance(settings),
+    b.opening && !opening && '开篇已演出，承接上一楼正文继续互动，勿重演起点剧本。',
+    opening && '【本章开篇演出】' + inertModelText(b.premise),
+    opening && '从上一楼最后的现场自然过渡，演出起点剧本中的诱因、人物反应和局势变化。开篇设想尚未发生，以聊天事实和玩家本轮实际行动为准。“开始本章剧情”是演出指令，不是角色台词。停在首次分岔前，保留玩家选择。',
     '【本楼节奏与篇幅要求】',
     pacing(b.targetLength ? { length: b.targetLength } : settings, staying || coopInProgress(n)) + (settings.notes ?? ''),
     !coopInProgress(n) && !staying && '在玩家已决定的行动范围内写足结果，合并无关紧要的赶路与反复确认。需要玩家做新决定就停下，不强制跳时。',

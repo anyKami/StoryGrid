@@ -121,7 +121,7 @@ export function readyEntry(b, edge, allowReveal = false) {
     outgoing(b, n.id).every(e => !b.nodes[e.to].coop);
 }
 // Free input can still be judged while the next action cards are being written.
-export const routes = (b, fromHistory = false) => b.pendingRoutes ? [] : openRoutes(b, fromHistory);
+export const routes = (b, fromHistory = false) => b.opening || b.pendingRoutes ? [] : openRoutes(b, fromHistory);
 export const openRoutes = (b, fromHistory = false) => coopInProgress(b.nodes[b.currentNodeId]) ? [] :
   outgoing(b).filter(
     (e) => unlocked(b, e, fromHistory) && !['completed', 'missed'].includes(b.nodes[e.to].status),
@@ -268,7 +268,7 @@ export function prepareBoard(input) {
       'genre',
       'maxPerLayer',
     ],
-    ['status', 'replanCount', 'genreRule', 'adultMode', 'sideStory', 'chapterPlan', 'achievements', 'targetLength'],
+    ['status', 'replanCount', 'opening', 'genreRule', 'adultMode', 'sideStory', 'chapterPlan', 'achievements', 'targetLength'],
   );
   check(Object.hasOwn(GENRES, raw.genre), '故事类型无效');
   if ('sideStory' in raw) check(typeof raw.sideStory === 'boolean' && GENRES[raw.genre].sideStoryDefault &&
@@ -319,6 +319,7 @@ export function prepareBoard(input) {
   check(b.flags.every(f => !boonIds.has(f.id)), '开局不能预领羁绊筹码');
   b.status = 'active';
   b.replanCount = 0;
-  check(routes(b).length, '起点没有已解锁路线');
+  if ('opening' in b) check(b.opening === true, '开篇状态无效');
+  check(openRoutes(b).length, '起点没有已解锁路线');
   return b;
 }
