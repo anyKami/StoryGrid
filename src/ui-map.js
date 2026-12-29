@@ -1,5 +1,6 @@
-import { getGenre, getNodeMeta, inertModelText, LAYER_RANGES, LENGTHS, normalizeLength, normalizeLayers } from './types.js';
+import { getGenre, getNodeMeta, inertModelText, judgeMode, LAYER_RANGES, LENGTHS, normalizeLength, normalizeLayers } from './types.js';
 import { actPhase, chapterIntent } from './chapter-plan.js';
+import { pendingBeats } from './story-beats.js';
 import { routes, visibleEnding } from './board.js';
 import { chapterCoopIds } from './coop-model.js';
 import { coopCandidates, generateChapterSkeleton } from './mapgen.js';
@@ -941,7 +942,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     body.append(box);
   }
-  let outlineView, achievementsView, pillFlashTimer;
+  let outlineView, beatsView, beatsRequest, achievementsView, pillFlashTimer;
   function flashPill() {
     pill.dataset.flash = 'true';
     clearTimeout(pillFlashTimer);
@@ -1031,6 +1032,69 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     return panel;
   }
+  function cancelBeats() {
+    beatsRequest?.abort();
+    beatsRequest = null;
+  }
+  function beatsPanel(board, revision, editable, chat) {
+    const beats = board.chapterPlan.beats;
+    const done = beats.filter(p => p.result).sort((a, b) => a.floor - b.floor);
+    const pending = pendingBeats(board);
+    const panel = el('details', 'beats');
+    panel.open = Boolean(beatsView?.panel.open);
+    const view = { panel, boardId: board.id, revision, reveal: beatsView?.reveal && beatsView.revision === revision };
+    beatsView = view;
+    panel.append(el('summary', null, '本章剧情点 · 已发生 ' + done.length + ' / ' + beats.length));
+    function row(p, detail) {
+      const item = el('div', 'beat');
+      const tag = el('span', 'beat-kind', p.kind);
+      tag.dataset.kind = p.kind;
+      item.append(tag, el('strong', null, p.title), el('p', null, detail));
+      return item;
+    }
+    for (const p of done) panel.append(row(p, '第 ' + p.layer + ' 层' + (p.floor ? ' · 第 ' + p.floor + ' 楼' : '') + '　' + p.result));
+    if (!done.length && board.status !== 'active')
+      panel.append(el('p', 'beat-note', '本章没有已记录的剧情点。'));
+    if (!pending.length || board.status !== 'active') return panel;
+    panel.append(el('p', 'beat-note', '剧情点随故事发展择机发生，不按数量计分。' +
+      (judgeMode(settings()) === 'minimal' ? '极简模式下可点「补结算本楼」记录实际结果。' : '') +
+      (editable && actions.rewriteBeats ? '重拟只更新未发生的剧情点，调用一次裁判。' : '')));
+    const controls = el('div', 'beat-controls');
+    const future = el('div');
+    const toggle = button('', () => { view.reveal = !view.reveal; showFuture(); }, 'text-button');
+    function showFuture() {
+      toggle.textContent = view.reveal ? '收起待演内容' : '查看待演内容（含剧透）';
+      toggle.setAttribute('aria-expanded', String(Boolean(view.reveal)));
+      future.replaceChildren();
+      if (view.reveal) for (const p of pending) future.append(row(p, p.when + ' → ' + p.event));
+    }
+    showFuture();
+    controls.append(toggle);
+    if (editable && actions.rewriteBeats) {
+      const rewrite = button(beatsRequest ? '正在重拟…' : '重拟剩余剧情点', async () => {
+        if (beatsRequest || !panel.isConnected || actions.chatKey?.() !== chat) return;
+        const controller = new AbortController();
+        beatsRequest = controller;
+        rewrite.disabled = true;
+        rewrite.textContent = '正在重拟…';
+        try {
+          const result = await actions.rewriteBeats(revision, controller.signal);
+          if (!result?.retried && actions.chatKey?.() === chat) notice('已重拟剩余剧情点，路线和已发生的结果保持不变。');
+        } catch (error) {
+          if (!controller.signal.aborted && actions.chatKey?.() === chat) notice(error.message);
+        } finally {
+          if (beatsRequest === controller) {
+            beatsRequest = null;
+            render();
+          }
+        }
+      }, 'text-button');
+      rewrite.disabled = Boolean(beatsRequest);
+      controls.append(rewrite);
+    }
+    panel.append(controls, future);
+    return panel;
+  }
   function outlinePanel(board, revision, editable, chat) {
     const panel = el('details', 'outline');
     panel.open = Boolean(outlineView?.panel.open);
@@ -1095,6 +1159,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       n = b?.nodes[b.currentNodeId];
     const recovery = settlementStatus?.(snapshot);
     if (b?.standaloneCoop && !staleSettlement) {
+      cancelBeats();
       drawer = null;
       cancelRecommendation();
       cancelChapter();
@@ -1104,10 +1169,13 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     const chatChanged = lastChat !== chat;
     if (chatChanged || outlineView?.boardId !== b?.id || tab !== 'map' || showingChapter || !modal.open)
       outlineView = null;
+    if (chatChanged || beatsView?.boardId !== b?.id || tab !== 'map' || showingChapter || !modal.open)
+      beatsView = null;
     if (chatChanged || achievementsView?.boardId !== b?.id || tab !== 'map' || showingChapter || !modal.open)
       achievementsView = null;
     lastChat = chat;
     if (chatChanged) {
+      cancelBeats();
       cancelRecommendation();
       cancelChapter();
       checkRecommendationProgress = null;
@@ -1150,7 +1218,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         ? (saveError.operation === 'history' ? '历史结算恢复未完整写入存档，请刷新聊天核对。'
           : '已核对服务器：本次操作未写入存档，请刷新聊天同步。')
         : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
-      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间羁绊',coopStart:'触发羁绊',coopCache:'羁绊计划',finish:'主动结章',outline:'调整阶段目标',undo:'撤销',redo:'恢复',history:'历史结算恢复'};
+      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间羁绊',coopStart:'触发羁绊',coopCache:'羁绊计划',finish:'主动结章',outline:'调整章节规划',undo:'撤销',redo:'恢复',history:'历史结算恢复'};
       const label = !saveError.confirmedMissing && !saveError.rolledBack ? (operation[saveError.operation] ?? '棋盘') + ' · ' : '';
       const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + label + detail);
       status.setAttribute('role', 'alert');
@@ -1329,6 +1397,8 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       body.append(button('开始本章剧情', () => actions.playOpening(b.id, chat)));
     if (b.chapterPlan && b.status === 'active')
       body.append(outlinePanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
+    if (b.chapterPlan?.beats?.length && !b.standaloneCoop)
+      body.append(beatsPanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
     if (b.achievements && !b.standaloneCoop)
       body.append(achievementsPanel(b, snapshot.revision, !paused && !staleSettlement && !recovery?.pending, chat));
     if (b.status === 'completed' && !staleSettlement && !recovery?.pending) {
@@ -1365,7 +1435,9 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     close,
     start,
     flashPill,
+    cancelBeats,
     cancelPending() {
+      cancelBeats();
       const view = chapterView;
       cancelRecommendation();
       cancelChapter();

@@ -1,3 +1,4 @@
+import { reviseBeats, settleBeats } from './story-beats.js';
 import {
   MAX_NODES_PER_LAYER,
   OUTCOMES,
@@ -49,7 +50,7 @@ const eventRequired = ['progressed', 'completed'];
 const eventOptional = ['summary', 'boon'];
 const archiveFields = ['choice', 'result', 'change', 'openHooks', 'resolvedHooks'];
 const flagLists = ['resolvedFlagIds', 'carryFlagIds'];
-const settlementFields = ['currentScene', 'remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
+const settlementFields = ['beatReview', 'currentScene', 'remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
 const auditFields = ['stage', 'goal', 'bottleneck'];
 const detailFields = ['id', 'script', 'goal', 'foreshadowHook'];
 const choiceFields = ['id', 'actionTitle', 'actionPrompt'];
@@ -234,7 +235,7 @@ function insertWildcard(b, r, fromHistory) {
 }
 function replaceFuture(b, r) {
   const part = r.replacement;
-  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts', 'achievements']);
+  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts', 'achievements', 'beats']);
   anchors(part.anchors);
   check(Array.isArray(part.nodes) && part.nodes.length && Array.isArray(part.edges), '重绘片段无效');
   check(!r.details.length && !r.choices.length, '重绘内容应写入新的分岔');
@@ -290,6 +291,7 @@ function replaceFuture(b, r) {
     const future = part.acts ?? writeActs(actGuides(actRanges(here + 1, end), b, b.adultMode));
     validateActs(future, here + 1, end);
     b.chapterPlan = { ...b.chapterPlan, acts: [...past, ...future] };
+    if (part.beats) b.chapterPlan = reviseBeats(b, part.beats).chapterPlan;
   }
   b.anchors = part.anchors;
   b.endingNodeIds = part.endingNodeIds;
@@ -480,7 +482,7 @@ export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'achievements', 'currentScene', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
+  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'achievements', 'currentScene', 'beatReview', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
   if (typeof r.remainingAftermath !== 'string') delete r.remainingAftermath;
   for (const key of flagLists) {
     if (!(key in r)) continue;
@@ -540,6 +542,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false } = {
     delete b.pendingRoutes;
     delete b.opening;
   }
+  settleBeats(b, r.beatReview, floor);
   reconcileScene(b, r.currentScene);
   reviseFuture(b, r.planUpdates);
   // Archive old facts in place. An explicit update under the same ID reopens it.

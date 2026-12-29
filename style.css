@@ -1218,6 +1218,45 @@
   color: #b84a39;
   font-weight: 600;
 }
+.sg-beats {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border: 1px solid var(--sg-line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--sg-accent) 6%, var(--sg-paper));
+  overflow-wrap: anywhere;
+}
+.sg-beats > summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.sg-beat {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sg-line);
+  font-size: 14px;
+}
+.sg-beat-kind {
+  display: inline-block;
+  padding: 1px 8px;
+  margin-right: 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--sg-accent) 20%, var(--sg-paper));
+}
+.sg-beat-kind[data-kind="困难"] { background: color-mix(in srgb, #d89d45 24%, var(--sg-paper)); }
+.sg-beat-kind[data-kind="高潮"] { background: color-mix(in srgb, #cb739b 24%, var(--sg-paper)); }
+.sg-beat p, .sg-beat-note {
+  margin: 6px 0;
+  line-height: 1.55;
+  font-size: 13px;
+}
+.sg-beat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
 .sg-achievements-panel {
   margin: 8px 0 10px;
   padding: 8px 10px;

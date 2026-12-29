@@ -24,15 +24,17 @@ export function withPlayerResponse(result, board, user, turn) {
 
 // A movement revision is shared by swipes, but not necessarily their roster
 // or event. The event plan is immutable within the same turn and capsule.
-export function settlementKey({ rosterRevision, coop, sideFloors }, board, chat = []) {
+export function settlementKey({ rosterRevision, coop, sideFloors, revision }, board, chat = []) {
   const roles = Object.keys(coop.characters).sort().map(id => {
     const c = coop.characters[id];
     return [id, c.affinity, c.locked, c.rank, c.rankPlan];
   });
   const event = board?.nodes[board.currentNodeId]?.coop;
-  if (!roles.length && !rosterRevision && !event) return null;
+  // Two swipes of the same turn can have different manual beat plans under the same point IDs.
+  const planRevision = board?.chapterPlan?.beats && revision;
+  if (!roles.length && !rosterRevision && !event && !planRevision) return null;
   return JSON.stringify([rosterRevision, roles, roles.length && previousAffinityContext(chat, sideFloors), event && [event.capsuleId, event.targetRank,
-    event.status, event.turnsPlayed, event.confirmedRelationship]]);
+    event.status, event.turnsPlayed, event.confirmedRelationship], ...(planRevision ? [planRevision] : [])]);
 }
 
 // The plan belongs to the triggering reply. Replay must never ask the AI again.

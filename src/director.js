@@ -10,6 +10,10 @@ import { COOP_THRESHOLDS, canAutoTrigger, coopTrigger } from './coop-model.js';
 import { cleanActionText, cleanDecision, cleanSettlement, eventFacts, settleBoard, transition } from './transitions.js';
 
 import { actGuides, actPhase, actRanges, canReviseEnding, chapterIntent, writeActs } from './chapter-plan.js';
+import {
+  beatContext, beatReplacements, initialBeatInstructions, makeBeats, pendingBeats,
+  reviewInstructionsForBeats, rewriteInstructions, verifyBeatReview,
+} from './story-beats.js';
 import { judgeGuidance } from './narrative.js';
 import { normalizeReply, inspectScores, writingDictionary } from './model-output.js';
 import { capsuleGuidance, capsuleContext, beatPlanGuidance, affinityInstructions } from './coop-prompts.js';
@@ -65,7 +69,7 @@ function writingFields(value, required, optional, path, skeleton) {
 function cleanWriting(value, opening) {
   const required = ['anchors', 'nodes', 'choices'];
   if (opening) required.push('title', 'premise');
-  writingFields(value, required, ['outline'], opening ? '开局' : 'replacement');
+  writingFields(value, required, ['outline', 'beats'], opening ? '开局' : 'replacement');
   value.nodes = writingDictionary(value.nodes, 'nodes');
   value.choices = writingDictionary(value.choices, 'choices');
   if (Array.isArray(value.anchors)) for (const a of value.anchors) {
@@ -115,9 +119,9 @@ function outlineInstructions(guides, adultMode) {
 function planContext(board) {
   if (!board.chapterPlan) return '';
   const layer = board.nodes[board.currentNodeId].layer + 1;
-  const all = board.chapterPlan.acts;
+  const { acts: all, chapterGoal, endingPreference } = board.chapterPlan;
   const acts = all.filter(a => a.to >= layer).map(a => ({ ...a, phase: actPhase(all, a) }));
-  return '当前及后续规划：' + JSON.stringify({ ...board.chapterPlan, layer, acts }) +
+  return '当前及后续规划：' + JSON.stringify({ chapterGoal, endingPreference, layer, acts }) +
     '。phase 只指导节奏，玩家偏离大纲时顺势调整尚未发生的部分。实际行动、现场与已获成果优先。若绕开原办法已达成目标，从后果继续，不重复要求旧步骤。turn 仅供幕后，edited 是玩家调整的目标，规划后续时优先遵守。';
 }
 
@@ -525,7 +529,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         throw error;
       } finally {
         pendingAnswers.delete(signal);
-        if (method === api.start) operationSettings.delete(signal);
+        if (method === api.start || method === api.rewriteBeats) operationSettings.delete(signal);
       }
     };
   }
@@ -833,9 +837,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
-        intentInstructions(intent), outlineInstructions(guides, adultMode), goalInstructions(map),
+        intentInstructions(intent), outlineInstructions(guides, adultMode), initialBeatInstructions(guides.at(-1).to), goalInstructions(map),
         '起点将单独演出一楼。从最近正文的现场开始，写清开篇诱因如何发生，停在玩家需要选择的地方。首批行动承接这段开篇，不替玩家预选路线。',
-        '字段结构示意 {title,premise,anchors,outline,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
+        '字段结构示意 {title,premise,anchors,outline,beats,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
         ...(string(options.direction?.title) && string(options.direction?.summary) ? [
           '【已选定剧情方向】',
           '以所选标题和简介作为本章开篇切入点和主基调。继续保留中远层迷雾，并为同章各终点设计不同的实际成果或取舍。',
@@ -846,7 +850,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       ].join('\n'), signal, formats, 'start', ['start_premise', 'node_script', 'node_actions', 'endings']));
       cleanWriting(raw, true);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');
-      const chapterPlan = { ...intent, acts: writeActs(guides, raw.outline) };
+      const acts = writeActs(guides, raw.outline);
+      const chapterPlan = { ...intent, acts, beats: makeBeats(acts, raw.beats) };
       const nodes = { ...raw.nodes };
       const missingEndings = map.endingNodeIds.flatMap(id => {
         const scene = nodes[id];
@@ -868,7 +873,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries),
             '补写本章缺失的终点文案。只返回 {nodes:{编号:{缺失字段:文本}}}。逐项原样使用 id，只填写 missing 列出的字段。',
             endingDistinction, goalInstructions(map),
-            '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors, chapterPlan }),
+            '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors, chapterPlan: { ...intent, acts } }),
             writtenPublicEndings.length && '已写好的公开终点：' + JSON.stringify(writtenPublicEndings),
             '待补终点：' + JSON.stringify(missingEndings),
           ].filter(Boolean).join('\n'), signal, formats, 'start', ['endings']));
@@ -898,6 +903,18 @@ export function createDirector(getContext, settings, request = requestJSON) {
         achievements: makeBook(map, nodes),
         maxPerLayer, currentNodeId: map.currentNodeId, ...fillSkeleton(map, { nodes, choices: raw.choices }, genre, true),
       });
+    },
+    async rewriteBeats(board, signal) {
+      check(board?.status === 'active' && pendingBeats(board).length, '本章没有待重拟的剧情点');
+      useChapterLength(signal, board.targetLength);
+      const node = board.nodes[board.currentNodeId];
+      const answer = await ask(entries => [
+        chapterInstructions(board, entries), planContext(board), beatContext(board),
+        '按现状重拟本章余下的剧情点，不改动大纲、路线、成就或历史。' + rewriteInstructions(board),
+        '当前局势：' + JSON.stringify({ title: board.title, premise: board.premise, anchors: board.anchors,
+          situation: node.situation, recap: node.recap, flags: activeFlags(board) }),
+      ].join('\n'), signal, '只返回单个 JSON 对象，键名和字符串用双引号。叙事用中文。', 'decide', ['node_script']);
+      return beatReplacements(board, answer?.beats, true);
     },
     async settleIdle(coop, replyText, signal, options) {
       const roster = affinityRoster(coop);
@@ -954,6 +971,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const prompt = entries => [
         board.standaloneCoop ? '独立羁绊演出，仅结算当前互动与羁绊筹码。原副本标记只读，flags 必须为空数组，省略 resolvedFlagIds。没有路线或章节终点，不输出 choices、details 或章节计划。' : chapterInstructions(board, entries),
         board.status === 'active' && planContext(board),
+        !inEvent && beatContext(board),
+        !inEvent && reviewInstructionsForBeats(board),
         board.status === 'active' && board.chapterPlan && !current.coop &&
           '仅当正文明确改变当前幕地点或处境，旧设定已与事实矛盾时，另给顶层 currentScene:{id,from,situation,goal?}。id 原样用 current.id，from 用当前幕起始层，situation 写正文结束时的现场。goal 仅纠正当前幕失效的目标，保留未完成事项，无剧透，不改玩家编辑的目标。普通闲聊省略。',
         board.status === 'active' && canRevisePlan(board, distantEndings) && revisionInstructions,
@@ -999,6 +1018,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
       ].filter(Boolean).join('\n');
       const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle',
         planning ? ['node_script', 'node_actions'] : ['node_actions'], planning, text), 'settlement');
+      const review = verifyBeatReview(board, result.beatReview, text);
+      if (review) result.beatReview = review;
+      else delete result.beatReview;
       delete result.coopPlayerResponded;
       if (board.sideStory) delete result.carryFlagIds;
       if (inEvent) check(object(result.coopEvent), '缺少本轮羁绊演出结算，可在当前事件重试核对');
@@ -1036,6 +1058,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const answer = await ask(
         (entries, _ctx, s) => [
           chapterInstructions(b, entries), planContext(b),
+          !performing && beatContext(b),
           !performing && !refresh && !fixedEnding && b.nodes[edge?.to]?.type !== 'ending' &&
             canRevisePlan(b, distantTargets(b)) && '仅 align、skip 或 wildcard 到普通格时：' + revisionInstructions,
           '一楼一次审查并同时完成下游填活。audit 布尔值表示锚点是否仍成立。换用其他办法不等于锚点断裂。已经完成的步骤从其后果继续，不再要求重做。',
@@ -1052,6 +1075,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
             '仅 replan 时返回 replacement:{anchors,outline,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
             '【仅适用于 replan 的 replacement】' + writingInstructions(s.showFogTitles),
             '重绘只替换尚未发生的部分，保留玩家已取得的成果，沿用仍适用的意向。' + outlineInstructions(futureGuides, b.adultMode),
+            pendingBeats(b).length && '仅 replan 时，因改道已不适用的待演剧情点在 replacement.beats 内按原 id 重拟，每项 {id,kind,title,when,event}，kind 选困难、刺激或高潮。依据新局势设计，不涉及未揭晓的格子，已发生或仍适用的点省略。',
             '重绘候选：' + compactSkeleton(candidate),
             'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
             'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
@@ -1117,7 +1141,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
         r.flags ??= [];
         r.entryModifier = input;
         const filled = fillSkeleton(candidate, part, b, false);
+        const beats = beatReplacements(b, part.beats);
         r.replacement = { ...filled, nodes: Object.values(filled.nodes), anchors: part.anchors,
+          ...(beats.length && { beats }),
           ...(b.achievements && { achievements: makeBook(candidate, part.nodes, b.achievements) }),
           acts: writeActs(futureGuides, part.outline) };
       }
@@ -1188,6 +1214,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
     prepareCoopCapsule: withDiagnostics(api.prepareCoopCapsule, 2),
     recommend: withDiagnostics(api.recommend, 1),
     start: withDiagnostics(api.start, 1),
+    rewriteBeats: withDiagnostics(api.rewriteBeats, 1),
     settleIdle: withDiagnostics(api.settleIdle, 2),
     settleReply: withDiagnostics(api.settleReply, 2),
     // Live turns only. Retrospective judgments must still read the actual reply.

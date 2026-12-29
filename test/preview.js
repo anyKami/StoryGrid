@@ -97,6 +97,20 @@ function writingFor(skeleton, includeRoot) {
   for (const e of near) choices[e.id] = action(list.find(n => n.id === e.to), skeleton.endingNodeIds);
   return { nodes, choices };
 }
+const harborBeats = [
+  { kind: '刺激', title: '日志下的铜钥匙', when: '有人愿意透露旧航线的消息', event: '一把旧钥匙让失踪多年的沉船有了线索。' },
+  { kind: '困难', title: '潮水封路', when: '一行人设法离港', event: '潮水淹过堤岸，得在绕行和求助之间取舍。' },
+  { kind: '刺激', title: '雾中的回声', when: '岸上传出信号', event: '失联已久的船只从雾中回应。' },
+  { kind: '高潮', title: '最后一盏灯', when: '发现两艘船偏离航线', event: '两艘船都在求助，仅存的灯油该交给谁？' },
+];
+async function rewriteBeats(board, signal) {
+  calls++;
+  await new Promise(resolve => setTimeout(resolve, 400));
+  signal.throwIfAborted();
+  return board.chapterPlan.beats.filter(p => !p.result).map((p, i) => ({
+    ...p, title: '潮汐之变 · ' + (i + 1), when: '改走沿岸小径', event: '堤岸上的守灯人传来消息。' + p.event,
+  }));
+}
 function demoBoard() {
   const map = generateChapterSkeleton({
     layers: 8, width: Number($('#sg-width').value), endings: Number($('#sg-endings').value),
@@ -104,6 +118,14 @@ function demoBoard() {
   });
   return {
     id: 'harbor_demo', title: '雾港来信', genre: 'adventure', flags: [], anchors,
+    chapterPlan: {
+      acts: [
+        {from:1,to:2,goal:'寻找登船的机会',turn:'意外的线索'},
+        {from:3,to:5,goal:'追查海灯熄灭的原因',turn:'潮水改变了计划'},
+        {from:6,to:8,goal:'决定如何接引归船',turn:'灯油将尽'},
+      ],
+      beats: harborBeats.map((p, i) => ({ ...p, id: 'p' + (i + 1) })),
+    },
     premise: '最后一班渡船即将离岸。一封无名来信指向熄灭多年的海灯。',
     currentNodeId: map.currentNodeId, maxPerLayer: map.maxPerLayer,
     ...fillSkeleton(map, writingFor(map, true), 'adventure'),
@@ -272,6 +294,8 @@ async function settleReply(board, replyText, signal, coop, { playerInput = '', a
   const flags = found && !board.flags.some(f => f.id === condition)
     ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
   const result = { flags, recap: replyText, ...previewInteraction(coop, playerInput + replyText, autoTrigger) };
+  if (replyText.includes('你接过铜钥匙') && board.chapterPlan?.beats?.[0]?.title === harborBeats[0].title)
+    result.beatReview = { hits:[{ id:'p1', quote:'你接过铜钥匙', result:'老船长交出了铜钥匙，指明了退潮时机。' }] };
   if (board.pendingRoutes) {
     const exits = outgoing(board);
     result.details = detailsFor(board, exits.map(e => e.to).filter(id => board.nodes[id].type !== 'mystery'));
@@ -331,7 +355,7 @@ async function startChapter(options, signal) {
       title: options.direction?.title || options.theme?.trim() || '潮路新章',
       premise: carry ? carry.endingTitle + '之后，' + (lingering || carry.summary) + opening : opening,
       anchors: lingering ? anchors.map(a => a.id === 'bottleneck' ? { ...a, description: lingering } : a) : anchors,
-      ...writingFor(map, true),
+      beats: harborBeats, ...writingFor(map, true),
     };
   });
   return writer.start(options, signal);
@@ -339,7 +363,7 @@ async function startChapter(options, signal) {
 drawChat();
 const app = mount({
   context: () => ctx,
-  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, settleIdle,
+  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, settleIdle, rewriteBeats,
     localTurn: createDirector(() => ctx, () => ctx.extensionSettings.storyGrid).localTurn },
   connectionTest: async () => {},
   loadModels: async () => ['demo-chat', 'demo-reasoning'],

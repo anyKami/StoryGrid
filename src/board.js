@@ -1,3 +1,4 @@
+import { validateBeats } from './story-beats.js';
 import { hasEdgeCrossing } from './mapgen.js';
 import {
   TYPES,
@@ -288,11 +289,12 @@ export function prepareBoard(input) {
   const layers = Math.max(...Object.values(b.nodes).map(n => n.layer)) + 1;
   check(layers >= 4 && layers <= 20, '开局层数必须为 4–20');
   if (b.chapterPlan !== undefined) {
-    fields(b.chapterPlan, ['acts'], ['chapterGoal', 'endingPreference'], '章节规划');
+    fields(b.chapterPlan, ['acts'], ['chapterGoal', 'endingPreference', 'beats'], '章节规划');
     for (const key of ['chapterGoal', 'endingPreference']) {
       if (key in b.chapterPlan) check(string(b.chapterPlan[key]), '章节偏好应为非空文本');
     }
     validateActs(b.chapterPlan.acts, 1, layers);
+    if (b.chapterPlan.beats !== undefined) validateBeats(b.chapterPlan.beats, layers);
   }
   check(Object.values(b.nodes).every(n => n.col < b.maxPerLayer), '开局节点超出生成列数');
   check(b.nodes[b.currentNodeId]?.layer === 0, '开局必须在起点');

@@ -1,3 +1,4 @@
+import { beatForProse } from './story-beats.js';
 import { actPhase } from './chapter-plan.js';
 import { adultEnabled, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, proseWithNames, resolveTemplate, string } from './types.js';
 import { coopBeatGuidance } from './coop-prompts.js';
@@ -117,6 +118,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route, opening =
         : staying ? '本楼留在当前局势，按玩家意图继续交谈或处理眼前变化，不为凑字数另开事件，严禁替主角决定或提前跨入下一格。'
           : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。',
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
+    !coopInProgress(n) && !staying && beatForProse(b),
     '【当前格剧本与类型导演指令】',
     type[1] + ' · ' + inertModelText(n.title),
     resolveTemplate(settings, n.type, b),

@@ -1,4 +1,5 @@
 import { editAct } from './chapter-plan.js';
+import { reviseBeats } from './story-beats.js';
 import { prepareBoard } from './board.js';
 import { createCoopEvent } from './mapgen.js';
 import { applyCoopControl, finishChapter, settleBoard, transition } from './transitions.js';
@@ -487,7 +488,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       return selected.get(key) === o;
     };
     const ambiguous = op => selected.get(op.kind + ':' + op.base) === null;
-    let matchedReview, matchedIdle = false;
+    let matchedReview, revisedBase, matchedIdle = false;
     for (const op of ops) {
       const matchesBase = op.base === revision || skippedIdle.has(op.base);
       if (op.kind === 'coopCache') {
@@ -608,7 +609,11 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           ({ boardRevision, board, lastReview, completedAt, coop, affinityHistory } = restored);
         } else if (op.kind === 'outline') {
           // Rejudging an edited reply may have passed or replaced this act.
-          if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
+          if (op.beats) {
+            // A rejudged turn used its pre-turn plan. Do not overlay a rewrite
+            // made for the discarded body on the same IDs before its settlement.
+            if (boardRevision !== revisedBase) board = reviseBeats(board, op.beats);
+          } else if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
               board.chapterPlan?.acts.some(a => a.from === op.from)) board = editAct(board, op.from, op.goal);
         } else if (op.kind === 'finish') {
           if (board.status !== 'active') continue;
@@ -620,6 +625,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           // move so restoring an old body and undoing a move remain reversible.
           const settlement = ops.find(s => s.kind === 'settle' && s.base === op.id &&
             (s.revisedDecision || op.reviewText !== undefined) && matchesText(s));
+          if (settlement?.revisedDecision) revisedBase = op.id;
           const decision = settlement?.revisedDecision ?? op.decision;
           const next = transition(board, decision, {
             fromHistory: true, floor: i + 1, deferExits: op.deferExits === true && !settlement?.revisedDecision,
@@ -640,8 +646,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             // With automatic settlement off the original reviewed text has no
             // separate settlement. Other versions must not invalidate it.
             if (sameSettlementText(op.reviewText, settlementBody(msg))) matchedReview = op.id;
-            // Direct edits made before the first settlement still apply to the
-            // revised turn. Edits based on a particular settlement stay versioned.
+            // Player-authored act goals can still apply to the revised turn.
+            // Edits based on a particular settlement stay versioned.
             else if (!settlement) staleSettlement = { index: i, base: op.id };
           }
         } else if (op.kind === 'settle') {

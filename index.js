@@ -1,6 +1,7 @@
 import { ACHIEVEMENT_VIEWS, isSideStory, adultEnabled, ADULT_MODES, DEFAULTS, judgeMode, GENRES, NARRATIVE_MODES, SAVE_VERIFICATION, check, normalizeLayers, normalizeLength, shouldVerifySave } from './src/types.js';
 import { bindRecovery, planRecovery } from './src/history-recovery.js';
 import { editAct } from './src/chapter-plan.js';
+import { pendingBeats } from './src/story-beats.js';
 import { createDirector, playerAction, samePlayerAction } from './src/director.js';
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
 import { watchReplyEdits } from './src/reply-edit.js';
@@ -780,9 +781,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const finish = kind === 'finish';
     if (finish) check(board?.status === 'active', '当前没有进行中的章节');
     const editingPlan = kind === 'outline';
+    const rewrite = editingPlan && options.rewriteBeats;
     if (editingPlan) {
       check(options.revision === revision, '章节进度已改变，请重新调整目标');
-      if (editAct(board, options.from, options.goal) === board) return { unchanged: true };
+      if (rewrite) check(board?.status === 'active' && pendingBeats(board).length, '本章没有待重拟的剧情点');
+      else if (editAct(board, options.from, options.goal) === board) return { unchanged: true };
     }
     const historyAction = kind === 'undo' || kind === 'redo';
     if (historyAction || editingPlan || finish || resettle || kind === 'coop' || kind === 'refresh') check(!engine.settlingReply(anchor), '请等待本轮结算结束');
@@ -858,9 +861,11 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     signal?.addEventListener('abort', abort, { once: true });
     manualRequest = controller;
     if (usesInput) settlingEdit = { controller, user, userText };
+    if (rewrite) settlingEdit = { controller, anchor, replyText, abort };
     try {
       const op = { id: operationId(), base: revision, kind };
-      if (editingPlan) Object.assign(op, { from: options.from, goal: options.goal.trim() });
+      if (rewrite) op.beats = await director.rewriteBeats(board, controller.signal);
+      else if (editingPlan) Object.assign(op, { from: options.from, goal: options.goal.trim() });
       if (kind === 'start') {
         const ids = mode !== 'map' || isSideStory(options?.genre ?? settings().genre, options?.sideStory) ? [] : options?.coopIds ?? [];
         const available = chapterCoopIds(snapshot, settings());
@@ -1027,6 +1032,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
             (pendingTarget ? now.chat[anchorIndex] === anchor : now.chat.at(-1) === anchor) &&
             latest.revision === revision &&
             (!(idle || trigger || kind === 'start') || (mode === coopTrigger(settings()) && latest.rosterRevision === snapshot.rosterRevision)) &&
+            (!rewrite || sameSettlementText(anchor.mes, replyText)) &&
             (!(idle || trigger) || (usableReply(anchor) && anchor.mes === replyText)) &&
             (!autoTrigger || skipAffinity === !settings().coopIdleSettlement) &&
             (resettle ? settlementCandidate(now.chat, latest, now.chatMetadata) === recovery &&
@@ -1167,6 +1173,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       bookStatus: getPromptWorldbookStatus,
       start: (o, signal) => manual('start', o, signal),
       editAct: options => manual('outline', options, undefined, askSkipped),
+      rewriteBeats: director.rewriteBeats && ((revision, signal) => manual('outline', { revision, rewriteBeats: true }, signal, askSkipped)),
       finish: () => manual('finish', undefined, undefined, askSkipped).catch(report),
       historyBusy: () => engine.settlingReply(context().chat.at(-1)),
       undo: () => manual('undo', undefined, undefined, askSkipped).catch(report),
@@ -1553,6 +1560,13 @@ export function mount({ context, director: substitute, connectionTest, loadModel
       if (name === 'MESSAGE_EDITED') {
         if (edits.finish(index, true)) return;
         const edit = settlingEdit, message = context().chat[index];
+        if (message && edit?.anchor === message && manualRequest === edit.controller &&
+            !sameSettlementText(edit.replyText, message.mes) && !savingChats.has(owner(context()))) {
+          map.cancelBeats();
+          if (manualRequest === edit.controller) edit.abort();
+          schedule();
+          return;
+        }
         if (waitingInput && waitingInput.chatId === owner(context()) && message?.is_user &&
             waitingInput.tail === message && waitingInput.swipe === message.swipe_id &&
             samePlayerAction(waitingInput.text, message.mes)) return;
