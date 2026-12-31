@@ -30,6 +30,7 @@ const nodeOptional = [
   'entryModifier',
   'origin',
   'revealed',
+  'sceneCorrected',
   'coop',
 ];
 const edgeOptional = ['opportunityCost', 'conditionFlag', 'locked', 'pendingAction'];
@@ -39,7 +40,7 @@ export const cleanEdge = (e) => dropBlank(e, edgeOptional);
 function validateCoop(c) {
   fields(c, ['characterId', 'characterName', 'targetRank', 'capsuleId', 'totalTurns', 'turnsPlayed',
     'stage', 'requiresRelationship', 'confirmedRelationship', 'status', 'boonHint', 'playerResponded', 'capsule'],
-    ['archive', 'failure', 'boonId'], '羁绊格');
+    ['archive', 'failure', 'boonId', 'inlineOpening'], '羁绊格');
   check(id(c.characterId) && string(c.characterName) && id(c.capsuleId) &&
     Number.isInteger(c.targetRank) && c.targetRank >= 1 && c.targetRank <= 10, '羁绊格角色或阶级无效');
   check([2, 3].includes(c.totalTurns) && Number.isInteger(c.turnsPlayed) &&
@@ -56,6 +57,7 @@ function validateCoop(c) {
 }
 
 export const coopBoonId = node => 'coop_boon_' + node.layer + '_' + node.col;
+export const awaitingCoopReply = c => c.turnsPlayed === 0 || c.inlineOpening === true;
 export const coopInProgress = node => node?.type === 'coop' && node.coop?.status === 'active';
 
 export function nodeSchema(n) {
@@ -72,7 +74,7 @@ export function nodeSchema(n) {
   check(string(n.title) && string(n.situation), '格子缺少标题或局势');
   for (const k of ['script', 'goal', 'foreshadowHook', 'unlockHint', 'entryModifier', 'recap'])
     if (k in n) check(string(n[k]), '无效的格子文本 ' + k);
-  for (const k of ['hiddenEnding', 'hydrated', 'revealed'])
+  for (const k of ['hiddenEnding', 'hydrated', 'revealed', 'sceneCorrected'])
     if (k in n) check(typeof n[k] === 'boolean', '无效的格子开关');
   if ('status' in n)
     check(

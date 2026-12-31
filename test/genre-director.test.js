@@ -680,7 +680,8 @@ test('重绘一次请求提供全部新选择，连续重绘不碰撞且重放�
     assert.equal(routes(after).length, 4);
     assert.ok(routes(after).every(e => e.opportunityCost && after.nodes[e.to].hydrated));
     assert.equal(after.endingNodeIds.length, 4);
-    assert.ok(after.endingNodeIds.every(id => !after.nodes[id].hiddenEnding));
+    assert.equal(after.endingNodeIds.filter(id => after.nodes[id].hiddenEnding).length, 1);
+    assert.equal(after.nodes[after.endingNodeIds[0]].layer, 7);
     assert.ok(after.endingNodeIds.every(id => !previous.nodes[id] && after.nodes[id].situation));
     assert.equal(validateBoardGraph(after), true);
     previous = after;
@@ -1234,7 +1235,8 @@ for (const locked of [true,false]) {
     assert.equal(next.nodes.n12_0.entryModifier,decision.entryModifier);
     assert.equal(next.nodes.n13_1.hydrated,true);
     assert.equal(routes(next)[0].actionPrompt,reply.choices[0].actionPrompt);
-    assert.deepEqual(next.flags.slice(0,2),reply.flags);
+    assert.deepEqual(next.flags.map(f=>f.kind),['cost']);
+    assert.deepEqual(settleBoard(next, {recap:'进入暗廊',flags:reply.flags}).flags.slice(1),reply.flags);
     const prompt = model.prompts[0];
     assert.match(prompt,/顶层.*target.*recap.*entryModifier.*禁止.*details/);
     const examples = prompt.split('\n').filter(line=>line.startsWith('{"route":')).map(line=>JSON.parse(line));

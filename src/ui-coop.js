@@ -1,3 +1,5 @@
+import { awaitingCoopReply } from './board.js';
+import { scheduledEvent } from './coop-opening.js';
 import { COOP_THRESHOLDS, COOP_TRIGGERS, coopTrigger } from './coop-model.js';
 import { el, button, notice } from './dom.js';
 import { roleImporter } from './ui-role-import.js';
@@ -146,9 +148,9 @@ export function coopNodeStatus(node) {
 
 const triggerHelp = {
   map: '互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。',
-  manual: '新副本不生成羁绊格。达到门槛后，在管理角色或当前事件中手动触发。副本中触发会暂停路线，演出结束后回到原格。',
-  auto: '新副本不生成羁绊格。章间有就绪角色时，AI 会根据每楼正文判断时机，合适时安排一人从下轮开始演出。可与章间好感共用一次判断。',
-  always: '新副本不生成羁绊格。副本中和章间，AI 按正文判断是否触发、选择哪位就绪角色。演出从下轮开始，结束后返回原进度。极简模式有就绪角色时也会调用楼后裁判。',
+  manual: '新副本不生成羁绊格。选择就绪人物后，下次发送时由主对话 AI 把首轮融入正常回复。',
+  auto: '新副本不生成羁绊格。章间有就绪人物时，生成前根据玩家输入和现场判断时机，主对话 AI 自然写出首轮。',
+  always: '新副本不生成羁绊格。副本中和章间都在生成前选人并企划，首轮随正常剧情一起写出。只有实际演出后才暂停路线。',
 };
 
 function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharacter, drafts, captures, actions, mode, trigger) {
@@ -201,6 +203,16 @@ function rolePage(body, characters, nodes, queue, dispatch, locate, focusCharact
 
 function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatch, locate, mode, trigger) {
   const { board } = snapshot;
+  const scheduled = scheduledEvent(snapshot, { coopTrigger: mode });
+  if (scheduled) {
+    const { characterName, characterId, capsule } = scheduled.slot;
+    const box = card(characterName + ' · ' + capsule.title);
+    box.append(el('p', null, '已安排。下一次发送时，主对话 AI 会把首轮融入正常回复。'),
+      actionButton('暂不演出', () => dispatch({ type: 'dismiss', id: characterId }), '已取消安排，角色仍在就绪队列。'),
+      actionButton('重新生成未演部分', () => dispatch({ type: 'regenerate', id: characterId }), '已更新计划'));
+    body.append(box);
+    return;
+  }
   if (!current || (current.coop.status !== 'active' && mode !== 'map')) {
     const placed = card('本章已编入的羁绊格');
     if (!nodes.length) placed.append(el('p', 'coop-muted', '本章尚未编入羁绊格。'));
@@ -239,8 +251,10 @@ function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatc
         dispatch({ type: 'reconsider', id: e.characterId }), '已撤销确认，请重新选择关系'));
     if (e.confirmedRelationship && e.turnsPlayed >= e.totalTurns)
       line.append(el('small', null, '可核对当前楼层正文并补齐归档。'));
-    if (board.standaloneCoop && !e.turnsPlayed && !actions.missingSettlement?.(snapshot))
-      line.append(el('small', null, '事件已安排。回到聊天发送下一条消息开始演出。'),
+    if (board.standaloneCoop && awaitingCoopReply(e) && !actions.missingSettlement?.(snapshot))
+      line.append(el('small', null, e.inlineOpening
+        ? '首轮已随本楼剧情演出。可以直接回应，暂缓会保留原文并恢复原进度。'
+        : '事件已安排。回到聊天发送下一条消息开始演出。'),
         actionButton('暂不演出', () => dispatch({ type: 'dismiss', id: e.characterId }), '已返回原进度，角色仍在就绪队列。'));
     else line.append(archiveButton('核对并补齐归档', e, dispatch));
     box.append(line);
@@ -255,7 +269,7 @@ function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatc
     const extra = field('额外要求（可留空）', 'textarea', '');
     regenerate.append(extra.wrap, actionButton('生成未演部分', () =>
       dispatch({ type: 'regenerate', id: e.characterId, extra: extra.control.value.trim() }), '已重新生成未演部分'));
-    if (!board.standaloneCoop || e.turnsPlayed)
+    if (!board.standaloneCoop || !awaitingCoopReply(e))
       box.append(actions.missingSettlement?.(snapshot) ? el('small', null, '请先补结算本楼，再记录失败。') : retry);
     if (e.turnsPlayed < e.totalTurns) box.append(regenerate);
   }
@@ -460,7 +474,7 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
   function trigger(parent, character) {
     if (mode !== 'manual') return;
     const start = actionButton('手动触发 · ' + character.name, () => dispatch({ type: 'trigger', id: character.id }));
-    start.disabled = Boolean(settings.enabled === false || snapshot.staleSettlement || actions.coopBusy?.() ||
+    start.disabled = Boolean(scheduledEvent(snapshot, settings) || settings.enabled === false || snapshot.staleSettlement || actions.coopBusy?.() ||
       actions.missingSettlement?.(snapshot) || current?.coop.status === 'active' || (board?.status === 'active' && board.sideStory));
     parent.append(start);
   }

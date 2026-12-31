@@ -104,12 +104,14 @@ function endingReport(board, start, actions = {}) {
   const { endingTitle, tone, summary, aftermath, unresolvedCosts, keyStates } = chapterSummary(board, false);
   const report = el('section', 'ending-report');
   const heading = el('header', 'outcome-head');
-  heading.append(el('strong', null, board.endedEarly ? '本章已主动结束' : '👑 本章结局结算'));
+  const provisional = actions.settlementStatus?.missing && !actions.settlementStatus.pendingCore;
+  heading.append(el('strong', null, board.endedEarly ? '本章已主动结束' :
+    provisional ? '本章结局预判 · 待正文核对' : '👑 本章结局结算'));
   const badge = outcomeBadge(tone);
   if (badge) heading.append(badge);
   report.append(heading, el('h3', 'ending-title', endingTitle), el('p', null, summary));
   const scoreSection = renderScoreSection(board, {
-    animate: actions.shouldAnimateEnding?.(board),
+    animate: !provisional && actions.shouldAnimateEnding?.(board),
     onSkip: () => actions.markEndingAnimated?.(board),
     notice,
   });
@@ -162,10 +164,8 @@ export function fillRoute(edge, edit, { textarea, send, select, close, chatKey }
   if (edit) textarea.focus();
   else send.click();
 }
-export function settlementProgress({ preparing, combined, autoTrigger, idle, planning, missing }, compact = false) {
-  if (preparing) return '正在准备羁绊事件…';
-  if (combined) return '正在结算章间好感与羁绊时机…';
-  if (autoTrigger) return '正在判断章间羁绊时机…';
+export function settlementProgress({ opening, idle, planning, missing }, compact = false) {
+  if (opening) return '正在核对章间羁绊首轮…';
   if (idle) return '正在结算章间好感…';
   if (planning) return '正在推演下一步行动…';
   if (compact) return missing ? '正在结算…' : '正在重新结算…';
@@ -173,10 +173,9 @@ export function settlementProgress({ preparing, combined, autoTrigger, idle, pla
 }
 
 export function settlementNotice(info) {
-  const { action, pending, feedback, missing, idle, autoTrigger, combined, preparing, optional, planning, pendingCore } = info;
+  const { action, pending, feedback, missing, idle, opening, optional, planning, pendingCore } = info;
   const message = pending ? settlementProgress(info) : feedback?.message ?? (
-    combined ? '正文已变更，请重新结算章间好感与羁绊时机。' :
-    autoTrigger ? '正文已变更，请重新判断章间羁绊。' :
+    opening ? '正文已变更，请重新核对首轮互动。' :
     idle ? '本楼章间正文已变更，好感结算尚未更新。' :
     pendingCore ? '终局核心目标待核对，请手动补结算完成评级。' :
     planning ? '下一步行动尚未生成，请补结算本楼。' :
@@ -184,13 +183,10 @@ export function settlementNotice(info) {
     missing ? '本楼已判路，尚未结算好感、线索与路线。' : '本楼正文已变更，结算尚未更新。');
   const status = el('div', 'route-status');
   status.setAttribute('role', !pending && feedback?.failed ? 'alert' : 'status');
-  if (preparing) {
-    status.append(el('span', null, message), button('中断生成', action));
-  } else if (pending && !feedback?.pending) {
+  if (pending && !feedback?.pending) {
     status.textContent = message;
   } else {
-    const labels = combined ? ['补结算章间好感与羁绊时机', '重试章间好感与羁绊时机', '结算中…'] :
-      autoTrigger ? ['重新判断章间羁绊', '重试章间羁绊', '判断中…'] :
+    const labels = opening ? ['核对羁绊首轮', '重试核对羁绊首轮', '核对中…'] :
       idle ? ['补结算章间好感', '重试章间好感结算', '结算中…'] :
       missing ? ['补结算本楼', '重试补结算', '补结算中…'] :
       ['按当前正文重新结算', '重试重新结算', '重新结算中…'];
@@ -253,12 +249,15 @@ export function renderChoices(anchor, b, actions) {
       const event = current.coop;
       const round = Math.min(event.turnsPlayed + 1, event.totalTurns);
       bar.append(el('strong', 'route-heading',
-        `💎 ${event.characterName} · Rank ${event.targetRank} · 第 ${round}/${event.totalTurns} 轮 · ${stageNames[event.stage]}`));
+        event.inlineOpening
+          ? `💎 ${event.characterName} · ${event.capsule.title} · 首轮已融入本楼（1/${event.totalTurns}）`
+          : `💎 ${event.characterName} · Rank ${event.targetRank} · 第 ${round}/${event.totalTurns} 轮 · ${stageNames[event.stage]}`));
       const line = el('div', 'coop-line');
       if (actions.openCoopEvent) line.append(button('打开当前事件面板', actions.openCoopEvent, 'text-button'));
       if (event.requiresRelationship && event.confirmedRelationship && event.turnsPlayed >= event.totalTurns && actions.coop) {
         line.append(archiveButton('按本楼归档', event, actions.coop), el('small', null, '也可继续发送消息收束后自动归档'));
-      } else line.append(el('small', null, b.standaloneCoop && !event.turnsPlayed
+      } else if (event.inlineOpening) line.append(el('small', null, '直接回应角色，下一条回复进入第 2 轮。'));
+      else line.append(el('small', null, b.standaloneCoop && !event.turnsPlayed
         ? '事件已安排。发送下一条消息开始演出。' : '可直接输入你的回应，继续当前格的演出。'));
       bar.append(line);
       anchor.after(bar);

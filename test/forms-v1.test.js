@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDirector } from '../src/director.js';
+import { makeBook } from '../src/achievements.js';
 import { createMap } from '../src/ui-map.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { requestJSON } from '../src/llm.js';
@@ -11,7 +12,7 @@ import { append, metadata, replay, selectReplyBody, writeMetadata } from '../src
 import { prepareBoard, routes } from '../src/board.js';
 import { DEFAULTS, GENRES, getDefaultTemplate, getFlavorMeta, getNodeMeta } from '../src/types.js';
 import * as chatPresets from '../src/presets.js';
-import { advance, detail, endingOutcome, fixture, openingFacts, verdict } from './fixture.js';
+import { advance, detail, endingOutcome, fixture, openingFacts, replan, verdict } from './fixture.js';
 
 import { Element, installDOM } from './dom-fixture.js';
 
@@ -1825,6 +1826,14 @@ test('隔离演练的七列开局、奇招、重绘与 Swipe 走实际事件入�
     $('send_textarea').value = '趁涨潮重新寻找航路';
     form.dispatchEvent(new Event('submit', { cancelable: true }));
     await new Promise(setImmediate);
+    if (route === 'replan') {
+      for (let i=0; i<100 && !find(e => e.className === 'sg-recovery'); i++)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      const confirm = find(e => e.textContent === '确认改变走向');
+      assert.ok(confirm, find(e => e.className === 'sg-recovery')?.children[1].textContent);
+      confirm.click();
+      await new Promise(setImmediate);
+    }
     const recovery = find(e => e.className === 'sg-recovery');
     assert.equal(recovery?.children[1].textContent, undefined);
   }
@@ -1953,11 +1962,12 @@ for (const mode of ['smart', 'precise', 'minimal']) test('新副本开篇先在�
   assert.equal(routes(board())[0].actionTitle, '查验密信');
 });
 
-test('开篇等待结算时继续输入只承接现场，不重复演出；迟到结果不污染新楼', async t => {
+test('开篇等待结算时继续输入先收妥开篇，再判下一次行动', async t => {
   let resolveOld;
   const source = { ...fixture(), opening: true };
   const h = setupRetry(t, '来到码头', '打开信封。', {
     start: async () => source,
+    decide: async () => verdict('stay'),
     settleReply: () => new Promise(resolve => { resolveOld = resolve; }),
   });
   const { chat } = h.ctx;
@@ -1971,13 +1981,15 @@ test('开篇等待结算时继续输入只承接现场，不重复演出；迟�
   await nextTick();
   const follow = { is_user: true, mes: '再问信使' };
   chat.push(follow);
-  await h.app.engine.intercept();
-  assert.match(metadata(follow).receipt.prompt, /开篇已演出/);
-  assert.doesNotMatch(metadata(follow).receipt.prompt, /【本章开篇演出】/);
-  resolveOld(openingFacts(source));
+  const pending = h.app.engine.intercept();
   await nextTick();
-  assert.equal(metadata(h.reply).ops.length, 1);
-  assert.equal(routes(replay(chat).board).length, 0);
+  assert.equal(metadata(follow).receipt, undefined);
+  resolveOld(openingFacts(source));
+  await pending;
+  assert.doesNotMatch(metadata(follow).receipt.prompt, /【本章开篇演出】/);
+  assert.equal(metadata(h.reply).ops.length, 2);
+  assert.equal(metadata(follow).receipt.base, metadata(h.reply).ops[1].id);
+  assert.ok(routes(replay(chat).board).length);
 });
 
 function setupRetry(t, input, replyText, director) {
@@ -3573,4 +3585,84 @@ test('补判读正文偏好时切换 Swipe，不结算也不写入原楼', async
   assert.equal(replay(ctx.chat).revision, 'start');
   reply.swipe_id = 0;
   assert.equal(metadata(reply).turn.op, null);
+});
+
+test('开新章等候终局结算，继承正文修正的余波和收获，不重发结算', async t => {
+  let finish, inherited, calls = 0;
+  const h = setupRetry(t, '去海灯', '', {
+    decide: async () => verdict('skip', { target:'beacon', recap:'抵达海灯', outcome:endingOutcome(), details:[detail('beacon')] }),
+    settleReply: () => { calls++; return new Promise(resolve => { finish = resolve; }); },
+    start: async options => { inherited = options.carryOver; return fixture(); },
+  });
+  h.ctx.chat.pop();
+  await h.app.engine.intercept();
+  const reply = {mes:'众人拿回了账本。'};
+  h.ctx.chat.push(reply);
+  await h.events.received(2,'normal');
+  await nextTick();
+  const carryOver = chapterCarryOver(replay(h.ctx.chat).board);
+  assert.ok(carryOver.aftermath);
+  const start = h.app.manual('start', { carryOver });
+  await nextTick();
+  assert.equal(inherited, undefined);
+  finish({recap:reply.mes, flags:[{id:'ledger',kind:'clue',text:'追回账本'}], carryFlagIds:['ledger'], remainingAftermath:''});
+  await start;
+  assert.equal(calls, 1);
+  assert.equal(inherited.aftermath, '');
+  assert.deepEqual(inherited.keyStates, ['追回账本']);
+  assert.deepEqual(metadata(reply).ops.map(o=>o.kind), ['turn','settle','start']);
+});
+
+test('极简模式首次补算已编辑的终局，用一次请求修正本楼评分并保留旧分', async t => {
+  const calls = [];
+  const h = setupRetry(t, '去海灯', '', {
+    decide: async () => {
+      calls.push('turn');
+      return verdict('skip', { target:'beacon', recap:'抵达', outcome:endingOutcome(), details:[detail('beacon')],
+        achievements:{core:'holding', coreReason:'修好了灯', updates:[{id:'beacon.1',level:2,reason:'修复',finalAction:true}]} });
+    },
+    settleReply: async (board,text,_signal,_coop,options) => {
+      calls.push('settle');
+      assert.equal(text,'海灯彻底毁了。');
+      assert.equal(options.forecast.goals[1][2], 2);
+      return {recap:text,flags:[],achievements:{core:'failed',coreReason:text,updates:[]},
+        endingReview:{tone:'turbulent',payoffs:[text]}};
+    },
+  });
+  const initial = metadata(h.ctx.chat[0]).ops[0].board;
+  initial.achievements = makeBook(initial, {beacon:{achievements:['修灯','找到船长','求援'].map(name=>({name,goal:name}))}});
+  Object.assign(initial.achievements.items[1], {level:2,reason:'船长已经获救'});
+  h.ctx.extensionSettings.storyGrid.judgeMode = 'minimal';
+  h.ctx.chat.pop();
+  await h.app.engine.intercept();
+  const reply = {mes:'灯修好了。'};
+  h.ctx.chat.push(reply);
+  await h.events.received(2,'normal');
+  assert.deepEqual(calls, ['turn']);
+  assert.equal(replay(h.ctx.chat).board.outcome.score.total, 70);
+  reply.mes = '海灯彻底毁了。';
+  selectReplyBody(reply, '灯修好了。');
+  await h.app.manual('resettle');
+  const b = replay(structuredClone(h.ctx.chat)).board;
+  assert.equal(b.outcome.score.total, 30);
+  assert.equal(b.outcome.score.core, 'failed');
+  assert.equal(b.achievements.items[1].reason, '船长已经获救');
+  assert.equal(b.currentNodeId,'beacon');
+  assert.deepEqual(calls, ['turn','settle']);
+});
+
+test('补判自由行动要求重绘时，取消保留正文和原图，不再发楼后请求', async t => {
+  let calls = 0;
+  const h = setupRetry(t, '离开港口', '雾港消失在视野中。', {
+    decide: async () => replan(),
+    settleReply: async () => { calls++; return {flags:[], recap:'离开'}; },
+  });
+  const pending = h.app.manual('retryTurn');
+  await nextTick();
+  h.find(e => e.textContent === '保留原路线').click();
+  await assert.rejects(pending, /已取消重绘/);
+  assert.equal(calls, 0);
+  assert.equal(h.reply.mes,'雾港消失在视野中。');
+  assert.equal(metadata(h.reply).turn.op,null);
+  assert.equal(replay(h.ctx.chat).revision,'start');
 });

@@ -351,7 +351,7 @@ for (const edit of ['', '改正文', '改正文并重绘']) {
         return {flags:[],recap:body,beatReview:{hits:[fact]}};
       },
     };
-    const {app,ctx} = mounted(t, chat, director, async () => true);
+    const {app,ctx,byText} = mounted(t, chat, director, async () => true);
     ctx.extensionSettings.storyGrid.judgeMode = 'minimal';
     await app.manual('retryTurn', {});
     assert.equal(metadata(reply).turn.op.postDisabled, true);
@@ -364,7 +364,12 @@ for (const edit of ['', '改正文', '改正文并重绘']) {
       selectReplyBody(reply, original);
       assert.equal(resettlementReply(chat,replay(chat)), reply);
     }
-    await app.manual('resettle', {});
+    const result = app.manual('resettle', {});
+    if (replan) {
+      await new Promise(setImmediate);
+      byText('确认改变走向').click();
+    }
+    await result;
     const snapshot = replay(structuredClone(chat));
     assert.equal(moves, edit ? 2 : 1);
     assert.equal(snapshot.staleSettlement, null);

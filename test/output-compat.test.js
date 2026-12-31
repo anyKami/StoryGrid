@@ -66,7 +66,9 @@ test('裁决按编号还原字典，排除旧出口回显，去重相同行动�
   const { director, calls } = judge([raw]);
   const result = await director.decide(board, '叩响钟楼');
   assert.deepEqual(result.choices, [action('watch_gate')]);
-  assert.deepEqual(result.flags, [{ id: 'token', kind: 'clue', text: '一枚铜牌' }]);
+  assert.deepEqual(result.flags, []);
+  const retrospective = await judge([raw]).director.decide(board, '叩响钟楼', null, false, undefined, '我接过一枚铜牌。');
+  assert.deepEqual(retrospective.flags, [{ id: 'token', kind: 'clue', text: '一枚铜牌' }]);
   assert.equal(transition(board, result).currentNodeId, 'watch');
   assert.deepEqual(raw, original);
   assert.match(calls[0], /自由 align.*ferry_gate.*ferry_inn/);

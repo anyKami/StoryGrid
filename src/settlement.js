@@ -1,8 +1,10 @@
-import { earned } from './achievements.js';
-import { applyAffinity, autoInChapter, coopSlot } from './coop-model.js';
-import { adultEnabled, check, GENRES } from './types.js';
+import { canOpenHere, playedOpening } from './coop-opening.js';
+import { earned, hasCoreRuling } from './achievements.js';
+import { outgoing, readyEntry, routes } from './board.js';
+import { applyAffinity } from './coop-model.js';
+import { check, OUTCOMES, string } from './types.js';
 import { previousAffinityContext, samePlayerAction } from './director.js';
-import { beforeTurn, metadata, operationId, replay } from './state.js';
+import { beforeTurn, metadata, replay, stripIllustrations } from './state.js';
 import { eventFacts, settleBoard, transition } from './transitions.js';
 
 // Trust the committed user input only after the character has posed their question.
@@ -37,30 +39,53 @@ export function settlementKey({ rosterRevision, coop, sideFloors, revision }, bo
     event.status, event.turnsPlayed, event.confirmedRelationship], ...(planRevision ? [planRevision] : [])]);
 }
 
-// The plan belongs to the triggering reply. Replay must never ask the AI again.
-export async function prepareEvent(character, board, settings, director, signal) {
-  // Respect a deliberately chosen main chapter, never an implicit side-story default.
-  const chapter = board && !board.sideStory ? board : null;
-  const adultMode = chapter?.status !== 'active' && settings.adultMode === 'off'
-    ? 'off' : chapter?.adultMode ?? settings.adultMode;
-  const preferred = chapter ? chapter.genre ?? 'adventure' : settings.genre;
-  const fallback = (!chapter && GENRES[preferred]?.sideStoryDefault) ||
-    (GENRES[preferred]?.adult && !adultEnabled(adultMode));
-  const genre = fallback ? 'romance' : preferred;
-  const genreRule = genre === 'custom' ? (chapter ? chapter.genreRule : settings.customGenreRule) : undefined;
-  const plan = await director.prepareCoopCapsule(character, {
-    genre: chapter && !fallback ? chapter : genre, genreRule, adultMode, turns: settings.coopTurns,
-    chapterIntent: '从当前对话自然切入独立羁绊互动，下一次回复才算首轮。不要安排玩家赶往地图格或推进原有路线。',
-  }, signal);
-  signal.throwIfAborted();
-  const slot = coopSlot(character, { ...plan, id: operationId(), characterId: character.id, targetRank: character.pendingTargetRank });
-  return { slot, genre, genreRule, adultMode, sideStory: chapter ? chapter.sideStory : false };
+// Only offer reachable, already written alternatives. Never reveal a mystery to correct a move.
+function movementOptions(before, target) {
+  const origin = before.nodes[before.currentNodeId];
+  const alternatives = routes(before).filter(e => e.to !== target && readyEntry(before, e)).map(e => ({
+    id: e.to, title: before.nodes[e.to].title, edgeId: e.id, opportunityCost: e.opportunityCost,
+    exits: outgoing(before, e.to).map(({ id, to }) => {
+      const n = before.nodes[to];
+      return { id, to, type: n.type, ...(n.type !== 'mystery' && { title: n.title }) };
+    }),
+  }));
+  return { origin: { id: origin.id, title: origin.title }, alternatives };
+}
+
+function correctArrival(movement, arrival, text, facts) {
+  if (!string(arrival?.quote)) return;
+  const quote = arrival.quote.replace(/\s+/gu, '');
+  if (quote.length < 4 || quote.length > 100 || !stripIllustrations(text).replace(/\s+/gu, '').includes(quote)) return;
+  const move = { audit: { stage: true, goal: true, bottleneck: true }, flags: [], details: [], choices: [] };
+  if (arrival.target === movement.origin.id) {
+    facts.details = [];
+    facts.choices = [];
+    return { ...move, route: 'stay' };
+  }
+  const edge = movement.alternatives.find(e => e.id === arrival.target);
+  if (edge) return { ...move, route: 'align', target: edge.id, edgeId: edge.edgeId, recap: facts.recap, deferExits: true };
+}
+
+function correctEnding(decision, review, facts) {
+  const data = facts.achievements;
+  const payoffs = review?.payoffs;
+  const corrected = Array.isArray(payoffs) && payoffs.length >= 1 && payoffs.length <= 3 && payoffs.every(string);
+  // A routine empty update list must not erase the final action's points.
+  const rescore = hasCoreRuling(data) && ((hasCoreRuling(decision.achievements) && data.core !== decision.achievements.core) ||
+    (Array.isArray(data.updates) && (corrected || data.updates.length)));
+  if (!rescore && !corrected) return;
+  const tone = Object.hasOwn(OUTCOMES, review?.tone) ? review.tone : decision.outcome.tone;
+  const outcome = { ...decision.outcome, tone, summary: string(data?.summary) ? data.summary : facts.recap,
+    payoffs: corrected ? payoffs : [facts.recap] };
+  if (!rescore) return { ...decision, outcome };
+  const { updates, bonus, core, coreReason } = data;
+  return { ...decision, outcome, achievements: { ...decision.achievements, updates, bonus, core, coreReason } };
 }
 
 // A normal pre-turn decision predates the reply. A retrospective judgment
 // (including one saved by older versions) may itself contain facts from it.
 // Re-evaluate those and edited endings from the original pre-move snapshot.
-export async function settleText({ chat, chatMetadata, index, user, board, base, text, director, signal, current, cache, recheck, keepDecision, archiveConfirmed, settings, pendingTurn, skipAffinity = false, corePatch = false }) {
+export async function settleText({ chat, chatMetadata, index, user, board, base, text, director, signal, current, cache, prior, confirmReplan, recheck, keepDecision, archiveConfirmed, settings, pendingTurn, skipAffinity = false, corePatch = false }) {
   const effectiveSkipAffinity = skipAffinity || corePatch;
   const info = metadata(chat[index]);
   let turn = pendingTurn ?? info.ops?.find(op => op.kind === 'turn' && op.id === base);
@@ -78,9 +103,9 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const snapshot = replay(chat, index, chatMetadata);
   // Roster edits intentionally leave the movement revision unchanged. A
   // previous swipe's verdict may mention retired IDs, or omit a new role.
-  const autoTrigger = !effectiveSkipAffinity && autoInChapter(settings?.(), board);
+  const opening = !effectiveSkipAffinity && turn?.opening;
   const oldKey = settlementKey(snapshot, board, chat);
-  const key = autoTrigger ? JSON.stringify(['always', settings().coopTurns, oldKey, ...(snapshot.cooldownIds ?? [])]) : oldKey;
+  const key = opening ? JSON.stringify([oldKey, opening.slot.capsuleId]) : oldKey;
   if (cache && ((cache.settlementKey ?? null) !== key ||
       cache.result?.coopAffinity?.some(row => !Object.hasOwn(snapshot.coop.characters, row.id)))) cache = null;
   const reviewed = turn && (turn.reviewed || (receipt?.op === null && receipt.base === turn.base &&
@@ -100,22 +125,45 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
       revisedDecision = await director.decide(before.board, input, null, false, signal, text, ending, before.coop, experience);
       signal.throwIfAborted();
       if (!current()) return null;
+      if (reviewed && revisedDecision.route === 'replan' && confirmReplan) {
+        check(await confirmReplan(revisedDecision.recap, signal, true), '已取消重绘，原路线未改变');
+        if (!current()) return null;
+      }
       if (ending) {
         check(revisedDecision.route === ending.route && revisedDecision.target === ending.target,
           '重新结算不能更改已选终点');
         if (ending.edgeId) revisedDecision = { ...revisedDecision, edgeId: ending.edgeId };
       }
     }
-    board = transition(before.board, revisedDecision, { floor: index + 1 });
+    board = transition(before.board, revisedDecision, { floor: index + 1, deferExits: revisedDecision.deferExits === true });
+  }
+  let original, movement, forecast;
+  if (!cache && !revisedDecision && !corePatch && !reviewed && turn?.id === base &&
+      ['align', 'skip', 'wildcard'].includes(turn.decision.route) && !board.nodes[board.currentNodeId].coop) {
+    prior ??= beforeTurn(chat, index, chatMetadata, turn);
+    if (prior.revision === turn.base && !prior.staleSettlement && prior.board?.status === 'active') {
+      original = prior.board;
+      if (board.status === 'active') movement = movementOptions(original, board.currentNodeId);
+      else if (turn.decision.outcome && !board.outcome?.score?.missingReview) {
+        const goals = original.achievements?.items.filter(i => i.end === board.currentNodeId).map(i => [i.id, i.goal, i.level]);
+        forecast = { outcome: board.outcome, goals: goals?.length ? goals : undefined, awards: turn.decision.achievements };
+      }
+    }
   }
   const expected = info.turn?.input ?? receipt?.input;
   const player = expected === undefined || samePlayerAction(expected, user?.mes) ? user : null;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
-    playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, autoTrigger,
+    playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, ...(opening && { opening: opening.slot }),
+    ...(movement && { movement }), ...(forecast && { forecast }),
     ...(effectiveSkipAffinity && { skipAffinity: true }),
     ...(snapshot.cooldownIds && { cooldownIds: snapshot.cooldownIds }), ...(archiveConfirmed && { archiveConfirmed }),
   });
-  const { triggerId = cache?.triggerId, ...facts } = raw;
+  const { coopOpened, arrival, endingReview, ...facts } = raw;
+  if (movement) revisedDecision = correctArrival(movement, arrival, text, facts);
+  if (forecast) revisedDecision = correctEnding(turn.decision, endingReview, facts);
+  if (original && revisedDecision) {
+    board = transition(original, revisedDecision, { floor: index + 1, deferExits: revisedDecision.deferExits === true });
+  }
   if (effectiveSkipAffinity) delete facts.coopAffinity;
   const result = corePatch
     ? { recap: facts.recap, flags: [], ...(facts.achievements && { achievements: facts.achievements }) }
@@ -125,13 +173,9 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const archived = !corePatch && board.nodes[board.currentNodeId].coop?.status === 'active' &&
     settled.nodes[settled.currentNodeId].coop?.status === 'completed';
   const record = { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };
-  if (!effectiveSkipAffinity && autoTrigger && autoInChapter(settings(), settled)) {
-    if (cache?.event) record.event = cache.event;
-    else if (!snapshot.cooldownIds?.includes(triggerId) && ready.pendingQueue.includes(triggerId)) {
-      // A new swipe may reuse the timing verdict. Its plan belongs to its own coopStart.
-      record.triggerId = triggerId;
-      return { archived, record, triggerId };
-    }
+  if (opening && canOpenHere(settled)) {
+    const event = playedOpening(opening, ready, cache ? Boolean(cache.event) : coopOpened);
+    if (event) record.event = event;
   }
   return { archived, record };
 }

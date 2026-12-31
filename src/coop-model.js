@@ -28,18 +28,6 @@ export const COOP_THRESHOLDS = {
 export const emptyCoop = () => ({ characters: {}, capsules: {}, pendingQueue: [] });
 const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
-// Minimal mode only needs a timing check for an already eligible character.
-export function hasReadyCandidate({ coop, cooldownIds }) {
-  return coop.pendingQueue.some(id => !cooldownIds?.includes(id));
-}
-
-// The scoring prompt allows up to eight affinity points in one reply.
-export function canAutoTrigger(coop, c, score, cooldownIds) {
-  const threshold = COOP_THRESHOLDS[c.rankPlan]?.[c.rank ?? 0];
-  return !cooldownIds?.includes(c.id) && (coop.pendingQueue.includes(c.id) ||
-    (score && !c.locked && threshold !== undefined && c.affinity + 8 >= threshold));
-}
-
 export function reachesCoopThreshold(coop, rows) {
   return rows?.some(({ id, delta }) => {
     const c = coop.characters[id];

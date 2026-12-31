@@ -60,7 +60,7 @@ test('四种题材的重点模式贯穿推荐、开局、正文、改道和结�
       audit:{stage:false, goal:true, bottleneck:true}, recap:'离开会场' });
     const redraw = await director.decide(b, '离开会场');
     const next = transition(b, redraw);
-    assert.ok(next.chapterPlan.acts.at(-1).goal.includes(peak));
+    assert.ok(next.chapterPlan.acts.at(-2).goal.includes(peak));
     assert.ok(!redraw.replacement.acts.some(a => a.goal.includes(GENRES[genre].rhythm[0])));
     assert.match(model.calls.at(-1), /承接当前进展与张力，不重演开场/);
     model.answer = () => ({ flags:[], recap:'已经离开' });

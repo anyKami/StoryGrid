@@ -77,7 +77,7 @@ export function beatContext(board) {
   const all = liveBeats(board);
   if (!all.length) return '';
   return '剧情点（幕后机会，仅 result 是已发生的结果）：' +
-    JSON.stringify(all.map(({id, kind, title, when, event, result}) => result ? {title, result} : {id, kind, title, when, event})) +
+    JSON.stringify(all.map(({id, kind, title, when, event, result}) => result ? {kind, title, result} : {id, kind, title, when, event})) +
     '。推演下格时优先找与玩家选择和现场吻合的一项铺垫，条件不符可顺延或略过。普通闲聊和羁绊演出不强推。已发生的事只承接后果，未来计划不能当事实或提前透露给行动卡。';
 }
 
@@ -102,8 +102,8 @@ export function beatForProse(board) {
 
 export function reviewInstructionsForBeats(board) {
   if (!pendingBeats(board).length) return '';
-  return '可选顶层 beatReview:{hits:[{id,quote,result}]}。只核对本楼正文中确实发生的剧情点，其他路线或替代办法实现同一事件也算；quote 摘录本楼连续原文（4–100字），result 一句写实际结果。提及、伏笔、计划、猜想和单纯到达某层不算。' +
-    (board.status === 'active' ? '仅当故事大幅偏离导致某些未发生的点不再适用，给 beatReview 增加 reason（事实原因）和 replace 数组，逐项沿用原 id 并另写 kind（困难、刺激或高潮）、title、when、event。让新机会来自现状，不涉及未揭晓的格子。保留仍可发生的点，普通绕路、留格对话不重拟。' : '');
+  return '可选顶层 beatReview:{hits:[{id,quote,result}]}。只核对本楼正文中确实发生的剧情点，其他路线或替代办法实现同一事件也算；quote 摘录本楼连续原文（4–100字）。同一事件涉及多个点时分别引用能证明各自结果的具体片段，不重复使用相同引文，result 一句写实际结果。提及、伏笔、计划、猜想和单纯到达某层不算。' +
+    (board.status === 'active' ? '仅当故事大幅偏离导致某些未发生的点不再适用，给 beatReview 增加 reason（事实原因）和 replace 数组，逐项沿用原 id 并另写 kind（困难、刺激或高潮）、title、when、event。让新机会来自现状，不涉及未揭晓的格子。结合已发生的点保留三类作用。保留仍可发生的点，普通绕路、留格对话不重拟。' : '');
 }
 
 export function rewriteInstructions(board) {
@@ -129,6 +129,12 @@ export function beatReplacements(board, rows, requireAll = false, hits = []) {
       return old.event !== c.event || old.when !== c.when;
     }), '裁判重复了现有剧情点，已保留原计划，请重试');
   }
+  // Count completed beats too. Ignore an optional rewrite that collapses the arc.
+  const revised = new Set(all.map(p => changes.find(c => c.id === p.id)?.kind ?? p.kind));
+  if (changes.length && kinds.some(kind => !revised.has(kind) && all.some(p => p.kind === kind))) {
+    check(!requireAll, '请保留困难、刺激、高潮三类剧情点，已保留原计划');
+    return [];
+  }
   return changes;
 }
 
@@ -148,14 +154,16 @@ export function verifyBeatReview(board, review, text) {
   if (!review || !canReviewBeats(board)) return;
   const pending = pendingBeats(board);
   if (!pending.length) return;
-  const hits = [];
+  const hits = [], quotes = new Set();
   const body = text.replace(/\s+/gu, '');
   for (const hit of Array.isArray(review.hits) ? review.hits : []) {
     if (!string(hit?.result) || !string(hit.quote) || !pending.some(p => p.id === hit.id) ||
         hits.some(p => p.id === hit.id)) continue;
     const quote = hit.quote.replace(/\s+/gu, '');
-    if (quote.length >= 4 && quote.length <= 100 && body.includes(quote))
+    if (quote.length >= 4 && quote.length <= 100 && body.includes(quote) && !quotes.has(quote)) {
+      quotes.add(quote);
       hits.push({ id: hit.id, result: hit.result.trim(), quote: hit.quote.trim() });
+    }
   }
   const replace = board.status === 'active' && string(review.reason)
     ? beatReplacements(board, review.replace, false, hits) : [];

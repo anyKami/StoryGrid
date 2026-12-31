@@ -217,9 +217,9 @@ export function generateChapterSkeleton({ layers, width = 5, endings = 0, includ
 }
 
 export function generateReplanSkeleton({ startLayer, startCol, startType = 'story', remainingLayers, width = 5, endings = 0, includeHidden = false, seed }) {
-  integerIn(startLayer, 0, Number.MAX_SAFE_INTEGER - 5, 'startLayer');
+  integerIn(startLayer, 0, Number.MAX_SAFE_INTEGER - 19, 'startLayer');
   integerIn(startCol, 0, 9, 'startCol');
-  integerIn(remainingLayers, 3, 5, 'remainingLayers');
+  integerIn(remainingLayers, 3, 19, 'remainingLayers');
   return generate({
     startLayer, startCol, startType, layers: remainingLayers + 1,
     width, endings, includeHidden, seed, replan: true,

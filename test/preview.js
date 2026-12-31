@@ -267,7 +267,8 @@ async function prepareCoopCapsule(character, { turns = 3, played = 0, currentCap
     ['在灯塔碰面。', '潮水上涨，讨论谁要留在岸上。', '共同守灯，约定下次再会。'];
   if (currentCapsule) return { ...currentCapsule, beatPlan: beats.map((beat, i) =>
     i < played ? currentCapsule.beatPlan[i] : [extra, beat].filter(Boolean).join(' ')) };
-  return { title: character.name + '与最后一盏灯', form: '合作守灯', coreIssue: '如何分工',
+  return {
+    title: character.name + '与最后一盏灯', form: '合作守灯', coreIssue: '如何分工',
     growthGoal: '学会彼此信任', promptDirection: '让玩家亲自回应守灯的邀约。',
     boonIdea: '夜航信号', beatPlan: beats, requiresRelationship: character.pendingTargetRank === character.rankPlan - 1 };
 }
@@ -275,17 +276,20 @@ function previewAffinity(coop, text) {
   return Object.values(coop?.characters ?? {}).filter(p => [p.name, ...p.aliases].some(name => text.includes(name)))
     .map(p => ({ id: p.id, delta: 5, reason: '演练中提及同行角色' }));
 }
-function previewInteraction(coop, text, autoTrigger) {
-  const coopAffinity = previewAffinity(coop, text);
-  const choice = autoTrigger && coopAffinity.find(row => coop.pendingQueue.includes(row.id));
-  return { coopAffinity, ...(choice && { triggerId: choice.id }) };
+async function planCoop(options, input, signal) {
+  const actor = options.candidates.find(c => [c.name, ...c.aliases].some(name => input.includes(name)));
+  if (!actor) return null;
+  return { ...await prepareCoopCapsule(actor, options, signal), characterId: actor.id };
 }
-async function settleIdle(coop, text, signal, { playerInput = '', autoTrigger } = {}) {
+function previewInteraction(coop, text, opening) {
+  return { coopAffinity: previewAffinity(coop, text), ...(opening && { coopOpened: text.includes(opening.characterName) }) };
+}
+async function settleIdle(coop, text, signal, { playerInput = '', opening } = {}) {
   signal?.throwIfAborted();
   calls++;
-  return previewInteraction(coop, playerInput + text, autoTrigger);
+  return previewInteraction(coop, playerInput + text, opening);
 }
-async function settleReply(board, replyText, signal, coop, { playerInput = '', autoTrigger } = {}) {
+async function settleReply(board, replyText, signal, coop, { playerInput = '', opening } = {}) {
   calls++;
   await new Promise((resolve) => setTimeout(resolve, 220));
   signal?.throwIfAborted();
@@ -293,7 +297,7 @@ async function settleReply(board, replyText, signal, coop, { playerInput = '', a
   const found = condition && replyText.includes('你接过铜钥匙');
   const flags = found && !board.flags.some(f => f.id === condition)
     ? [{ id: condition, kind: 'hidden_key', text: '得到了能开启暗舱的铜钥匙。' }] : [];
-  const result = { flags, recap: replyText, ...previewInteraction(coop, playerInput + replyText, autoTrigger) };
+  const result = { flags, recap: replyText, ...previewInteraction(coop, playerInput + replyText, opening) };
   if (replyText.includes('你接过铜钥匙') && board.chapterPlan?.beats?.[0]?.title === harborBeats[0].title)
     result.beatReview = { hits:[{ id:'p1', quote:'你接过铜钥匙', result:'老船长交出了铜钥匙，指明了退潮时机。' }] };
   if (board.pendingRoutes) {
@@ -363,7 +367,7 @@ async function startChapter(options, signal) {
 drawChat();
 const app = mount({
   context: () => ctx,
-  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, settleIdle, rewriteBeats,
+  director: { start: startChapter, decide, settleReply, recommend, prepareCoopCapsule, planCoop, settleIdle, rewriteBeats,
     localTurn: createDirector(() => ctx, () => ctx.extensionSettings.storyGrid).localTurn },
   connectionTest: async () => {},
   loadModels: async () => ['demo-chat', 'demo-reasoning'],
@@ -404,7 +408,17 @@ async function generate(type = 'normal') {
     }
     await emit('GENERATION_STARTED', type, {}, false);
     draw();
-    await globalThis.storyGridInterceptor(chat, 8192, () => {}, type);
+    let cancelled = false;
+    await globalThis.storyGridInterceptor(chat, 8192, () => { cancelled = true; }, type);
+    if (cancelled) {
+      if (type === 'normal' && chat.at(-1)?.is_user) {
+        const draft = chat.pop().mes;
+        if (!input.value) input.value = draft;
+      }
+      await emit('GENERATION_ENDED');
+      draw();
+      return;
+    }
     const reply =
       type === 'swipe' ? chat.at(-1) : { name: '叙事者', swipe_id: 0, swipe_info: [{}] };
     reply.mes = prompt ? '潮声渐近，眼前的局势有了回应。' : '雾色未散，交谈继续。';
@@ -414,6 +428,8 @@ async function generate(type = 'normal') {
           ? '驿站的火刚升起来，老船长从航海日志下摸出一把铜钥匙。你接过铜钥匙，他低声说：“趁退潮去，沉船的暗舱还开得了。”'
           : '驿站炉边只剩一本合拢的航海日志。老船长一夜未归，你在窗前等到了退潮。';
     }
+    const actor = prompt.match(/【本楼羁绊首轮 · (.*?) · Rank /)?.[1];
+    if (actor) reply.mes = '海风吹得灯焰一偏，' + actor + '用手护住灯罩，把一直贴身收着的钥匙递给你。“今晚的灯，咱俩一起守，好吗？”';
     if (type !== 'swipe') chat.push(reply);
     await emit('MESSAGE_RECEIVED', chat.length - 1, type);
     await emit('GENERATION_ENDED');

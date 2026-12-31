@@ -1,4 +1,4 @@
-import { append, beforeTurn, cacheSettlement, metadata, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, settlementBase, tailAllowsSettlement, writeMetadata } from './state.js';
+import { append, beforeTurn, cacheSettlement, metadata, replySource, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, unsettledTurn, settlementBase, tailAllowsSettlement, writeMetadata } from './state.js';
 import { findEarned, hasAchievementPayload } from './achievements.js';
 import { playerAction, samePlayerAction } from './director.js';
 import { readProsePreferences } from './prompt-worldbook.js';
@@ -6,7 +6,9 @@ import { buildPrompt, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
-import { autoInChapter, hasReadyCandidate, reachesCoopThreshold } from './coop-model.js';
+import { coopTrigger, reachesCoopThreshold } from './coop-model.js';
+import { canOpenHere, openingCandidates, openingOptions, plannedEvent, scheduledEvent } from './coop-opening.js';
+import { firstRoundPrompt } from './coop-prompts.js';
 import { judgeMode, shouldVerifySave } from './types.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
@@ -50,7 +52,7 @@ function changesRoute(original, draft, destination) {
     const normalized = actionWords(text);
     if (!normalized || existing.includes(normalized)) continue;
     const intent = normalized.replace(/^(?:(?:我(?:们)?|然后|接着|后来|于是|再|先|现在|决定|打算|还是|也|暂时))+/u, '');
-    const refused = /^(?:不要|不再|不想|不打算|不会|并不|暂不|别|不|放弃|拒绝)(.+)$/u.exec(intent)?.[1]
+    const refused = /^(?:并没有|没有|没再|没去|没|并未|未曾|取消|不要|不再|不想|不打算|不会|并不|暂不|别|不|放弃|拒绝)(.+)$/u.exec(intent)?.[1]
       ?? /^(?:(?:i|we)\s+)?(?:(?:will|do)\s+)?(?:not|don['’]t|won['’]t)\s+(.+)$/iu.exec(text)?.[1];
     if (refused) {
       const named = actionWords(refused).replace(/^(?:走|去|前往|沿着|进入|回到)/u, '');
@@ -126,20 +128,22 @@ export function createEngine({
   changed,
   onPersistenceError = () => {},
   onSettlementError = () => {},
-  onTrigger,
+  onPlanError = () => {},
   persistSettlement,
   persistOrdinary,
   confirmReplan = () => false,
+  confirmSkip = () => false,
   onStale = () => {},
   onRouteChanged = () => {},
   uid = operationId,
 }) {
+  let waiting;
   let selection = null,
     pending = null,
     inflight = null,
     settlement = null,
     continuation = null;
-  const lastUser = (chat) => chat.findLastIndex((m) => m.is_user && !m.is_system);
+  const lastUser = (chat, before = chat.length) => chat.findLastIndex((m, i) => i < before && m.is_user && !m.is_system);
   // Host mounts use a per-chat transaction for ordinary writes too. Keep the
   // standalone engine atomic without imposing readback on zero-delta turns.
   async function saveLocal(ctx, reply, _index, op, user, turn) {
@@ -159,9 +163,12 @@ export function createEngine({
   }
   function cancelSettlement() {
     settlement?.controller.abort();
+    settlement?.release();
     settlement = null;
   }
   function reset() {
+    waiting?.controller.abort();
+    waiting = null;
     inflight?.controller.abort();
     inflight = null;
     cancelSettlement();
@@ -243,15 +250,45 @@ export function createEngine({
     if (!ownsRevision || beforeTurn(ctx.chat, index, ctx.chatMetadata, entry.op).revision !== entry.base) return null;
     return task;
   }
+  function settlementFor(reply) {
+    return settlement && settlement.reply === reply && settlement.chatId === chatKey(context()) &&
+      settlement.swipe === (reply.swipe_id ?? 0) ? settlement.done : null;
+  }
   async function intercept(type = 'normal', dryRun = false) {
     if (dryRun || type === 'dryRun') return;
     if (ignored.has(type) || !settings().enabled) {
       inject('');
       return;
     }
+    const ctx = context(), chat = ctx.chat;
+    const sent = chat.at(-1), prior = chat.at(-2);
+    let snapshot;
+    if (sent?.is_user && !sent.is_system && !['continue','regenerate','swipe'].includes(type) &&
+        director.settleReply && metadata(prior).turn?.op) {
+      // The host has appended the new user message, but hasn't generated its reply yet.
+      const job = settlementFor(prior);
+      const owner = chatKey(ctx), input = sent.mes, branch = metadata(prior).branchId;
+      const valid = () => chatKey(context()) === owner && context().chat.at(-1) === sent &&
+        context().chat.at(-2) === prior && metadata(prior).branchId === branch && samePlayerAction(input, sent.mes);
+      const controller = new AbortController();
+      waiting?.controller.abort();
+      waiting = { controller, user: sent, input };
+      try {
+        if (job) await job;
+        if (controller.signal.aborted || !valid()) return { interrupted: true };
+        snapshot = replayContext(ctx);
+        const owed = unsettledTurn(chat.slice(0, -1), snapshot);
+        if (owed && !owed.postDisabled) {
+          const skip = await confirmSkip(controller.signal);
+          if (controller.signal.aborted || !valid()) return { interrupted: true };
+          if (!skip) return { cancelled: true, missing: true, user: sent, input };
+          snapshot = null;
+        }
+      } finally {
+        if (waiting?.controller === controller) waiting = null;
+      }
+    }
     cancelSettlement();
-    const ctx = context(),
-      chat = ctx.chat;
     continuation = null;
     if (type === 'continue') {
       pending = null;
@@ -259,7 +296,8 @@ export function createEngine({
       inject('');
       return;
     }
-    const { board, revision, staleSettlement } = replayContext(ctx);
+    snapshot ??= replayContext(ctx);
+    const { board, revision, staleSettlement } = snapshot;
     if (staleSettlement) {
       pending = null;
       selection = null;
@@ -276,14 +314,20 @@ export function createEngine({
       inject('');
       return;
     }
-    if (board?.status !== 'active') {
+    const idle = board?.status !== 'active';
+    const mode = coopTrigger(settings());
+    const scheduled = scheduledEvent(snapshot, settings());
+    const candidates = openingCandidates(snapshot, settings());
+    if (idle && !scheduled && !candidates.length) {
+      pending = null;
       inject('');
       return;
     }
     const chatId = chatKey(ctx),
       input = user.mes;
     const existing = metadata(user).receipt;
-    if (existing?.base === revision && samePlayerAction(existing.input, input)) {
+    if (existing?.base === revision && samePlayerAction(existing.input, input) &&
+        (!existing.coopMode || (existing.coopMode === mode && existing.rosterRevision === snapshot.rosterRevision))) {
       pending = { entry: existing, user, chatId };
       inject(readPromptSnapshot(existing));
       return;
@@ -301,41 +345,77 @@ export function createEngine({
       samePlayerAction(input, user.mes) &&
       replayContext(context()).revision === revision;
     updateDraft(playerAction(input));
-    const edge = selectedEdge(board, revision);
-    const experience = selectedAchievement(board, revision);
+    const edge = !idle && selectedEdge(board, revision);
+    const experience = !idle && selectedAchievement(board, revision);
     selection = null;
     pending = null;
     inject('');
     async function judge() {
-      let op = null,
-        prompt = '';
+      let op = null, prompt = '', opening;
+      const destination = board?.nodes[edge?.to];
+      const invitation = candidates.length && !['ending', 'coop'].includes(destination?.type)
+        ? { ...openingOptions(snapshot, settings()), candidates } : null;
       while (current()) {
         try {
-          const local = board.opening ? { decision: {
-            route: 'stay', audit: { stage: true, goal: true, bottleneck: true },
-            flags: [], details: [], choices: [],
-          } } : !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
-          const decision = local?.decision ?? await director.decide(board, input, edge, false, signal, undefined, undefined, undefined, experience);
-          if (experience) decision.usedAchievementId = experience.id;
-          const deferExits = local?.deferExits === true;
-          const next = transition(board, decision, { deferExits });
-          if (!current()) return;
-          if (experience && decision.route === 'replan' && !await confirmReplan(decision.recap, signal)) {
-            return { cancelled: true, user, input };
+          let next, decision, coopPlan;
+          if (!idle) {
+            const local = board.opening ? { decision: {
+              route: 'stay', audit: { stage: true, goal: true, bottleneck: true },
+              flags: [], details: [], choices: [],
+            } } : !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
+            const judged = local?.decision ?? await director.decide(board, input, edge, false, signal,
+              undefined, undefined, snapshot.coop, experience, invitation);
+            ({ coopPlan, ...decision } = judged);
+            if (experience) decision.usedAchievementId = experience.id;
+            const deferExits = local?.deferExits === true;
+            next = transition(board, decision, { deferExits });
+            if (!current()) return;
+            if (decision.route === 'replan' && !await confirmReplan(decision.recap, signal))
+              return { cancelled: true, user, input };
+            op = { kind: 'turn', id: uid(), base: revision, decision, ...(deferExits && { deferExits }) };
           }
           if (!current()) return;
-          const preferences = await readProsePreferences(ctx, settings(), signal);
+          const scene = next?.nodes[next.currentNodeId];
+          opening = null;
+          if (canOpenHere(next)) {
+            if (scheduled) opening = scheduled;
+            else if (invitation) {
+              try {
+                // A null plan means the route judge declined. Only local turns lack a verdict.
+                if (coopPlan === undefined) coopPlan = await director.planCoop({
+                  ...invitation, scene: scene && { title: scene.title, situation: scene.situation, recap: scene.recap },
+                }, input, signal);
+                if (!current()) return;
+                const actor = candidates.find(c => c.id === coopPlan?.characterId);
+                if (actor) opening = plannedEvent(actor, coopPlan, invitation, uid());
+              } catch (error) {
+                if (!current()) return;
+                onPlanError(error);
+              }
+            }
+          }
+          const first = opening?.slot ?? (scene?.coop?.turnsPlayed === 0 && scene.coop);
+          const actor = first && snapshot.coop.characters[first.characterId];
+          const preferences = idle && !opening ? null : await readProsePreferences(ctx, settings(), signal,
+            actor && { rankPlan: actor.rankPlan, targetRank: first.targetRank });
           if (!current()) return;
           // A second message before the opening settles continues the scene, never restarts it.
-          prompt = buildPrompt(next, settings(), preferences, decision.route, board.opening && !board.pendingRoutes);
-          op = { kind: 'turn', id: uid(), base: revision, decision, ...(deferExits && { deferExits }) };
+          prompt = idle ? '' : buildPrompt(next, settings(), preferences, decision.route, board.opening && !board.pendingRoutes);
+          if (opening && coopTrigger(settings()) === mode && replayContext(context()).rosterRevision === snapshot.rosterRevision) {
+            prompt = [prompt, firstRoundPrompt(opening.slot, preferences, idle)].filter(Boolean).join('\n');
+            if (op) op.opening = opening;
+          } else opening = null;
           break;
         } catch (error) {
+          op = null;
+          opening = null;
           if (!current() || (await onError(error, signal)) !== 'retry') break;
         }
       }
       if (!current()) return;
-      const entry = { base: revision, input, prompt, op, promptFieldsClean: true };
+      const entry = { base: revision, input, prompt, op, promptFieldsClean: true,
+        ...(idle && { idle: true, ...(opening && { opening }) }),
+        ...((invitation || scheduled) && { coopMode: mode, rosterRevision: snapshot.rosterRevision }) };
       writeMetadata(user, { receipt: entry });
       pending = { entry, user, chatId };
       inject(prompt);
@@ -356,16 +436,15 @@ export function createEngine({
     }
   }
 
-  function beginSettlement(task, reply, index, savedTurn) {
+  function beginSettlement(task, reply, index, savedTurn, prior) {
     const { user, entry, chatId } = task;
     if (!entry.op || !director.settleReply) return;
     const snapshot = replayContext(context());
     const { board, revision, coop } = snapshot;
-    const mandatory = activeEvent(board) || board?.pendingRoutes ||
-      (autoInChapter(settings(), board) && hasReadyCandidate(snapshot));
+    const mandatory = activeEvent(board) || board?.pendingRoutes || Boolean(entry.op.opening);
     if (judgeMode(settings()) === 'minimal' && !mandatory) return;
     const base = entry.op.id,
-      text = reply.mes,
+      text = replySource(reply),
       { branchId, bodyId } = metadata(reply),
       swipe = reply.swipe_id ?? 0;
     if (!usableReply(reply) || settlementBase(reply, revision) !== base) return;
@@ -378,18 +457,19 @@ export function createEngine({
         settings().enabled &&
         (judgeMode(settings()) !== 'minimal' || mandatory) &&
         chatKey(c) === chatId &&
-        c.chat.length === index + 1 &&
+        (c.chat.length === index + 1 || (c.chat.length === index + 2 && c.chat.at(-1).is_user && !metadata(c.chat.at(-1)).receipt)) &&
         c.chat[index] === reply &&
         (reply.swipe_id ?? 0) === swipe &&
         metadata(reply).branchId === branchId && metadata(reply).bodyId === bodyId && usableReply(reply) &&
-        c.chat[lastUser(c.chat)] === user && samePlayerAction(entry.input, user.mes) &&
+        c.chat[lastUser(c.chat, index)] === user && samePlayerAction(entry.input, user.mes) &&
         (!task.operations || operationIds(reply) === task.operations) &&
         replayContext(c).revision === revision
       );
     };
     if (!current()) return;
     cancelSettlement();
-    settlement = { controller, reply, swipe, current, user };
+    const operation = settlement = { controller, reply, swipe, current, user, chatId };
+    operation.done = new Promise(resolve => { operation.release = resolve; });
     changed();
     async function run() {
       let phase = 'judge';
@@ -399,7 +479,7 @@ export function createEngine({
         const cache = metadata(user).postCache;
         const { chat, chatMetadata } = context();
         const resolved = await settleText({
-          chat, chatMetadata, index, user, board, base, text, director, signal, current, settings,
+          chat, chatMetadata, index, user, board, base, text, director, signal, current, settings, prior, confirmReplan,
           cache: cache?.base === base && sameSettlementText(cache.text, text) ? cache : null,
           recheck: Boolean(task.operations),
         });
@@ -424,7 +504,6 @@ export function createEngine({
             onRouteChanged();
           }
         }
-        if (resolved.triggerId && !signal.aborted) await onTrigger?.(reply, op.id, resolved.triggerId, signal);
       } catch (error) {
         // A readback failure intentionally retains the new revision. current()
         // compares against the old revision and would suppress this warning.
@@ -434,6 +513,7 @@ export function createEngine({
             onPersistenceError(error);
         } else if (current()) onSettlementError(error, { phase, reply, swipe, text });
       } finally {
+        operation.release();
         if (settlement?.controller === controller) {
           settlement = null;
           changed();
@@ -487,6 +567,7 @@ export function createEngine({
       inject('');
       return;
     }
+    if (entry.idle) return; // Interlude scoring and proof of the opening share the idle settlement.
     // Regenerate may reuse the original message and turn instead of inserting a new one.
     if (type === 'regenerate' && entry.op && metadata(reply).turn?.op?.id === entry.op.id) {
       if (!tailAllowsSettlement(reply, entry.op.id)) return;
@@ -500,44 +581,22 @@ export function createEngine({
       event || (decision && (decision.route !== 'stay' || decision.flags?.length ||
         decision.choices?.length || decision.details?.length || hasAchievementPayload(decision.achievements))));
     const deferred = entry.op?.deferExits || ((before.board?.opening || before.board?.pendingRoutes) && decision?.route === 'stay');
-    // The current reply can be the first one after a cooldown expires.
-    const needsTiming = autoInChapter(settings(), before.board) && destination?.type !== 'ending' &&
-      hasReadyCandidate(before.cooldownIds ? replayContext(ctx, index) : before);
-    if (entry.op && judgeMode(settings()) === 'minimal' && !event && !deferred && !needsTiming)
+    if (entry.op && judgeMode(settings()) === 'minimal' && !event && !deferred && !entry.op.opening)
       entry.op = { ...entry.op, postDisabled: true };
     const persist = (verify && persistSettlement) || persistOrdinary;
-    if (entry.op && persist) {
-      const swipe = reply.swipe_id, bodyId = metadata(reply).bodyId;
-      try {
-        const saving = persist(ctx, reply, index, entry.op, null, entry);
-        task.branch = metadata(reply).branchId;
-        await saving;
-      } catch (error) {
-        if (chatKey(context()) === task.chatId && context().chat[index] === reply) {
-          onPersistenceError(error);
-          changed();
-        }
-        // Failed verification leaves the turn committed in memory.
-        if (!error?.unverified) return;
-      }
-      if (chatKey(context()) === task.chatId && context().chat[index] === reply &&
-          reply.swipe_id === swipe && metadata(reply).branchId === task.branch && metadata(reply).bodyId === bodyId) {
-        changed(entry.op.decision.route);
-        beginSettlement(task, reply, index, Promise.resolve());
-      }
-      return;
-    }
-    // Start while the reply and its selected swipe are still the ones received.
-    // Do not await the post-turn request in SillyTavern's event chain.
-    const savedTurn = saveLocal(ctx, reply, index, entry.op, null, entry).catch(error => {
+    // Register the job while the turn save is pending. A queued send can resume as
+    // soon as the host releases that write, even before received() resumes here.
+    const saveTurn = entry.op && persist ? persist : saveLocal;
+    const savedTurn = saveTurn(ctx, reply, index, entry.op, null, entry).catch(error => {
       if (chatKey(context()) === task.chatId && context().chat[index] === reply) {
         onPersistenceError(error);
         changed();
       }
-      return false;
+      // Failed verification leaves the turn committed in memory.
+      return Boolean(error?.unverified);
     });
     changed(entry.op?.decision.route);
-    beginSettlement(task, reply, index, savedTurn);
+    beginSettlement(task, reply, index, savedTurn, before);
     await savedTurn;
   }
   return {
@@ -551,6 +610,7 @@ export function createEngine({
     selectedAchievementMeta,
     updateDraft,
     cancelSettlement,
+    settlementFor,
     generationEnded() {
       if (!continuation) return;
       // Streaming unlocks the UI before emitting MESSAGE_RECEIVED. Only a
@@ -562,6 +622,7 @@ export function createEngine({
     },
     retainsEdit(index) {
       const c = context(), edited = c.chat[index];
+      if (waiting && edited === waiting.user) return samePlayerAction(waiting.input, edited.mes);
       if (settlement && edited === settlement.user) return settlement.current();
       if (continuation?.entry && continuation.chatId === chatKey(c) && edited === continuation.user &&
           samePlayerAction(continuation.entry.input, edited.mes)) return true;
@@ -586,7 +647,7 @@ export function createEngine({
       if (!task || task.reply !== reply || task.swipe !== (reply.swipe_id ?? 0)) return false;
       if (settlement || judgeMode(settings()) !== 'minimal') return true;
       const snapshot = replayContext(context()), { board } = snapshot;
-      return !!(board?.pendingRoutes || activeEvent(board) || (autoInChapter(settings(), board) && hasReadyCandidate(snapshot)));
+      return !!(board?.pendingRoutes || activeEvent(board) || task.entry?.op?.opening);
     },
     get settling() {
       return !!settlement;

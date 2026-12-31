@@ -567,7 +567,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
       chapterView = view;
       generationStatus.textContent = options.coopIds?.length ? '' : '正在生成本章棋盘…';
       generationStatus.hidden = !generationStatus.textContent;
-      if (options.coopIds?.length) options.progress = message => {
+      if (options.coopIds?.length || actions.historyBusy?.()) options.progress = message => {
         if (chapterRequest !== controller || controller.signal.aborted) return;
         generationStatus.textContent = message;
         generationStatus.hidden = false;
@@ -1218,7 +1218,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
         ? (saveError.operation === 'history' ? '历史结算恢复未完整写入存档，请刷新聊天核对。'
           : '已核对服务器：本次操作未写入存档，请刷新聊天同步。')
         : (saveError.rolledBack ? '本次保存失败，已撤销。' : '保存待核对，请刷新聊天确认。') + saveError.message;
-      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间羁绊',coopStart:'触发羁绊',coopCache:'羁绊计划',finish:'主动结章',outline:'调整章节规划',undo:'撤销',redo:'恢复',history:'历史结算恢复'};
+      const operation = {start:'开局',turn:'裁决',settle:'楼后结算',coop:'羁绊',coopIdle:'章间羁绊',coopStart:'触发羁绊',coopQueue:'安排羁绊',coopCache:'羁绊计划',finish:'主动结章',outline:'调整章节规划',undo:'撤销',redo:'恢复',history:'历史结算恢复'};
       const label = !saveError.confirmedMissing && !saveError.rolledBack ? (operation[saveError.operation] ?? '棋盘') + ' · ' : '';
       const status = el('p', 'route-status', '第 ' + saveError.floor + ' 楼 · ' + label + detail);
       status.setAttribute('role', 'alert');
@@ -1380,7 +1380,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     if (b?.standaloneCoop && drawer === null) {
       if (staleSettlement && !recovery) body.append(button('手动开启新副本', () => open('map', 'new-manual')));
       body.append(el('h3', null, '💎 独立羁绊事件 · ' + progress),
-        el('p', null, '回到聊天发送消息继续演出。事件结束后自动返回原进度。'),
+        el('p', null, n.coop.inlineOpening ? '首轮已随剧情演出。回到聊天回应角色即可继续。' : '回到聊天发送消息继续演出。事件结束后自动返回原进度。'),
         button('打开当前事件面板', () => open('coop', 'event'), 'primary'));
       return;
     }
