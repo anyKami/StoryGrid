@@ -112,9 +112,9 @@ test('chapter walks obey geometry, reachability and pacing over 612 independent 
   assert.ok(laneChanges > 0, 'roaming walkers can switch territories before the split');
 });
 
-test('replanning preserves the anchor and grows 3–5 new layers, including from overflow columns', () => {
+test('replanning preserves the anchor and grows 3–19 new layers, including from overflow columns', () => {
   let seed = -1;
-  for (const width of [5, 6, 7]) for (const remainingLayers of [3, 4, 5])
+  for (const width of [5, 6, 7]) for (const remainingLayers of [3, 4, 5, 12, 19])
     for (const endings of [2, 3, 4]) for (const includeHidden of [false, true]) for (let startCol = 0; startCol < 10; startCol++) {
       const startType = startCol >= width ? 'wildcard' : ['boon', 'rest', 'mystery'][startCol % 3];
       const options = { width, remainingLayers, endings, includeHidden, startLayer: 8, startCol, startType, seed: seed-- };
@@ -167,6 +167,6 @@ test('crossing detector handles long diagonals, shared endpoints, skips and dyna
 test('rejects parameters outside chapter and replan limits', () => {
   for (const patch of [{ width: 4 }, { width: 8 }, { layers: 3 }, { layers: 21 }, { endings: 1 }, { endings: 5 }, { seed: 0.1 }])
     assert.throws(() => generateChapterSkeleton({ layers: 6, ...patch }), RangeError);
-  for (const patch of [{ startCol: 10 }, { startLayer: -1 }, { remainingLayers: 2 }, { remainingLayers: 6 }, { endings: 5 }])
+  for (const patch of [{ startCol: 10 }, { startLayer: -1 }, { remainingLayers: 2 }, { remainingLayers: 20 }, { endings: 5 }])
     assert.throws(() => generateReplanSkeleton({ startCol: 3, startLayer: 0, remainingLayers: 4, ...patch }), RangeError);
 });

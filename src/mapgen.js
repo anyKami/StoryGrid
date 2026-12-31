@@ -27,7 +27,7 @@ export function hasEdgeCrossing({ nodes, edges }) {
   const bands = new Map();
   for (const edge of edges) {
     const from = nodes[edge.from], to = nodes[edge.to];
-    if (from.origin === 'wildcard' || to.origin === 'wildcard' || to.layer !== from.layer + 1)
+    if (from.origin === 'wildcard' || to.origin === 'wildcard' || to.origin === 'echo' || to.layer !== from.layer + 1)
       continue;
     if (!bands.has(from.layer)) bands.set(from.layer, []);
     const band = bands.get(from.layer);
@@ -217,9 +217,9 @@ export function generateChapterSkeleton({ layers, width = 5, endings = 0, includ
 }
 
 export function generateReplanSkeleton({ startLayer, startCol, startType = 'story', remainingLayers, width = 5, endings = 0, includeHidden = false, seed }) {
-  integerIn(startLayer, 0, Number.MAX_SAFE_INTEGER - 5, 'startLayer');
+  integerIn(startLayer, 0, Number.MAX_SAFE_INTEGER - 19, 'startLayer');
   integerIn(startCol, 0, 9, 'startCol');
-  integerIn(remainingLayers, 3, 5, 'remainingLayers');
+  integerIn(remainingLayers, 3, 19, 'remainingLayers');
   return generate({
     startLayer, startCol, startType, layers: remainingLayers + 1,
     width, endings, includeHidden, seed, replan: true,

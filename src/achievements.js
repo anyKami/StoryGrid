@@ -7,7 +7,7 @@ const points = row => row.max * row.level / 2;
 export const sourceId = item => item?.inherited ?? item?.id;
 export const itemCount = map => map.nodes[map.endingNodeIds[0]].layer < 7 ? 3 : 4;
 
-const hasCoreRuling = data => Boolean(short(data?.coreReason) && ['holding', 'compromised', 'failed'].includes(data?.core));
+export const hasCoreRuling = data => Boolean(short(data?.coreReason) && ['holding', 'compromised', 'failed'].includes(data?.core));
 
 export function hasAchievementPayload(raw) {
   if (!object(raw)) return false;
@@ -18,10 +18,9 @@ export function hasAchievementPayload(raw) {
 
 export function stripPreTurnAwards(board, raw) {
   if (!board?.achievements || !object(raw)) return raw;
-  const hiddenIds = new Set(board.achievements.items.filter(i => board.nodes[i.end]?.hiddenEnding).map(i => i.id));
   const next = { ...raw };
   if (Array.isArray(next.updates)) {
-    next.updates = next.updates.filter(u => u && u.finalAction !== true && (u.retroactive === true || hiddenIds.has(u.id)));
+    next.updates = next.updates.filter(u => u && u.finalAction !== true && u.retroactive === true);
   }
   if (object(next.bonus) && (next.bonus.finalAction === true || next.bonus.retroactive !== true)) {
     delete next.bonus;
@@ -160,6 +159,23 @@ function awardUpdates(book, items, updates, stamp, endingId, allowFinalAction) {
   return { finalPoints, finalCore, updatedEnding };
 }
 
+// Only the new ending can receive catch-up credit. Keep the original floor
+// and node so an earlier rescue cannot become the final action of the trip.
+export function addEndingGoals(book, items, goals, facts, current) {
+  book.items.push(...items);
+  const credited = [];
+  for (const [i, goal] of goals.entries()) {
+    const source = goal.source === 'now' ? current : facts.get(goal.source);
+    if (!i || !source || !goal.quote) continue;
+    const proof = factKey(goal.quote);
+    if (!proof || credited.some(key => key.includes(proof) || proof.includes(key))) continue;
+    if (goal.source !== 'now' && !source.recap.includes(goal.quote) && !source.text?.includes(goal.quote)) continue;
+    const {floor,layer,node} = source;
+    awardUpdates(book, items, [{id:items[i].id, level:goal.level, reason:goal.quote}], {floor,layer,node});
+    credited.push(proof);
+  }
+}
+
 // Update a freshly cloned board. Replay supplies the one-based message number.
 export function applyAchievements(board, raw, floor, { settlement = false, eligible, route, usedAchievementId, preTurn = false } = {}) {
   const book = board.achievements;
@@ -170,7 +186,7 @@ export function applyAchievements(board, raw, floor, { settlement = false, eligi
   const rawData = object(raw) ? raw : {};
   const data = preTurn && !settlement && !ending ? stripPreTurnAwards(board, rawData) : rawData;
   if (ending && settlement) {
-    // The result that directed the prose is final. A missing ruling or omitted review may be supplied later.
+    // Corrections already replayed from the pre-turn board. Only fill missing rulings here.
     delete book.activeEffect;
     const outcome = board.outcome;
     if (!outcome) return;
@@ -243,8 +259,18 @@ export function goalInstructions(map, redraw = false) {
 }
 
 // Goal definitions live outside nodes. No accidental disclosure through map/exit serialization.
-export function reviewInstructions(b, { ending, settle, target, redraw, reviewReply, preTurn } = {}) {
+export function reviewInstructions(b, { ending, settle, target, redraw, reviewReply, preTurn, forecast } = {}) {
   const book = b.achievements;
+  if (forecast) {
+    const goals = forecast.goals;
+    return [
+      '结局预判：' + JSON.stringify(forecast) + '。只核对本楼实际写出的结果，不改终点和路线。' +
+        '正文与预判成败、得分或因果不符时返回顶层 endingReview:{payoffs:["正文实际兑现的因果，1–3项"],tone:"complete|bittersweet|turbulent"}，否则省略。',
+      goals && '在 achievements 给本次专属 title 和实际 summary。goals 为楼前 [id,成果,进度]。若本楼得分或核心结论与预判不符，' +
+        '同时返回完整的本楼 updates:[{id,level,reason,finalAction:true}]（1部分/2达成，未获得给 []）、实际 bonus（如有）、core（holding 仍成立/compromised 未达或可挽回/failed 不可逆失败）与 coreReason。先前已取得的进度保留，成色由程序计算。',
+      b.outcome?.score?.pending && '原预判缺核心结论，即使得分不变也必须补上 core 与 coreReason。',
+    ].filter(Boolean).join('\n');
+  }
   if (!book || b.standaloneCoop) return '';
   if (settle && b.status === 'completed') {
     if (b.outcome?.score?.pending && b.outcome.score.missingReview === true) {

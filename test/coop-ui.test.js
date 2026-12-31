@@ -752,3 +752,16 @@ test('勾选框底色默认松绿，六种预设切换后同步应用于角色�
   map.open('coop');
   assert.equal(modal.dataset.checkColor, 'purple');
 });
+
+test('首轮融入当前楼时路线栏显示人物与事件名，直接提示玩家回应', t => {
+  const { body, byText, snapshot } = setup(t);
+  snapshot.board.standaloneCoop = true;
+  place(snapshot.board, 'dock', { status:'active', stage:'question', inlineOpening:true });
+  const anchor = new Element('article');
+  body.append(anchor);
+  anchor.after = node => body.append(node);
+  renderChoices(anchor, snapshot.board, {openCoopEvent() {}});
+  assert.ok(byText('💎 菲碧 · 围栏之约 · 首轮已融入本楼（1/3）'));
+  assert.ok(byText('直接回应角色，下一条回复进入第 2 轮。'));
+  assert.equal(byText('事件已安排。发送下一条消息开始演出。'), undefined);
+});

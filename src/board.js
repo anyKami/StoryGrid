@@ -1,3 +1,4 @@
+import { validateBeats } from './story-beats.js';
 import { hasEdgeCrossing } from './mapgen.js';
 import {
   TYPES,
@@ -29,6 +30,7 @@ const nodeOptional = [
   'entryModifier',
   'origin',
   'revealed',
+  'sceneCorrected',
   'coop',
 ];
 const edgeOptional = ['opportunityCost', 'conditionFlag', 'locked', 'pendingAction'];
@@ -38,7 +40,7 @@ export const cleanEdge = (e) => dropBlank(e, edgeOptional);
 function validateCoop(c) {
   fields(c, ['characterId', 'characterName', 'targetRank', 'capsuleId', 'totalTurns', 'turnsPlayed',
     'stage', 'requiresRelationship', 'confirmedRelationship', 'status', 'boonHint', 'playerResponded', 'capsule'],
-    ['archive', 'failure', 'boonId'], '羁绊格');
+    ['archive', 'failure', 'boonId', 'inlineOpening'], '羁绊格');
   check(id(c.characterId) && string(c.characterName) && id(c.capsuleId) &&
     Number.isInteger(c.targetRank) && c.targetRank >= 1 && c.targetRank <= 10, '羁绊格角色或阶级无效');
   check([2, 3].includes(c.totalTurns) && Number.isInteger(c.turnsPlayed) &&
@@ -55,6 +57,7 @@ function validateCoop(c) {
 }
 
 export const coopBoonId = node => 'coop_boon_' + node.layer + '_' + node.col;
+export const awaitingCoopReply = c => c.turnsPlayed === 0 || c.inlineOpening === true;
 export const coopInProgress = node => node?.type === 'coop' && node.coop?.status === 'active';
 
 export function nodeSchema(n) {
@@ -71,7 +74,7 @@ export function nodeSchema(n) {
   check(string(n.title) && string(n.situation), '格子缺少标题或局势');
   for (const k of ['script', 'goal', 'foreshadowHook', 'unlockHint', 'entryModifier', 'recap'])
     if (k in n) check(string(n[k]), '无效的格子文本 ' + k);
-  for (const k of ['hiddenEnding', 'hydrated', 'revealed'])
+  for (const k of ['hiddenEnding', 'hydrated', 'revealed', 'sceneCorrected'])
     if (k in n) check(typeof n[k] === 'boolean', '无效的格子开关');
   if ('status' in n)
     check(
@@ -82,7 +85,7 @@ export function nodeSchema(n) {
   else check(!('coop' in n), '只有羁绊格可以包含羁绊元数据');
   if (n.hiddenEnding) check(n.type === 'ending', '只有终点可以隐藏');
   if ('origin' in n)
-    check(['planned', 'wildcard', 'replanned'].includes(n.origin), '无效的格子来源');
+    check(['planned', 'wildcard', 'replanned'].includes(n.origin) || (n.origin === 'echo' && n.type === 'ending'), '无效的格子来源');
 }
 export function edgeSchema(e) {
   fields(e, ['id', 'from', 'to', 'flavor', 'actionTitle', 'actionPrompt'], edgeOptional);
@@ -168,7 +171,7 @@ function structure(b) {
       starts[0].type === 'story' &&
       starts[0].col === Math.floor((b.maxPerLayer - 1) / 2) &&
       ends.length >= 2 &&
-      ends.length <= 4,
+      (ends.length <= 4 || (ends.length === 5 && ends.some(n => n.origin === 'echo'))),
     '起点或终点数量无效',
   );
   check(ends.some(n => !n.hiddenEnding), '棋盘需要至少一个公开终点');
@@ -285,14 +288,16 @@ export function prepareBoard(input) {
   flags(raw.flags);
   const b = raw;
   validateBoardGraph(b);
+  check(b.endingNodeIds.length <= 4 && !Object.values(b.nodes).some(n => n.origin === 'echo'), '开局起点或终点数量无效');
   const layers = Math.max(...Object.values(b.nodes).map(n => n.layer)) + 1;
   check(layers >= 4 && layers <= 20, '开局层数必须为 4–20');
   if (b.chapterPlan !== undefined) {
-    fields(b.chapterPlan, ['acts'], ['chapterGoal', 'endingPreference'], '章节规划');
+    fields(b.chapterPlan, ['acts'], ['chapterGoal', 'endingPreference', 'beats'], '章节规划');
     for (const key of ['chapterGoal', 'endingPreference']) {
       if (key in b.chapterPlan) check(string(b.chapterPlan[key]), '章节偏好应为非空文本');
     }
     validateActs(b.chapterPlan.acts, 1, layers);
+    if (b.chapterPlan.beats !== undefined) validateBeats(b.chapterPlan.beats, layers);
   }
   check(Object.values(b.nodes).every(n => n.col < b.maxPerLayer), '开局节点超出生成列数');
   check(b.nodes[b.currentNodeId]?.layer === 0, '开局必须在起点');

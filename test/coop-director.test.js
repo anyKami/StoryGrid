@@ -24,33 +24,32 @@ function model(entries = []) {
   return mock;
 }
 
-test('自动触发提示只选一位合适候选，忽略非法角色和关闭时的额外字段', async () => {
-  const m = model(), b = prepareBoard(fixture());
+test('发前一次选择和企划，楼后只核对实际首轮，无首轮且关闭好感时不请求', async () => {
+  const m = model([enabled('sg_coop_forms', '交还一件信物'), enabled('sg_coop_rank_4',
+    '## Rank 2\n旧阶细节\n## Rank 3\n向{{user}}托付旧物\n## Rank 4\n未来细节')]);
   const coop = {characters:{phoebe:{...character, locked:true, affinity:90, rank:2}},pendingQueue:['phoebe']};
-  m.reply = () => ({triggerId:'phoebe', flags:[], recap:'两人重逢。'});
-  const opts = {autoTrigger:true, skipAffinity:true};
-  const idle = await m.director.settleIdle(coop,'菲碧带来了航灯。',undefined,opts);
-  assert.equal(idle.triggerId,'phoebe');
-  assert.match(m.calls.at(-1), /不结算好感/);
-  assert.match(m.calls.at(-1), /从候选中选一人/);
-  assert.match(m.calls.at(-1), /不确定都填 null/);
-  assert.match(m.calls.at(-1), /小菲/);
-  const turn = await m.director.settleReply(b,'一起修灯。',undefined,coop,{autoTrigger:true});
-  assert.equal(turn.triggerId,'phoebe');
-  assert.match(m.calls.at(-1), /必填结构 .*triggerId/);
-  assert.equal(m.calls.at(-1).split('小菲').length,2);
-  await m.director.settleIdle(coop,'一起修灯。',undefined,{autoTrigger:true});
-  assert.match(m.calls.at(-1), /输出结构 .*coopAffinity.*triggerId/);
-  assert.equal(m.calls.at(-1).split('会修航灯').length,2);
-  const count = m.calls.length;
-  await m.director.settleIdle(coop,'稍等',undefined,{...opts,cooldownIds:['phoebe']});
-  assert.equal(m.calls.length,count);
-  assert.equal((await m.director.settleReply(b,'稍等',undefined,coop,{autoTrigger:true,cooldownIds:['phoebe']})).triggerId,undefined);
-  assert.doesNotMatch(m.calls.at(-1), /triggerId/);
-  assert.equal((await m.director.settleReply(b,'普通互动',undefined,coop)).triggerId, undefined);
-  assert.doesNotMatch(m.calls.at(-1), /triggerId/);
-  m.reply = () => ({triggerId:'unknown'});
-  assert.equal((await m.director.settleIdle(coop,'她离开了。',undefined,opts)).triggerId, undefined);
+  const options = {candidates:[character], genre:'adventure', turns:3, adultMode:'off'};
+  m.reply = () => ({coopPlan:{...capsule,characterId:'phoebe'}});
+  const plan = await m.director.planCoop(options, '我愿意接过这盏灯。');
+  assert.equal(plan.characterId,'phoebe');
+  assert.equal(m.calls.length,1);
+  for (const term of ['羁绊事件时机与企划','交还一件信物','向旅行者托付旧物','东侧木栅栏','我愿意接过这盏灯。','小菲','会修航灯','不代写正文'])
+    assert.ok(m.calls[0].includes(term),term);
+  assert.doesNotMatch(m.calls[0],/旧阶细节|未来细节|beatPlan,opening/);
+  m.reply = () => ({coopOpened:true, triggerId:'unknown', flags:[], recap:'两人重逢。'});
+  const idle = await m.director.settleIdle(coop,'菲碧带来了航灯。',undefined,{skipAffinity:true,opening:slot});
+  assert.deepEqual(idle,{coopOpened:true,coopAffinity:[]});
+  assert.match(m.calls.at(-1),/不结算好感/);
+  const turn = await m.director.settleReply(prepareBoard(fixture()),'一起修灯。',undefined,coop,{opening:slot});
+  assert.equal(turn.coopOpened,true);
+  assert.equal(turn.triggerId,undefined);
+  for(const prompt of m.calls.slice(1)) {
+    assert.match(prompt,/coopOpened/);
+    assert.match(prompt,/发现损伤/);
+    assert.doesNotMatch(prompt,/触发时机|triggerId|共同修复|交还一件信物/);
+  }
+  await m.director.settleIdle(coop,'她离开了。',undefined,{skipAffinity:true});
+  assert.equal(m.calls.length,3);
 });
 
 test('非地图模式不接受遗留的开局邀约参数', async () => {
@@ -412,4 +411,15 @@ test('关闭成人向后仍为独立事件提供自定义题材，演出期间�
   assert.doesNotMatch(m.calls.at(-1),/用 resolvedFlagIds 返回/);
   assert.deepEqual(facts.flags,[]);
   assert.ok(!Object.hasOwn(facts,'resolvedFlagIds'));
+});
+
+test('手动和地图企划都只产出计划，忽略模型额外代写的正文', async () => {
+  const m = model();
+  m.reply = () => ({...capsule,opening:'不能把这段追加到聊天里。'});
+  const plan = await m.director.prepareCoopCapsule(character);
+  assert.equal(m.calls.length,1);
+  assert.equal(plan.opening,undefined);
+  assert.equal(plan.requiresRelationship,true);
+  assert.doesNotMatch(m.calls[0],/beatPlan,opening/);
+  assert.match(m.calls[0],/只给企划，不代写正文/);
 });

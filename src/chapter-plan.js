@@ -105,6 +105,8 @@ export function reconcileScene(board, scene) {
   const act = board.chapterPlan?.acts.find(a => a.from <= layer && layer <= a.to);
   if (!act || scene.from !== act.from || !string(scene.situation)) return;
   node.situation = scene.situation.trim();
+  node.sceneCorrected = true;
+  delete node.entryModifier;
   if (!act.edited && string(scene.goal)) act.goal = scene.goal.trim();
 }
 

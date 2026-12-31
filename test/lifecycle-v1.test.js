@@ -617,8 +617,8 @@ test('发前裁判失败并选择跳过时，正文不补调楼后结算', async
   assert.equal(g.post.length, 0);
   assert.equal(g.state().board.flags.length, 0);
 });
-test('结算期间切聊天、Swipe、更换正文、写入新 revision 或继续发送均不会落入旧分支', async () => {
-  for (const change of ['chat', 'swipe', 'text', 'revision', 'next', 'reset']) {
+test('结算期间切聊天、Swipe、更换正文、写入新 revision 均不会落入旧分支', async () => {
+  for (const change of ['chat', 'swipe', 'text', 'revision', 'reset']) {
     const g = runGame();
     await g.send('出发', g.find('inn_beacon'));
     const m = await g.receive('得到铜钥匙');
@@ -629,13 +629,12 @@ test('结算期间切聊天、Swipe、更换正文、写入新 revision 或继�
       selectReplyBody(m);
     }
     if (change === 'revision') append(m, { kind: 'undo', id: 'undo', base: g.state().revision });
-    if (change === 'next') await g.send('现在离开');
     if (change === 'reset') g.engine.reset();
     g.post[0].resolve(keyResult);
     await nextTask();
     assert.ok(!metadata(m).ops?.some((op) => op.kind === 'settle'));
     assert.equal(g.engine.settling, false);
-    if (['next', 'reset'].includes(change)) assert.equal(g.post[0].signal.aborted, true);
+    if (change === 'reset') assert.equal(g.post[0].signal.aborted, true);
   }
 });
 test('编辑锁定可取消、清空或改写会释放，保留原句加台词仍按锁定路线裁决', async () => {

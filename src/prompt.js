@@ -1,3 +1,4 @@
+import { beatForProse } from './story-beats.js';
 import { actPhase } from './chapter-plan.js';
 import { adultEnabled, genreGuidance, getNodeMeta, getOutcomeMeta, inertModelText, proseWithNames, resolveTemplate, string } from './types.js';
 import { coopBeatGuidance } from './coop-prompts.js';
@@ -19,6 +20,7 @@ function coopGuidance(n, preferences) {
   return coopBeatGuidance(n.coop, {
     pacing: preferences.pacing ?? promptText([], 'sg_coop_pacing'),
     boon: preferences.boon ?? promptText([], 'sg_coop_boon'),
+    coopSource: preferences.coopSource,
   });
 }
 
@@ -85,11 +87,12 @@ export function buildPrompt(b, settings = {}, preferences = {}, route, opening =
     .map((e) => b.nodes[e.to])
     .filter((n) => n.hydrated && visibleEnding(b, n));
   const hooks = [...new Map(next.map((n) => [n.id, n])).values()].map((n) =>
+    n.origin === 'echo' ? '出现了新的机会，保留玩家的选择，不预告结果。' :
     n.type === 'mystery' && !n.revealed
       ? '未知方向：仅暗示附近有异样，保留悬念。'
       : inertModelText(n.title) + '：' + inertModelText(n.foreshadowHook),
   );
-  const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => visibleEnding(b, n));
+  const ends = b.endingNodeIds.map((id) => b.nodes[id]).filter((n) => n.status !== 'missed' && visibleEnding(b, n));
   const outcome = b.status === 'completed' ? b.outcome : null;
   const pendingScore = Boolean(outcome?.score?.pending);
   const tone = outcome && !pendingScore ? getOutcomeMeta(outcome.tone) : null;
@@ -113,23 +116,24 @@ export function buildPrompt(b, settings = {}, preferences = {}, route, opening =
     proseWithNames(preferences.continuity ?? promptText([], 'sg_prose_continuity')),
     b.status === 'completed'
       ? '收束本章，兑现结局。'
-      : coopInProgress(n) ? '停在本轮羁绊演出的指定落点，等待玩家下一次回应。'
-        : staying ? '本楼留在当前局势，按玩家意图继续交谈或处理眼前变化，不为凑字数另开事件，严禁替主角决定或提前跨入下一格。'
-          : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。',
+      : !coopInProgress(n) && (staying
+        ? '本楼留在当前局势，按玩家意图继续交谈或处理眼前变化，不为凑字数另开事件，严禁替主角决定或提前跨入下一格。'
+        : '精准停在下一层分岔门槛前，严禁替主角决定或提前跨入下一格。'),
     '严禁在正文输出幕后术语、格子编号、系统标签或路线菜单。',
+    !coopInProgress(n) && !staying && beatForProse(b),
     '【当前格剧本与类型导演指令】',
     type[1] + ' · ' + inertModelText(n.title),
     resolveTemplate(settings, n.type, b),
     inertModelText(n.situation),
     string(n.recap) && '本格最新进展（以本段为准承接）：' + inertModelText(n.recap),
-    inertModelText(n.script),
+    !n.sceneCorrected && inertModelText(n.script),
     string(n.recap) && '已完成的事从后果续写，旧剧本和目标中已经过时的步骤无需重做。',
-    (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
-    b.standaloneCoop && '这是独立羁绊事件。从当前对话自然切入，按本轮计划演出，不能推进原副本路线或替玩家决定。进入事件前的正文不算已演轮次。',
+    !n.sceneCorrected && (coopInProgress(n) ? '本格整体目标（分轮推进）：' : '收束条件：') + inertModelText(n.goal),
+    b.standaloneCoop && '这是独立羁绊事件。承接当前对话，不能推进原副本路线或替玩家决定。',
     ...coopGuidance(n, preferences),
     b.achievements?.activeEffect && '本轮过往经历带来的实际帮助（融入正文，不提系统）：' + inertModelText(b.achievements.activeEffect.reason) +
       (b.achievements.activeEffect.waived ? '。以下原代价已免除，不得再次发生：' + inertModelText(b.achievements.activeEffect.waived) : ''),
-    n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),
+    !staying && n.entryModifier && '特殊入场：' + inertModelText(n.entryModifier),
     '前情摘录仅供承接，省略不代表失效，不逐项复述。',
     '已获得的状态与线索：' + states,
     '已背负的未解代价：' + costs,
@@ -150,7 +154,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route, opening =
     !b.pendingRoutes && !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
     ...(b.status === 'active' && !b.standaloneCoop ? [
       '【本章可能的结局】',
-      ends.map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
+      ends.filter(n => n.origin !== 'echo').map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
     ] : []),
   ]
     .filter(Boolean)

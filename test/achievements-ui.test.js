@@ -784,3 +784,26 @@ test('P2-1：35分未满核心显示距40分差5分；最佳操作优先选当�
   assert.match(formatBattleReport(end), /距下一档（40 分）差 5 分/);
   assert.equal(summary.best.name, '灯修复');
 });
+
+for (const confirmed of [true, false]) test('终局预判先等正文核对再通知成就 · ' + (confirmed ? '兑现' : '落空'), async t => {
+  const h = env(t, {settings:{achievementSound:false}});
+  append(h.ctx.chat[0], {kind:'start', id:'s', board:scoredBoard()});
+  let finish;
+  const app = mount({context:() => h.ctx, director:{
+    decide: async () => verdict('skip',{target:'beacon', recap:'到塔', details:[detail('beacon')], outcome:endingOutcome(),
+      achievements:{core:'holding',coreReason:'修灯成功',updates:[{id:'beacon.1',level:2,reason:'修灯成功',finalAction:true}]}}),
+    settleReply: () => new Promise(resolve => {finish=resolve;}),
+  }});
+  h.ctx.chat.push({is_user:true,mes:'去修灯。'});
+  await app.engine.intercept();
+  const reply = {mes:confirmed ? '灯修好了。' : '灯塔塌了。'};
+  h.ctx.chat.push(reply);
+  await app.engine.received(2, 'normal');
+  const toast = () => h.find(e => e.className === 'sg-ach-toast' && e.dataset.kind === 'gold');
+  assert.equal(toast(), undefined);
+  const job = app.engine.settlementFor(reply);
+  finish({flags:[],recap:reply.mes,achievements: confirmed ? {title:'如约'} : {core:'failed',coreReason:reply.mes,updates:[]}});
+  await job;
+  assert.equal(Boolean(toast()),confirmed);
+  assert.equal(replay(h.ctx.chat).board.outcome.score.total,confirmed ? 40 : 0);
+});

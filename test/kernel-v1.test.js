@@ -105,7 +105,8 @@ test('正文结算即时解锁，允许补直接后继并保留战报直至隐�
     ['beacon', 'cove'],
   );
   assert.equal(routes(next)[1].actionTitle, '开启暗舱');
-  assert.equal(next.nodes.cove.title, '沉船暗舱');
+  assert.equal(next.nodes.cove.title, '沉船密约');
+  assert.equal(settleBoard(next, result).nodes.cove.title, '沉船暗舱');
   assert.equal(next.currentNodeId, 'inn');
   assert.deepEqual(next.walkedEdges, b.walkedEdges);
   assert.deepEqual(next.nodes.dock, b.nodes.dock);

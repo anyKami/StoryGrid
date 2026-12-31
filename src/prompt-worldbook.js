@@ -187,7 +187,7 @@ export function adultGuidance(mode, style) {
   ].join('\n');
 }
 
-export async function readProsePreferences(ctx, settings, signal) {
+export async function readProsePreferences(ctx, settings, signal, firstRound) {
   const entries = await withDeadline(() => readPromptEntries(ctx), settings.timeout * 1000,
     '读取正文偏好超时', signal).catch(() => {
     signal?.throwIfAborted();
@@ -199,6 +199,12 @@ export async function readProsePreferences(ctx, settings, signal) {
     continuity: promptText(entries, 'sg_prose_continuity'),
     pacing: promptText(entries, 'sg_coop_pacing'),
     boon: promptText(entries, 'sg_coop_boon'),
+    ...(firstRound && { coopSource: {
+      blueprint: rankBlueprint(entries, firstRound.rankPlan, firstRound.targetRank, ctx.name1 || '玩家'),
+      forms: promptText(entries, 'sg_coop_forms'),
+      agency: promptText(entries, 'sg_coop_agency'),
+      general: promptText(entries, 'sg_coop_general'),
+    } }),
   };
 }
 

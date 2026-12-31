@@ -1,3 +1,5 @@
+import { offerEchoExit } from './echo-routes.js';
+import { reviseBeats, settleBeats } from './story-beats.js';
 import {
   MAX_NODES_PER_LAYER,
   OUTCOMES,
@@ -15,6 +17,7 @@ import {
 import {
   cleanEdge,
   cleanNode,
+  awaitingCoopReply,
   coopBoonId,
   coopInProgress,
   edgeSchema,
@@ -22,6 +25,7 @@ import {
   outgoing,
   readyEntry,
   reachable,
+  visibleEnding,
   routes,
   validateActs,
   validateBoardGraph,
@@ -49,7 +53,7 @@ const eventRequired = ['progressed', 'completed'];
 const eventOptional = ['summary', 'boon'];
 const archiveFields = ['choice', 'result', 'change', 'openHooks', 'resolvedHooks'];
 const flagLists = ['resolvedFlagIds', 'carryFlagIds'];
-const settlementFields = ['currentScene', 'remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
+const settlementFields = ['beatReview', 'currentScene', 'remainingAftermath', ...flagLists, ...decisionFields.filter(key => key !== 'audit'), ...coopSettlementFields];
 const auditFields = ['stage', 'goal', 'bottleneck'];
 const detailFields = ['id', 'script', 'goal', 'foreshadowHook'];
 const choiceFields = ['id', 'actionTitle', 'actionPrompt'];
@@ -127,7 +131,20 @@ export function travelEdge(board, to) {
     actionPrompt: '我按自己的计划行动。',
   };
 }
-function applyUpdates(board, target, result, allowTarget) {
+// Clean fresh records before saving as well as before applying. Replay still honors older records.
+export function protectHiddenDetails(board, result) {
+  if (!Array.isArray(result.details)) return;
+  for (const d of result.details) {
+    const node = board.nodes[d?.id];
+    if (!node?.hiddenEnding || visibleEnding(board, node)) continue;
+    delete d.title;
+    delete d.situation;
+    if (node.hydrated) for (const key of detailFields) d[key] = node[key];
+  }
+}
+
+function applyUpdates(board, target, result, allowTarget, original) {
+  if (original) protectHiddenDetails(original, result);
   const children = outgoing(board, target.id);
   const near = new Set(
     children
@@ -174,8 +191,8 @@ function applyUpdates(board, target, result, allowTarget) {
   }
   return { near, seen };
 }
-function hydrate(board, target, result, deferExits) {
-  const { near, seen } = applyUpdates(board, target, result, true);
+function hydrate(board, target, result, deferExits, original) {
+  const { near, seen } = applyUpdates(board, target, result, true, original);
   for (const key of deferExits ? [target.id] : [target.id, ...near]) {
     const n = board.nodes[key];
     check(
@@ -234,7 +251,7 @@ function insertWildcard(b, r, fromHistory) {
 }
 function replaceFuture(b, r) {
   const part = r.replacement;
-  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts', 'achievements']);
+  fields(part, ['nodes', 'edges', 'anchors', 'endingNodeIds'], ['acts', 'achievements', 'beats']);
   anchors(part.anchors);
   check(Array.isArray(part.nodes) && part.nodes.length && Array.isArray(part.edges), '重绘片段无效');
   check(!r.details.length && !r.choices.length, '重绘内容应写入新的分岔');
@@ -266,7 +283,7 @@ function replaceFuture(b, r) {
     check(n.type !== 'coop', '只有本地开局能编入羁绊格');
     check(
       !Object.hasOwn(previous, n.id) && !Object.hasOwn(b.nodes, n.id) &&
-        n.layer > current.layer && n.layer <= current.layer + 5,
+        n.layer > current.layer && n.layer <= current.layer + 19,
       '重绘层数或格子编号无效',
     );
     const visible = near.has(n.id);
@@ -275,7 +292,7 @@ function replaceFuture(b, r) {
     b.nodes[n.id] = { ...n, status: visible ? 'available' : 'fog', hydrated: visible, origin: 'replanned' };
   }
   check(near.size >= 2 && near.size <= 4 &&
-    Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 3, '重绘需要 3–5 新层及 2–4 个新分岔');
+    Math.max(...part.nodes.map((n) => n.layer)) >= current.layer + 3, '重绘需要 3–19 新层及 2–4 个新分岔');
   for (const e of part.edges) {
     edgeSchema(e);
     check((e.from === current.id || !history.has(e.from)) && !history.has(e.to),
@@ -290,6 +307,7 @@ function replaceFuture(b, r) {
     const future = part.acts ?? writeActs(actGuides(actRanges(here + 1, end), b, b.adultMode));
     validateActs(future, here + 1, end);
     b.chapterPlan = { ...b.chapterPlan, acts: [...past, ...future] };
+    if (part.beats) b.chapterPlan = reviseBeats(b, part.beats).chapterPlan;
   }
   b.anchors = part.anchors;
   b.endingNodeIds = part.endingNodeIds;
@@ -340,6 +358,7 @@ function replaceFuture(b, r) {
     goal: anchorText('goal'), foreshadowHook: anchorText('bottleneck'),
   });
   delete current.entryModifier;
+  delete current.sceneCorrected;
   if (r.entryModifier) current.entryModifier = r.entryModifier;
 
 }
@@ -429,6 +448,7 @@ function settleCoop(board, node, result) {
   if (result.coopPlayerResponded && c.turnsPlayed >= c.totalTurns - 1) c.playerResponded = true;
   const event = result.coopEvent;
   if (!event) return;
+  delete c.inlineOpening;
   if (event.progressed) c.turnsPlayed = Math.min(c.turnsPlayed + 1, c.totalTurns);
   if (c.turnsPlayed) c.stage = c.turnsPlayed >= c.totalTurns - 1 ? 'resolution' : 'question';
   finishCoop(board, node, event);
@@ -450,11 +470,11 @@ export function applyCoopControl(before, control, { fromHistory = false } = {}) 
       c.confirmedRelationship = '';
       break;
     case 'dismiss':
-      check(board.standaloneCoop && c.turnsPlayed === 0, '只可暂缓尚未开始的独立羁绊事件');
+      check(board.standaloneCoop && awaitingCoopReply(c), '只可在首次回应前暂缓独立羁绊事件');
       Object.assign(c, { status: 'missed', stage: 'missed' });
       break;
     case 'fail':
-      check(fromHistory || !board.standaloneCoop || c.turnsPlayed > 0, '尚未开始演出，请选择暂不演出');
+      check(fromHistory || !board.standaloneCoop || !awaitingCoopReply(c), '尚未回应，请选择暂不演出');
       check(string(control.reason), '请提供本次失败的真实后果');
       Object.assign(c, { stage: 'failed', status: 'failed', failure: control.reason.trim() });
       break;
@@ -480,7 +500,7 @@ export function cleanSettlement(result) {
   const r = copyModelObject(result);
   retainFields(r, settlementFields);
   dropBlank(r, ['route', 'choices', 'details', ...optionalDecision]);
-  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'achievements', 'currentScene', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
+  fields(r, ['flags', 'recap'], ['details', 'choices', 'planUpdates', 'achievements', 'currentScene', 'beatReview', ...coopSettlementFields, ...flagLists, 'remainingAftermath']);
   if (typeof r.remainingAftermath !== 'string') delete r.remainingAftermath;
   for (const key of flagLists) {
     if (!(key in r)) continue;
@@ -517,7 +537,7 @@ export function eventFacts(result) {
   const { resolvedFlagIds, ...facts } = result;
   return { ...facts, flags: [] };
 }
-export function settleBoard(before, result, floor = 0, { corePatch = false } = {}) {
+export function settleBoard(before, result, floor = 0, { corePatch = false, fromHistory = false, echo, facts } = {}) {
   check(['active', 'completed'].includes(before?.status), '没有可结算的副本');
   const r = cleanSettlement(before.standaloneCoop ? eventFacts(result) : result);
   const b = structuredClone(before);
@@ -526,7 +546,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false } = {
     return b;
   }
   const current = b.nodes[b.currentNodeId];
-  const { near, seen } = applyUpdates(b, current, r, false);
+  const { near, seen } = applyUpdates(b, current, r, false, !fromHistory && before);
   if (b.pendingRoutes) {
     for (const id of near) {
       const n = b.nodes[id];
@@ -540,6 +560,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false } = {
     delete b.pendingRoutes;
     delete b.opening;
   }
+  settleBeats(b, r.beatReview, floor);
   reconcileScene(b, r.currentScene);
   reviseFuture(b, r.planUpdates);
   // Archive old facts in place. An explicit update under the same ID reopens it.
@@ -561,6 +582,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false } = {
   current.recap = r.recap;
   settleCoop(b, current, r);
   applyAchievements(b, r.achievements, floor, { settlement: true, eligible: new Set(visibleItems(before).map(i => i.id)) });
+  if (echo?.exit) offerEchoExit(b, echo, facts, floor);
   return b;
 }
 export function transition(before, decision, { fromHistory = false, deferExits = false, floor = 0, preTurn = false } = {}) {
@@ -661,7 +683,7 @@ export function transition(before, decision, { fromHistory = false, deferExits =
     check(r.route === 'align' && readyEntry(before, selected, true) &&
       (reveal ? unchanged : r.details?.length === 0) && r.choices?.length === 0, '该路线不能延后填活');
   }
-  hydrate(b, b.nodes[key], r, deferExits);
+  hydrate(b, b.nodes[key], r, deferExits, !fromHistory && before);
   reviseFuture(b, r.planUpdates, before);
   validateBoardGraph(b);
   check(b.status === 'completed' || coopInProgress(b.nodes[key]) || routes(b).length, '当前格没有可选出口');

@@ -1,4 +1,6 @@
+import { echoHistory } from './echo-history.js';
 import { editAct } from './chapter-plan.js';
+import { reviseBeats } from './story-beats.js';
 import { prepareBoard } from './board.js';
 import { createCoopEvent } from './mapgen.js';
 import { applyCoopControl, finishChapter, settleBoard, transition } from './transitions.js';
@@ -59,11 +61,22 @@ export function writeMetadata(message, patch) {
     };
   }
 }
+// Legacy saves appended the opening after judging the reply. Read them without
+// modifying the host message. New openings are part of the original prose.
+export function replySource(message, text = message?.mes) {
+  if (typeof text !== 'string') return text;
+  const opening = metadata(message).ops?.findLast(op => op.event?.opening)?.event.opening;
+  if (!opening) return text;
+  const part = '\n\n' + opening;
+  const index = text.lastIndexOf(part);
+  return index < 0 ? text : text.slice(0, index) + text.slice(index + part.length);
+}
+
 // Pin a settled reply to the operation on this swipe, not the host's mutable display text.
 // Legacy records without a selection keep their original text-based version matching.
 export function settlementBody(message) {
   const { bodyId, ops } = metadata(message);
-  if (bodyId === undefined) return message?.mes;
+  if (bodyId === undefined) return replySource(message);
   const selected = ops?.find(op => op.id === bodyId);
   return selected?.text ?? selected?.reviewText;
 }
@@ -74,15 +87,17 @@ export function selectReplyBody(message, original) {
   const { ops = [], bodyId, previousDisplay } = metadata(message);
   const versions = ops.filter(hasBody);
   if (!versions.length && !ops.some(op => op.kind === 'turn' || op.control)) return false;
-  const exact = versions.findLast(op => (op.text ?? op.reviewText) === message.mes);
-  const matches = exact ? [exact] : versions.filter(op => sameSettlementText(op.text ?? op.reviewText, message.mes));
+  const text = replySource(message);
+  const exact = versions.findLast(op => (op.text ?? op.reviewText) === text);
+  const matches = exact ? [exact] : versions.filter(op => sameSettlementText(op.text ?? op.reviewText, text));
   // Multiple equivalent legacy versions still need the original disambiguation below.
-  const restored = original !== undefined && sameSettlementText(previousDisplay?.text, message.mes) ? previousDisplay.id : null;
+  const restored = original !== undefined && sameSettlementText(previousDisplay?.text, text) ? previousDisplay.id : null;
   // A skipped turn can have its own archive, even after another version was judged.
   const next = matches.length > 1 ? undefined : matches[0]?.id ?? restored ??
-    ops.findLast(op => op.control && sameSettlementText(op.text, message.mes))?.id ?? null;
+    ops.findLast(op => op.control && sameSettlementText(op.text, text))?.id ?? null;
   if (next === bodyId) return false;
   // Keep just the last divergent display a player actually edited, never plugin history.
+  if (original !== undefined) original = replySource(message, original);
   const remember = bodyId && original !== undefined && !sameSettlementText(original, settlementBody(message));
   writeMetadata(message, { bodyId: next, ...(remember && { previousDisplay: { id: bodyId, text: original } }) });
   return true;
@@ -178,7 +193,7 @@ export function stripIllustrations(text) {
 export function usableReply(reply) {
   if (!reply || reply.is_user || reply.is_system || typeof reply.mes !== 'string') return false;
   const text = stripIllustrations(reply.mes).trim();
-  return !!text && text !== '...' && text !== '…';
+  return !!text && !/^[.…。\s]+$/u.test(text);
 }
 export function sameSettlementText(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
@@ -225,7 +240,7 @@ export function tailAllowsSettlement(reply, base) {
   if (index < 0) return false;
   const versions = new Set();
   return ops.slice(index + 1).every(op => {
-    if (paired?.has(op) || op.kind === 'coopCache' || op.corePatch) return true;
+    if (paired?.has(op) || op.kind === 'coopCache' || op.kind === 'coopQueue' || op.corePatch) return true;
     if (op.kind === 'coop' && !op.control) {
       if (versions.has(op.base)) versions.add(op.id);
       return true;
@@ -285,10 +300,19 @@ function eventScene(op, board) {
   const { slot, genre, genreRule, adultMode } = op.event;
   const { title, promptDirection, growthGoal } = slot.capsule;
   const anchor = board?.status === 'active' ? board.nodes[board.currentNodeId] : null;
+  const coop = createCoopEvent(slot, 'active');
+  // Older invitations did not include a played opening.
+  if (op.event.performed || op.event.opening) Object.assign(coop, {
+    turnsPlayed: 1, stage: coop.totalTurns === 2 ? 'resolution' : 'question', inlineOpening: true,
+  });
   const scene = {
     id: 'coop_event', layer: 0, col: 0, type: 'coop', status: 'current', hydrated: true,
-    title, situation: anchor?.recap || anchor?.situation || '承接最近的对话和现场，自然切入本次羁绊事件。',
-    script: promptDirection, goal: growthGoal, coop: createCoopEvent(slot, 'active'),
+    title, situation: op.event.performed
+      ? op.result?.recap || '承接上一楼实际发生的互动，细节以正文为准。'
+      : anchor?.recap || anchor?.situation || '承接最近的对话和现场，自然切入本次羁绊事件。',
+    script: promptDirection, goal: growthGoal, coop,
+    // The main writer can adapt the plan. Only legacy openings used fixed prose.
+    ...(op.event.opening && { recap: op.event.opening }),
   };
   return {
     id: op.id, standaloneCoop: true, status: 'active', genre, genreRule, adultMode, sideStory: op.event.sideStory, title,
@@ -414,6 +438,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   // Classify the message before applying its operations. The opening anchor
   // belongs to the preceding scene, the closing reply to the side story.
   const sideFloors = new Map();
+  const history = echoHistory(chat, sideFloors, settlementBody);
   let chapterStart = null;
   const appliedRoster = new Set(), skippedIdle = new Set();
   const changedIdleAffinity = new Set(), releasedInvitations = new Set();
@@ -448,7 +473,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     return next;
   }
   const redos = [];
-  let suspended = null, lastMainGenre;
+  let suspended = null, lastMainGenre, invitation;
   const deferred = new Map();
   let board = null,
     revision = null,
@@ -459,12 +484,14 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   const end = !chat.length && roster.size ? 0 : Math.min(chat.length - 1, until);
   for (let i = 0; i <= end; i++) {
     if (board?.sideStory && board.status === 'active') sideFloors.set(i, chapterStart);
+    history.select(sideFloors.get(i));
     const msg = chat[i] ?? {};
     const stored = metadata(msg).ops ?? [];
     // Count only usable replies on this branch, never player inputs or placeholders.
-    if (deferred.size && usableReply(msg)) {
+    if ((invitation || deferred.size) && usableReply(msg)) {
+      invitation = undefined;
       for (const [id, remaining] of deferred) {
-        if (!remaining) deferred.delete(id);
+        if (remaining <= 1) deferred.delete(id);
         else deferred.set(id, remaining - 1);
       }
     }
@@ -487,9 +514,16 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       return selected.get(key) === o;
     };
     const ambiguous = op => selected.get(op.kind + ':' + op.base) === null;
-    let matchedReview, matchedIdle = false;
+    let matchedReview, revisedBase, matchedIdle = false;
     for (const op of ops) {
       const matchesBase = op.base === revision || skippedIdle.has(op.base);
+      if (op.kind === 'coopQueue') {
+        if (matchesBase) {
+          invitation = op;
+          if (op.deferredId) deferred.set(op.deferredId, 2);
+        }
+        continue;
+      }
       if (op.kind === 'coopCache') {
         if (op.base !== revision) continue;
         const cache = roster => {
@@ -527,6 +561,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         // Older saves may contain multiple chained settlements for the same
         // normalized body. Keep their revision chain, count the activity once.
         if (!matchedIdle && !op.triggerOnly) coop = historyAffinity(op.affinity, i + 1);
+        if (!matchedIdle) history.remember(op, i, null, op, history.data.records.has(op.echo?.id) && op.echo);
         matchedIdle = true;
         idleStale = null;
       } else if (op.kind === 'coopStart') {
@@ -538,6 +573,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (!releasedInvitations.has(op.control.nodeId)) {
             const next = applyCoopControl(board, op.control, { fromHistory: true });
             coop = archiveCoop(coop, board, next, i + 1, op.control.reason);
+            history.archive(coop, board.nodes[board.currentNodeId].coop?.characterId, i + 1);
             board = next;
           }
         } else {
@@ -548,6 +584,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           rosterRevision = op.id;
           if (suspended) suspended.board = updateRoster(suspended.board, coop, op).board;
           ({ board, coop } = updateRoster(board, coop, op));
+          history.edited(op.action, coop);
           if (suspended && !board.nodes[board.currentNodeId].coop) {
             ({ board, lastReview, completedAt } = suspended);
             suspended = null;
@@ -568,7 +605,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         const snapshot = op.board;
         board = prepareBoard(object(snapshot) && !Object.hasOwn(snapshot, 'genre')
           ? { ...snapshot, genre: 'adventure' } : snapshot);
+        history.enter(board.sideStory ? chapterStart : undefined);
         if (!board.sideStory) {
+          history.earlier(op, i);
           const { genre, genreRule, adultMode, sideStory } = board;
           lastMainGenre = { genre, genreRule, adultMode, sideStory };
         }
@@ -597,7 +636,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         if (op.kind === 'undo') {
           if (!moves.length) continue;
           const previous = moves.pop();
-          redos.push({ previous, boardRevision, board, lastReview, completedAt, coop, affinityHistory });
+          const removed = board.endedEarly ? [] : history.undo(previous.echoMark);
+          redos.push({ previous, boardRevision, board, lastReview, completedAt, coop, affinityHistory, removed });
           // Undoing a manual close keeps affinity earned during the interlude.
           if (!board.endedEarly) ({ coop, affinityHistory } = previous);
           ({ board, lastReview, completedAt } = previous);
@@ -605,14 +645,19 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (!redos.length) continue;
           const restored = redos.pop();
           moves.push(restored.previous);
+          history.redo(restored.removed);
           ({ boardRevision, board, lastReview, completedAt, coop, affinityHistory } = restored);
         } else if (op.kind === 'outline') {
           // Rejudging an edited reply may have passed or replaced this act.
-          if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
+          if (op.beats) {
+            // A rejudged turn used its pre-turn plan. Do not overlay a rewrite
+            // made for the discarded body on the same IDs before its settlement.
+            if (boardRevision !== revisedBase) board = reviseBeats(board, op.beats);
+          } else if (board.status === 'active' && op.from > board.nodes[board.currentNodeId].layer + 1 &&
               board.chapterPlan?.acts.some(a => a.from === op.from)) board = editAct(board, op.from, op.goal);
         } else if (op.kind === 'finish') {
           if (board.status !== 'active') continue;
-          moves.push({ board, lastReview, completedAt, coop, affinityHistory });
+          moves.push({ board, lastReview, completedAt, coop, affinityHistory, echoMark:history.mark });
           board = finishChapter(board);
           completedAt = i;
         } else if (op.kind === 'turn') {
@@ -620,12 +665,19 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           // move so restoring an old body and undoing a move remain reversible.
           const settlement = ops.find(s => s.kind === 'settle' && s.base === op.id &&
             (s.revisedDecision || op.reviewText !== undefined) && matchesText(s));
+          if (settlement?.revisedDecision) revisedBase = op.id;
           const decision = settlement?.revisedDecision ?? op.decision;
+          // A source edit can retract the very exit used by this later move.
+          if (decision.target?.startsWith('echo_') && !board.nodes[decision.target]) {
+            staleSettlement = { index:i, base:revision };
+            continue;
+          }
           const next = transition(board, decision, {
-            fromHistory: true, floor: i + 1, deferExits: op.deferExits === true && !settlement?.revisedDecision,
+            fromHistory: true, floor: i + 1, deferExits: settlement?.revisedDecision ? decision.deferExits === true : op.deferExits === true,
           });
           if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
-            moves.push({ board, lastReview, completedAt, coop, affinityHistory });
+            moves.push({ board, lastReview, completedAt, coop, affinityHistory, echoMark:history.mark });
+          history.turn(op, i);
           if (board.status !== 'completed' && next.status === 'completed') completedAt = i;
           if (decision.route !== 'refresh') {
             if (!board.sideStory) trackAffinity(i + 1, op.id, undefined, undefined, op.postDisabled);
@@ -640,8 +692,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             // With automatic settlement off the original reviewed text has no
             // separate settlement. Other versions must not invalidate it.
             if (sameSettlementText(op.reviewText, settlementBody(msg))) matchedReview = op.id;
-            // Direct edits made before the first settlement still apply to the
-            // revised turn. Edits based on a particular settlement stay versioned.
+            // Player-authored act goals can still apply to the revised turn.
+            // Edits based on a particular settlement stay versioned.
             else if (!settlement) staleSettlement = { index: i, base: op.id };
           }
         } else if (op.kind === 'settle') {
@@ -661,10 +713,13 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             }
             continue;
           }
-          const next = settleBoard(board, op.result, i + 1);
+          const echo = history.data.records.has(op.result.echo?.id) && op.result.echo;
+          const next = settleBoard(board, op.result, i + 1, { fromHistory:true, echo, facts:history.data.facts });
+          history.remember(op, i, board, op.result, echo);
           if (!board.sideStory) {
             coop = historyAffinity(op.result.coopAffinity, i + 1, op.base);
             coop = archiveCoop(coop, board, next, i + 1);
+            history.archive(coop, board.nodes[board.currentNodeId].coop?.characterId, i + 1, op);
           }
           board = next;
           staleSettlement = null;
@@ -705,9 +760,11 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     }
   }
   const activeSideStart = board?.sideStory && board.status === 'active' ? chapterStart : null;
-  return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !suspended && !!moves.length,
+  history.select(activeSideStart ?? undefined);
+  return { board, revision, rosterRevision, replayWarning, echoes:history.data, lastReview, completedAt, staleSettlement, canUndo: !suspended && !!moves.length,
     canRedo: !!redos.length, redoFinish: !!redos.at(-1)?.board.endedEarly,
     sideFloors, activeSideStart,
+    ...(invitation?.event && invitation.base === revision && { scheduledCoop: invitation.event }),
     ...(board?.sideStory && lastMainGenre && { lastMainGenre }),
     ...(deferred.size && { cooldownIds: [...deferred.keys()] }),
     affinityHistory, coop: queuedCoop(queuedCoop(coop, suspended?.board), board), idleStale: idleStale?.index === until ? idleStale : null };
