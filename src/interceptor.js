@@ -1,7 +1,7 @@
 import { append, beforeTurn, cacheSettlement, metadata, replySource, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, unsettledTurn, settlementBase, tailAllowsSettlement, writeMetadata } from './state.js';
 import { echoPrompt, selectEchoes } from './echoes.js';
 import { findEarned, hasAchievementPayload } from './achievements.js';
-import { playerAction, samePlayerAction } from './director.js';
+import { playerAction, recentSources, samePlayerAction } from './director.js';
 import { readProsePreferences } from './prompt-worldbook.js';
 import { proseSections, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
@@ -324,10 +324,11 @@ export function createEngine({
     const mode = coopTrigger(settings());
     const scheduled = scheduledEvent(snapshot, settings());
     const candidates = openingCandidates(snapshot, settings());
-    const lastMain = idle && snapshot.echoes.records.size && chat.findLast((m,i) =>
-      !m.is_system && !m.is_user && !snapshot.sideFloors.has(i));
-    const currentScene = idle ? { recap:lastMain?.mes?.slice(-180) } : board.nodes[board.currentNodeId];
-    const past = selectEchoes(snapshot, playerAction(user.mes), currentScene, chat.length);
+    const sources = snapshot.echoes.records.size ? recentSources(ctx, settings(), snapshot) : undefined;
+    const recent = sources?.slice(0, 2).filter(row => !row.discarded);
+    const witnesses = recent?.map(row => row.body.slice(-180)).join(' ');
+    const currentScene = idle ? { recap:recent?.find(row => row.by === 'reply')?.body.slice(-180) } : board.nodes[board.currentNodeId];
+    const past = selectEchoes(snapshot, playerAction(user.mes), currentScene, chat.length, witnesses);
     if (idle && !scheduled && !candidates.length && !past.length) {
       pending = null;
       inject('');
@@ -374,7 +375,7 @@ export function createEngine({
               flags: [], details: [], choices: [],
             } } : !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
             const judged = local?.decision ?? await director.decide(board, input, edge, false, signal,
-              undefined, undefined, snapshot.coop, experience, invitation, {snapshot, candidates:past});
+              undefined, undefined, snapshot.coop, experience, invitation, {snapshot, candidates:past, sources});
             ({ coopPlan, echoPick, recollections, ...decision } = judged);
             if (experience) decision.usedAchievementId = experience.id;
             const deferExits = local?.deferExits === true;
@@ -418,7 +419,7 @@ export function createEngine({
             !idle && board.opening && !board.pendingRoutes, opening?.slot);
           prompt = Object.values(sections).filter(Boolean).join('\n');
           memory = idle ? past[0] : echoPick === undefined
-            ? selectEchoes(snapshot, playerAction(input), scene, chat.length)[0]
+            ? selectEchoes(snapshot, playerAction(input), scene, chat.length, witnesses)[0]
             : Number.isInteger(echoPick) ? past[echoPick - 1] : undefined;
           if (memory) {
             echoStart = prompt.length;

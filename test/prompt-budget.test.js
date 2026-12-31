@@ -250,3 +250,50 @@ test('隐藏入口按棋盘的实际解锁状态展示，归档已使用的钥�
   assert.equal(await locked(),false);
   assert.equal(m.calls.length,2);
 });
+
+test('转义字符归入角色卡、世界书和近期对话，总长度与实际请求一致', async () => {
+  const text='她说"快走"。\n留下一道\\刻痕。';
+  const ctx={chat:[{mes:text}],getCharacterCardFields:()=>({description:text}),
+    getWorldInfoPrompt:async()=>({worldInfoString:text})};
+  const stats=createPromptStats();
+  let prompt;
+  const d=createDirector(()=>ctx,()=>DEFAULTS,async (_,__,p)=>{prompt=p;return verdict('stay');},stats);
+  await d.decide(prepareBoard(fixture()),'停留');
+  const context=JSON.parse(prompt.split('角色、世界书及近期对话：').at(-1));
+  const [row]=stats.read();
+  for(const [name,key] of [['角色卡','character'],['世界书','lore'],['近期对话','recent']]) {
+    assert.ok(context[key].length);
+    assert.equal(row.sizes[name],JSON.stringify(context[key]).length-2,name);
+  }
+  assert.equal(row.total,prompt.length);
+  assert.equal(Object.values(row.sizes).reduce((a,b)=>a+b,0),row.total);
+});
+
+test('提示词诊断将局部补写和终点补写分别标明，原请求次数不变',async()=>{
+  const stats=createPromptStats();
+  let end;
+  const answers=[
+    p=>{const a=chapterAnswer(p); end=promptSkeleton(p).endingNodeIds[0];delete a.nodes[end].title;return a;},
+    ()=>({nodes:{[end]:{title:'归港'}}}),
+    ()=>({...advance(),choices:[{id:'watch_gate',actionTitle:'进门'}]}),
+    ()=>({choices:[{id:'watch_gate',actionPrompt:'我推开门。'}]}),
+  ];
+  const d=createDirector(()=>({chat:[]}),()=>({...DEFAULTS,repairWriting:true}),async(_,__,p)=>answers.shift()(p),stats);
+  await d.start({layers:7,endings:3,seed:42});
+  await d.decide(prepareBoard(fixture()),'进门');
+  assert.deepEqual(stats.read().map(r=>r.label),['判路 · 缺失文案补写','判路与填活','开局 · 终点补写','开局与推荐']);
+});
+
+test('手动重拟的诊断只统计本次所需内容，记录剧情点返回状态',async()=>{
+  const b=planned(), stats=createPromptStats(), prompts=[];
+  const beats=b.chapterPlan.beats.map(p=>({...p,event:'重拟'+p.id}));
+  const d=createDirector(()=>({chat:[]}),()=>DEFAULTS,async(_,__,p)=>{prompts.push(p);return {beats};},stats);
+  assert.deepEqual(await d.rewriteBeats(b),beats);
+  assert.equal(prompts.length,1);
+  const [row]=stats.read();
+  assert.equal(row.label,'剧情点 · 手动重拟');
+  assert.deepEqual(row.skipped,[]);
+  assert.ok(row.sizes.剧情点 && row.sizes.分幕 && row.sizes.当前局势);
+  assert.equal(row.fields.beats,'已返回');
+  assert.equal(Object.values(row.sizes).reduce((a,b)=>a+b,0),prompts[0].length);
+});

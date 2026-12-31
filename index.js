@@ -13,7 +13,7 @@ import { buildPrompt } from './src/prompt.js';
 import { createPromptStats } from './src/prompt-stats.js';
 import { transition } from './src/transitions.js';
 import { awaitingCoopReply, routes } from './src/board.js';
-import { openingOptions, plannedEvent, playedOpening, scheduledEvent } from './src/coop-opening.js';
+import { openingOptions, plannedEvent, playedOpening, retainedEvent, scheduledEvent } from './src/coop-opening.js';
 import { applyAffinity, applyCoopAction, chapterCoopIds, coopSlot, coopTrigger, exportCoop, importCoop, reachesCoopThreshold } from './src/coop-model.js';
 import { PROMPT_BOOK, getPromptWorldbookStatus, syncPromptWorldbook, readProsePreferences } from './src/prompt-worldbook.js';
 import { applyCoopControl } from './src/transitions.js';
@@ -759,7 +759,8 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     const opening = idle && idleOpening(snapshot);
     const skipAffinity = !!opening && !settings().coopIdleSettlement;
     const queued = scheduledEvent(snapshot, settings());
-    const cancelledQueue = kind === 'coop' && options.type === 'dismiss' && queued;
+    const retained = kind === 'coop' && !queued && retainedEvent(snapshot, settings(), options.id);
+    const cancelledQueue = kind === 'coop' && options.type === 'dismiss' && (queued || retained);
     const reviseQueue = kind === 'coop' && options.type === 'regenerate' && queued;
     if (queued && (kind === 'start' || kind === 'finish')) throw Error('请先暂缓已安排的羁绊事件');
     if (queued && kind === 'coop' && options.type === 'fail') throw Error('尚未演出，请选择暂不演出');
@@ -928,15 +929,16 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         const receipt = metadata(user).receipt;
         const memory = receipt?.idle && receipt.base === revision && samePlayerAction(receipt.input, userText) &&
           snapshot.echoes.records.get(receipt.echoId);
+        const review = {};
         const result = skipAffinity && !opening ? { coopAffinity: [] } :
           await director.settleIdle(snapshot.coop, op.text, controller.signal, {
-            playerInput: userText ?? '', sideFloors: snapshot.sideFloors, skipAffinity,
+            playerInput: userText ?? '', sideFloors: snapshot.sideFloors, skipAffinity, review,
             ...(memory && {memory}),
             ...(opening && { opening: opening.slot }),
           });
         confirmCurrent();
         op.memories = collectMemories(result.memories, playerAction(userText ?? ''), op.text);
-        const echo = verifyEcho(result.echo, memory, null, null, op.text);
+        const echo = verifyEcho(result.echo, memory, null, null, op.text, review);
         if (echo) op.echo = echo;
         op.affinity = skipAffinity ? [] : result.coopAffinity;
         check(Array.isArray(op.affinity) || (op.affinity === undefined &&
@@ -946,7 +948,10 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         if (event) op.event = event;
         if (skipAffinity) op.triggerOnly = true;
       }
-      if (trigger || reviseQueue) {
+      if (trigger && retained) {
+        op.kind = 'coopQueue';
+        op.event = retained;
+      } else if (trigger || reviseQueue) {
         if (reviseQueue) check(queued.slot.characterId === options.id, '请确认要改写的角色');
         capsuleController = controller;
         render();
@@ -959,8 +964,9 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         op.kind = 'coopQueue';
         op.event = plannedEvent(actor, plan, planning, operationId());
       } else if (cancelledQueue) {
-        check(cancelledQueue.slot.characterId === options.id, '请确认要暂缓的角色');
-        op.deferredId = options.id;
+        check(cancelledQueue.slot.characterId === options.id, '请确认要取消的企划');
+        if (queued) op.deferredId = options.id;
+        else op.discardedId = options.id;
         op.kind = 'coopQueue';
       }
       if (repairCoop) {

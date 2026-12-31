@@ -360,10 +360,10 @@ export function recentSources(ctx, s, snapshot, start = false) {
     const replyIndex = msg.is_user ? index + 1 : index;
     const reply = metadata(ctx.chat[replyIndex]);
     const active = snapshot.echoes.processed.has(replyIndex);
-    const discarded = !active && (reply.ops?.some(o => ['turn','settle','coopIdle'].includes(o.kind)) ||
+    const discarded = !active && Boolean(reply.ops?.some(o => ['turn','settle','coopIdle'].includes(o.kind)) ||
       metadata(ctx.chat[replyIndex-1]).receipt?.op);
     sources.push({msg, paired, by:msg.is_user ? 'player' : 'reply', body,
-      processed:discarded || snapshot.echoes.processed.get(index)});
+      discarded, processed:discarded || snapshot.echoes.processed.get(index)});
   }
   return sources;
 }
@@ -535,7 +535,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
       }
     };
   }
-  async function ask(prompt, signal, prefix = formats, phase = 'decide', slots = [], story = true, includedReply) {
+  async function ask(prompt, signal, prefix = formats, phase = 'decide', slots = [], { story = true, includedReply, label, review } = {}) {
     pendingAnswers.delete(signal);
     const ctx = getContext(),
       s = operationSettings.get(signal) ?? { ...settings() };
@@ -556,10 +556,12 @@ export function createDirector(getContext, settings, request = requestJSON, stat
     const body = typeof prompt === 'function' ? prompt(entries, ctx, s, part) : prompt;
     const text = part('格式与写法', intro) + body +
       (context ? '\n角色、世界书及近期对话：' + JSON.stringify(context) : '');
-    part('角色卡', context?.character);
-    part('世界书', context?.lore);
-    part('近期对话', context?.recent);
-    const report = stats?.judge(phase, text.length, meter);
+    if (context && stats) {
+      for (const [name, value] of [['角色卡', context.character], ['世界书', context.lore], ['近期对话', context.recent]]) {
+        if (value) part(name, JSON.stringify(value).slice(1, -1));
+      }
+    }
+    const report = stats?.judge(phase, text.length, meter, label, review);
     let answer;
     try {
       answer = await request(ctx, s, text, undefined, signal);
@@ -618,7 +620,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
       JSON.stringify({ input, recap: result.recap, target: id, gaps,
         nodes: [target, ...exits.map(e => board.nodes[e.to])].map(sceneContext),
         exits: exits.map(({ id, to, flavor }) => ({ id, to, flavor })) }),
-    ].join('\n'), signal, '只返回单个 JSON 对象。', 'decide', ['node_script', 'node_actions'], false)));
+    ].join('\n'), signal, '只返回单个 JSON 对象。', 'decide', ['node_script', 'node_actions'], { story:false, label:'判路 · 缺失文案补写' })));
     fields(patch, [], ['details', 'choices'], '补写');
     for (const key of ['details', 'choices']) {
       const rows = patch[key] ?? [];
@@ -650,7 +652,8 @@ export function createDirector(getContext, settings, request = requestJSON, stat
       const rules = instructions(focus) + (disputed.size ?
         '\n名单中的分数冲突或无效，请逐人重判，无变化也须写 0。' : '');
       const repair = await ask((_entries, _ctx, _s, part) => [part('好感', rules, 'coopAffinity'), '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
-        '玩家输入：' + input, part('正文', '本楼正文：' + text)].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
+        '玩家输入：' + input, part('正文', '本楼正文：' + text)].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [],
+        { story:false, label:'结算 · 好感补判' });
       const fixed = inspectScores(repair.coopAffinity, focus);
       check(!fixed.missing && !fixed.disputed.size && [...disputed].every(id => fixed.scores.has(id)),
         '补判后仍缺少有效的 coopAffinity，请重试本楼结算' + (disputed.size ? '（' + [...disputed].join('、') + '）' : ''));
@@ -717,7 +720,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
           blueprint: rankBlueprint(entries, rankPlan, targetRank, ctx.name1 || '玩家'),
           forms: promptText(entries, 'sg_coop_forms'),
         }),
-      ].filter(Boolean).join('\n'), signal, '只返回单个中文叙事 JSON 对象。', 'coop', [], false);
+      ].filter(Boolean).join('\n'), signal, '只返回单个中文叙事 JSON 对象。', 'coop', [], { story:false });
       signal?.throwIfAborted();
       const result = copyModelObject(answer);
       const texts = ['title', 'form', 'coreIssue', 'growthGoal', 'promptDirection', 'boonIdea'];
@@ -894,7 +897,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
             '章节：' + JSON.stringify({ title: raw.title, premise: raw.premise, anchors: raw.anchors, chapterPlan: { ...intent, acts } }),
             writtenPublicEndings.length && '已写好的公开终点：' + JSON.stringify(writtenPublicEndings),
             '待补终点：' + JSON.stringify(missingEndings),
-          ].filter(Boolean).join('\n'), signal, formats, 'start', ['endings']));
+          ].filter(Boolean).join('\n'), signal, formats, 'start', ['endings'], { label:'开局 · 终点补写' }));
           writingFields(patch, ['nodes'], [], '终点补写');
           patch.nodes = writingDictionary(patch.nodes, 'nodes');
           retainFields(patch.nodes, ids);
@@ -926,12 +929,14 @@ export function createDirector(getContext, settings, request = requestJSON, stat
       check(board?.status === 'active' && pendingBeats(board).length, '本章没有待重拟的剧情点');
       useChapterLength(signal, board.targetLength);
       const node = board.nodes[board.currentNodeId];
-      const answer = await ask(entries => [
-        chapterInstructions(board, entries), planContext(board), beatContext(board),
-        '按现状重拟本章余下的剧情点，不改动大纲、路线、成就或历史。' + rewriteInstructions(board),
-        '当前局势：' + JSON.stringify({ title: board.title, premise: board.premise, anchors: board.anchors,
-          situation: node.situation, recap: node.recap, flags: activeFlags(board) }),
-      ].join('\n'), signal, '只返回单个 JSON 对象，键名和字符串用双引号。叙事用中文。', 'decide', ['node_script']);
+      const answer = await ask((entries, _ctx, _s, part) => [
+        part('题材与写法', chapterInstructions(board, entries)), part('分幕', planContext(board)),
+        part('剧情点', beatContext(board)),
+        part('剧情点', '按现状重拟本章余下的剧情点，不改动大纲、路线、成就或历史。' + rewriteInstructions(board), 'beats'),
+        part('当前局势', '当前局势：' + JSON.stringify({ title: board.title, premise: board.premise, anchors: board.anchors,
+          situation: node.situation, recap: node.recap, flags: activeFlags(board) })),
+      ].join('\n'), signal, '只返回单个 JSON 对象，键名和字符串用双引号。叙事用中文。', 'decide', ['node_script'],
+        { label:'剧情点 · 手动重拟' });
       return beatReplacements(board, answer?.beats, true);
     },
     // Local movement and interludes have no route request to carry the plan.
@@ -945,7 +950,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
           part('近期对话', recent && '最近对话：' + recent),
           '本轮玩家输入：' + playerAction(input),
         ].filter(Boolean).join('\n');
-      }, signal, '只返回单个 JSON 对象 {coopPlan}。', 'coop', [], false);
+      }, signal, '只返回单个 JSON 对象 {coopPlan}。', 'coop', [], { story:false });
       return answer?.coopPlan ?? null;
     },
     async settleIdle(coop, replyText, signal, options) {
@@ -962,7 +967,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
         part('往事收集', memoryInstructions, 'memories'),
         part('回响', echoReview(options?.memory), 'echo'),
         '玩家输入：' + input, part('正文', '待结算的角色正文：' + text),
-      ].filter(Boolean).join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
+      ].filter(Boolean).join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], { story:false, review:options?.review });
       const result = !score ? { coopAffinity: [] } : answer.coopAffinity == null && roster.every(c => c.locked)
         ? {} : { coopAffinity: await resolveAffinity(answer, roster, instructions, input, text, signal) };
       if (opening) result.coopOpened = answer.coopOpened === true;
@@ -1056,7 +1061,8 @@ export function createDirector(getContext, settings, request = requestJSON, stat
         part('正文', '以下是待提取事实的正文：' + text),
       ].filter(Boolean).join('\n');
       const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle',
-        planning ? ['node_script', 'node_actions'] : exits.length ? ['node_actions'] : [], planning, text), 'settlement');
+        planning ? ['node_script', 'node_actions'] : exits.length ? ['node_actions'] : [],
+        { story:planning, includedReply:text, review:options?.review }), 'settlement');
       const review = verifyBeatReview(board, result.beatReview, text);
       if (review) result.beatReview = review;
       else delete result.beatReview;
@@ -1103,7 +1109,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
       const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] :
         freeRoutes.filter(route => (route !== 'skip' || canSkip) && (route !== 'wildcard' || canInsert));
       const routeNames = allowedRoutes.join('、');
-      const sources = past ? recentSources(getContext(), settings(), past.snapshot) : [];
+      const sources = past?.sources ?? (past ? recentSources(getContext(), settings(), past.snapshot) : []);
       const answer = await ask(
         (entries, _ctx, s, part) => [
           candidate && '先审查 stage、goal、bottleneck 三个锚点。全成立写 audit:true，任一断裂必须 replan 并在 audit 逐项写布尔值。换用其他办法不等于断裂。',
@@ -1237,7 +1243,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
             '章节局势：' + JSON.stringify({premise:b.premise, anchors:b.anchors, flags:activeFlags(b), target:r.target, recap:r.recap}),
             part('羁绊', '待填羁绊格：' + JSON.stringify(needed), 'details'), '已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
             '玩家实际输入：' + input, reviewReply && '本楼正文：' + reviewReply,
-          ].filter(Boolean).join('\n'), signal, formats, 'decide', ['node_script']);
+          ].filter(Boolean).join('\n'), signal, formats, 'decide', ['node_script'], { label:'判路 · 跳格羁绊补写' });
           check(Array.isArray(r.details) && Array.isArray(patch?.details) && patch.details.length === ids.size &&
             patch.details.every(d => ids.has(d?.id)) && new Set(patch.details.map(d => d.id)).size === ids.size, '跳格后遗漏羁绊现场');
           r.details = [...r.details.filter(d => !ids.has(d.id)), ...patch.details];

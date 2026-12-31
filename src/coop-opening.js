@@ -41,6 +41,15 @@ export function scheduledEvent(snapshot, settings) {
     ? event : null;
 }
 
+export function retainedEvent(snapshot, settings, id) {
+  const plan = snapshot.manualPlans?.get(id);
+  if (!plan || coopTrigger(settings) !== 'manual' || !snapshot.coop.pendingQueue.includes(id) ||
+      (snapshot.board?.status === 'active' && snapshot.board.sideStory)) return;
+  const { turns, genre, genreRule, adultMode } = openingOptions(snapshot, settings);
+  if (plan.slot.targetRank === snapshot.coop.characters[id].pendingTargetRank && plan.slot.totalTurns === turns &&
+      plan.genre === genre && plan.genreRule === genreRule && plan.adultMode === adultMode) return plan;
+}
+
 // A proposed opening is not a played turn until that swipe's prose confirms it.
 export function playedOpening(opening, coop, opened) {
   const slot = opening?.slot;

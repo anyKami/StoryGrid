@@ -474,6 +474,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   }
   const redos = [];
   let suspended = null, lastMainGenre, invitation;
+  // Derive unplayed plans from this swipe's existing queue and opening records.
+  // Only an explicit new invitation can send one to the writer again.
+  const manualPlans = new Map();
   const deferred = new Map();
   let board = null,
     revision = null,
@@ -489,6 +492,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     const stored = metadata(msg).ops ?? [];
     // Count only usable replies on this branch, never player inputs or placeholders.
     if ((invitation || deferred.size) && usableReply(msg)) {
+      if (invitation?.event && invitation.base === revision) {
+        manualPlans.set(invitation.event.slot.characterId, invitation.event);
+      }
       invitation = undefined;
       for (const [id, remaining] of deferred) {
         if (remaining <= 1) deferred.delete(id);
@@ -519,7 +525,12 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       const matchesBase = op.base === revision || skippedIdle.has(op.base);
       if (op.kind === 'coopQueue') {
         if (matchesBase) {
+          if (op.discardedId) {
+            manualPlans.delete(op.discardedId);
+            continue;
+          }
           invitation = op;
+          manualPlans.delete(op.deferredId ?? op.event?.slot.characterId);
           if (op.deferredId) deferred.set(op.deferredId, 2);
         }
         continue;
@@ -585,6 +596,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (suspended) suspended.board = updateRoster(suspended.board, coop, op).board;
           ({ board, coop } = updateRoster(board, coop, op));
           history.edited(op.action, coop);
+          if (op.action.type === 'import') manualPlans.clear();
+          else manualPlans.delete(op.action.id);
           if (suspended && !board.nodes[board.currentNodeId].coop) {
             ({ board, lastReview, completedAt } = suspended);
             suspended = null;
@@ -729,6 +742,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         const { characterId, targetRank } = op.event.slot;
         if (suspended || coop.characters[characterId]?.pendingTargetRank !== targetRank ||
             !queuedCoop(coop, board).pendingQueue.includes(characterId)) continue;
+        manualPlans.delete(characterId);
         suspended = { board, lastReview, completedAt, boardRevision };
         board = eventScene(op, board);
         lastReview = completedAt = null;
@@ -752,6 +766,11 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
       }
       if (op.kind !== 'undo' && op.kind !== 'redo') redos.length = 0;
       applied?.add(op);
+      // Edits on this branch do not consume the next reply or rewrite the saved queue entry.
+      if (invitation?.event && invitation.base === revision &&
+          (['outline', 'undo', 'redo'].includes(op.kind) || (op.kind === 'turn' && op.decision.route === 'refresh'))) {
+        invitation = { ...invitation, base:op.id };
+      }
       revision = op.id;
       // Preserve the original turn as the base for a later first settlement.
       if (op.kind !== 'redo' && op.kind !== 'outline' && (op.kind !== 'coop' ||
@@ -764,6 +783,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   return { board, revision, rosterRevision, replayWarning, echoes:history.data, lastReview, completedAt, staleSettlement, canUndo: !suspended && !!moves.length,
     canRedo: !!redos.length, redoFinish: !!redos.at(-1)?.board.endedEarly,
     sideFloors, activeSideStart,
+    ...(manualPlans.size && { manualPlans }),
     ...(invitation?.event && invitation.base === revision && { scheduledCoop: invitation.event }),
     ...(board?.sideStory && lastMainGenre && { lastMainGenre }),
     ...(deferred.size && { cooldownIds: [...deferred.keys()] }),

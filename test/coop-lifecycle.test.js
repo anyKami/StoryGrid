@@ -3,6 +3,7 @@ import test from 'node:test';
 import { mount } from '../index.js';
 import { chapterCarryOver } from '../src/ui-choices.js';
 import { prepareBoard, routes } from '../src/board.js';
+import { createPromptStats } from '../src/prompt-stats.js';
 import { createDirector, storyContext } from '../src/director.js';
 import { DEFAULTS, getGenre } from '../src/types.js';
 import { notice } from '../src/dom.js';
@@ -2865,4 +2866,171 @@ test('旧版 Coop 历阶摘要与结算小结合并，不把胶囊设想当原�
   assert.equal(records().length,1);
   assert.match(records()[0].fact,/港口恢复照明/);
   assert.doesNotMatch(records()[0].fact,/重新通航/);
+});
+
+for(const chapter of [true,false]) test('手动首轮未演可沿用企划，不自动重试或占用角色 · '+(chapter?'危机格':'章间'),async t=>{
+  let plans=0, reviews=0, decisions=0;
+  const settle=async(_,text)=>{ reviews++;return {flags:[],recap:'局势紧张',coopOpened:text===opening,coopAffinity:[]}; };
+  const h=setup(t,{
+    start:async()=>fixture(),prepareCoopCapsule:async()=>{plans++;return capsule();},
+    decide:async()=>++decisions===1?advance():verdict('stay'),settleReply:settle,settleIdle:settle,
+  });
+  const id=await h.add('菲碧');
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'manual',coopIdleSettlement:false,judgeMode:'minimal'});
+  if(chapter) await h.app.manual('start',{});
+  await triggerEvent(h,id);
+  const plan=h.state().scheduledCoop;
+  await deliverTurn(h,'先冲出去。','我没敢停留，守卫已追到门外。');
+  assert.equal(h.state().scheduledCoop,undefined);
+  assert.equal(h.state().board?.standaloneCoop,undefined);
+  assert.ok(h.state().coop.pendingQueue.includes(id));
+  if(chapter) assert.equal(h.state().board.nodes[h.state().board.currentNodeId].type,'crisis');
+  assert.equal(reviews,1);
+  await deliverTurn(h,'再等等。','四下无声。');
+  assert.equal(reviews,1);
+  const find=text=>[...document.body.descendants()].find(el=>el.textContent===text);
+  h.app.map.open('coop','event');
+  assert.ok(find('沿用企划 · 菲碧'));
+  find('沿用企划 · 菲碧').click();
+  await tick();
+  assert.deepEqual(h.state().scheduledCoop,plan);
+  await deliverTurn(h,'我走向她。',opening);
+  assert.equal(currentEvent(h)?.turnsPlayed,1);
+  assert.equal(currentEvent(h)?.capsuleId,plan.slot.capsuleId);
+  assert.deepEqual([plans,reviews],[1,2]);
+});
+
+test('未演的手动企划随当前 Swipe 回放，取消后再次触发才重新企划',async t=>{
+  let plans=0;
+  const h=setup(t,{start:async()=>fixture(),decide:async()=>advance(),
+    prepareCoopCapsule:async()=>{plans++;return capsule();},
+    settleReply:async(_,text)=>({flags:[],recap:'进塔',coopOpened:text===opening})});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  await h.app.manual('start',{});
+  await triggerEvent(h,id);
+  h.ctx.chat.push({is_user:true,mes:'进塔'});
+  await h.app.engine.intercept('normal');
+  const msg={mes:'塔里空无一人。',swipe_id:0,swipe_info:[{},{}],swipes:['塔里空无一人。',opening]};
+  h.ctx.chat.push(msg);
+  await h.events.received(2,'normal');await tick();
+  const select=i=>{msg.swipe_id=i;msg.mes=msg.swipes[i];msg.extra=structuredClone(msg.swipe_info[i].extra??{});h.events.swipe();};
+  select(1);
+  await h.app.engine.intercept('swipe');
+  await h.events.received(2,'swipe');await tick();
+  assert.equal(currentEvent(h)?.turnsPlayed,1);
+  assert.ok(!h.state().manualPlans?.has(id));
+  select(0);
+  assert.ok(h.state().manualPlans?.has(id));
+  h.app.map.open('coop','event');
+  const cancel=[...document.body.descendants()].find(el=>el.textContent==='取消保留');
+  assert.ok(cancel);
+  cancel.click();await tick();
+  assert.ok(!h.state().manualPlans?.has(id));
+  assert.equal(h.state().cooldownIds,undefined);
+  assert.ok(h.state().coop.pendingQueue.includes(id));
+  await triggerEvent(h,id);
+  assert.equal(plans,2);
+  select(1);
+  assert.equal(currentEvent(h)?.turnsPlayed,1);
+});
+
+test('手动首轮略过后，改角色设定会放弃旧企划',async t=>{
+  let plans=0;
+  const h=setup(t,{prepareCoopCapsule:async()=>capsule('企划'+(++plans)),settleIdle:async()=>({coopOpened:false,coopAffinity:[]})});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  await triggerEvent(h,id);
+  await deliverTurn(h,'等会儿。','大雨倾盆。');
+  assert.ok(h.state().manualPlans?.has(id));
+  await h.app.manual('coop',{type:'edit',id,name:'菲碧',notes:'重新设定'});
+  await triggerEvent(h,id);
+  assert.equal(h.state().scheduledCoop.slot.capsule.title,'企划2');
+});
+
+test('章间保留的企划在相同题材可手动沿用，轮数变更后重新企划',async t=>{
+  let plans=0;
+  const h=setup(t,{start:async()=>fixture(),prepareCoopCapsule:async(_,opts)=>{
+    plans++;
+    return {...capsule(),beatPlan:['询问安排','共同修灯','完成交接'].slice(0,opts.turns)};
+  },settleIdle:async()=>({coopOpened:false,coopAffinity:[]}),decide:async()=>advance(),
+  settleReply:async()=>({flags:[],recap:'暂时避雨',coopOpened:false})});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  await triggerEvent(h,id);
+  await deliverTurn(h,'先等一等。','屋外大雨。');
+  await h.app.manual('start',{});
+  await triggerEvent(h,id);
+  assert.equal(plans,1);
+  await deliverTurn(h,'我去钟楼。','守卫拦住了我。');
+  h.ctx.extensionSettings.storyGrid.coopTurns=3;
+  await triggerEvent(h,id);
+  assert.equal(h.state().scheduledCoop.slot.totalTurns,3);
+  assert.equal(plans,2);
+});
+
+for (const action of ['outline','undo','redo','refresh']) test('待演安排跟随有效操作，不重复企划 · '+action,async t=>{
+  let plans=0;
+  const h=setup(t,{
+    start:async()=>({...fixture(),chapterPlan:{acts:[
+      {from:1,to:2,goal:'进塔',turn:'遇见守卫'},{from:3,to:4,goal:'出海',turn:'灯塔亮起'},
+    ]}}),
+    prepareCoopCapsule:async()=>{plans++;return capsule();},
+    decide:async(b,_input,_edge,refresh)=>refresh?verdict('refresh'):b.currentNodeId==='dock'?advance():verdict('stay'),
+    settleReply:async(_,text)=>({flags:[],recap:'塔下',coopOpened:text===opening}),
+  });
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  await h.app.manual('start',{});
+  if(action!=='outline') await deliverTurn(h,'进塔。','守卫让开了路。');
+  if(action==='redo') await h.app.manual('undo');
+  await triggerEvent(h,id);
+  const before=h.state(), saved=before.scheduledCoop.slot.capsuleId;
+  await h.app.manual(action,{revision:before.revision,from:3,goal:'检查航灯'});
+  assert.notEqual(h.state().revision,before.revision);
+  assert.equal(h.state().scheduledCoop?.slot.capsuleId,saved);
+  await deliverTurn(h,'我停下脚步。',action==='outline'?'钟声响起。':opening);
+  if(action==='outline') assert.equal(h.state().manualPlans?.get(id)?.slot.capsuleId,saved);
+  else assert.equal(currentEvent(h)?.capsuleId,saved);
+  assert.equal(plans,1);
+});
+
+test('取消保留不暂缓角色，切到章间自动后下一楼就能邀请',async t=>{
+  const h=setup(t,{
+    prepareCoopCapsule:async()=>capsule(),
+    planCoop:async({candidates})=>planFor(candidates[0].id),
+    settleIdle:async(_,text)=>({coopAffinity:[],coopOpened:text===opening}),
+  });
+  const id=await h.add('菲碧'), s=h.ctx.extensionSettings.storyGrid;
+  Object.assign(s,{coopTrigger:'manual',coopIdleSettlement:false});
+  await triggerEvent(h,id);
+  await deliverTurn(h,'等一等。','风声很大。');
+  h.app.map.open('coop','event');
+  [...document.body.descendants()].find(el=>el.textContent==='取消保留').click();
+  await tick();
+  s.coopTrigger='auto';
+  await deliverTurn(h,'我走近她。',opening);
+  assert.equal(currentEvent(h)?.characterId,id);
+});
+
+test('章间不采纳回响出口，诊断留下原因，聊天只保留有效互动',async t=>{
+  const stats=createPromptStats(), calls=[];
+  const director=createDirector(()=>h.ctx,()=>h.ctx.extensionSettings.storyGrid,async(_,__,p)=>{
+    calls.push(p);
+    if(calls.length===1) return {coopAffinity:[],memories:[{by:'reply',quote:'封港时一起走',
+      fact:'菲碧答应封港时接应',knows:['菲碧'],topics:['封港']}]};
+    return {coopAffinity:[],echo:{level:'fate',quote:'菲碧把船靠岸',change:'兑现接应',exit:{kind:'ending',canAct:true}}};
+  },stats);
+  const h=setup(t,director);
+  await h.add('菲碧',1);
+  Object.assign(h.ctx.extensionSettings.storyGrid,{coopTrigger:'manual',coopIdleSettlement:true});
+  await deliverTurn(h,'以后呢？','菲碧说，封港时一起走。');
+  const reply=await deliverTurn(h,'菲碧，封港了。','菲碧把船靠岸。');
+  const op=metadata(reply).ops.at(-1);
+  assert.equal(calls.length,2);
+  assert.equal(op.echo.change,'兑现接应');
+  assert.equal(op.echo.exit,undefined);
+  assert.equal(op.review,undefined);
+  assert.match(stats.read()[0].review?.exit ?? '',/章间/);
+  assert.doesNotMatch(JSON.stringify(stats.read()),/菲碧|封港|靠岸/);
 });
