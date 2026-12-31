@@ -4,6 +4,7 @@ import { routes, outgoing, reachable } from '../src/board.js';
 import { createDirector, fillSkeleton, isFastRoute } from '../src/director.js';
 import { generateChapterSkeleton } from '../src/mapgen.js';
 import { verdict } from './fixture.js';
+import { promptSkeleton } from './writing-fixture.js';
 
 const $ = (s) => document.querySelector(s);
 const chat = [],
@@ -171,10 +172,6 @@ function choicesFor(b, edges) {
     const { flavor, ...choice } = action(b.nodes[e.to], b.endingNodeIds);
     return { id: e.id, ...choice };
   });
-}
-function promptSkeleton(prompt, prefix) {
-  const line = prompt.split('\n').find(line => line.startsWith(prefix));
-  return JSON.parse(line.slice(prefix.length));
 }
 function decide(b, input, selected, refresh = false, signal) {
   const chosen = selected ? 'align' : $('#sg-preview-route').value,

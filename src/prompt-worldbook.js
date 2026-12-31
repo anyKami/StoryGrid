@@ -179,10 +179,10 @@ export function promptText(entries, key) {
 export function adultGuidance(mode, style) {
   if (!adultEnabled(mode)) return '';
   return [
-    '【成人向 · ' + ADULT_MODES[mode] + '】关键选择留给玩家亲自回应。',
+    '【成人向 · ' + ADULT_MODES[mode] + '】',
     mode === 'focus'
-      ? '以角色的欲望与亲密互动为核心主线。让具体偏好、相处体验和事后变化推动事件与取舍，不能只靠暧昧对白、关系分析或公务撑场。不预定亲密结果。'
-      : '顺着已有的吸引和回应自然发展。主线有更紧要的事，或关系不合适，就让眼前的事继续。',
+      ? '以角色的欲望与亲密互动为核心主线。让具体偏好、相处体验和事后变化推动事件与取舍，尊重玩家选择，不预定亲密结果。'
+      : '依双方已有的吸引和回应发展，尊重玩家选择，紧要情节优先。',
     style ?? promptText([], 'sg_adult_style'),
   ].join('\n');
 }

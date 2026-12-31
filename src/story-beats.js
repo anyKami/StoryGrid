@@ -83,7 +83,7 @@ export function beatContext(board) {
 
 // A soft window follows progress, not a trigger on a particular cell. A choice
 // made on another route can still realize any pending beat at settlement.
-export function beatForProse(board) {
+export function beatForProse(board, firstRound = false) {
   const all = liveBeats(board);
   if (!all.length) return '';
   const node = board.nodes[board.currentNodeId];
@@ -92,17 +92,17 @@ export function beatForProse(board) {
   const act = board.chapterPlan.acts.find(a => a.from <= node.layer + 1 && node.layer + 1 <= a.to);
   const options = all.map((p, i) => ({ p, distance: Math.abs(i - position) }))
     .filter(({ p }) => !p.result && (!p.actFrom || p.actFrom === act?.from) && (!board.opening || p.kind !== '高潮'))
-    .sort((a, b) => a.distance - b.distance).slice(0, board.opening || board.status === 'completed' ? 1 : 2);
+    .sort((a, b) => a.distance - b.distance).slice(0, firstRound || board.opening || board.status === 'completed' ? 1 : 2);
   if (!options.length) return '';
   return '【择机演出】' + options.map(({ p }) => inertModelText(p.kind + ' · ' + p.when + ' → ' + p.event)).join(' / ') +
-    (board.status === 'completed'
-      ? '。只收束与此结局一致、已经铺垫的内容。不要另起事件、补做遗漏项或改变结局。'
-      : '。仅在条件、玩家行动与本格吻合时自然演出其中一项，可只铺垫或全部略过。已发生或已绕开的事不重演，勿强行转场或替玩家决定。');
+    (firstRound ? '。只在能融入本次羁绊互动时借用，其他情况留到以后。'
+      : board.status === 'completed' ? '。只收束与结局一致、已铺垫的内容，不补做遗漏项或改变结局。'
+        : '。契合玩家行动和现场才选一项，可只铺垫或全部略过，不重演、不开新场景。');
 }
 
 export function reviewInstructionsForBeats(board) {
   if (!pendingBeats(board).length) return '';
-  return '可选顶层 beatReview:{hits:[{id,quote,result}]}。只核对本楼正文中确实发生的剧情点，其他路线或替代办法实现同一事件也算；quote 摘录本楼连续原文（4–100字）。同一事件涉及多个点时分别引用能证明各自结果的具体片段，不重复使用相同引文，result 一句写实际结果。提及、伏笔、计划、猜想和单纯到达某层不算。' +
+  return '可选顶层 beatReview:{hits:[{id,quote,result}]}。只核对正文确已发生的剧情点，替代办法也算。逐项摘录不同的本楼连续原文 quote（4–100字），result 一句写实际结果。提及、计划、伏笔或到达某层不算。核对后无变化可写 beatReview:null。' +
     (board.status === 'active' ? '仅当故事大幅偏离导致某些未发生的点不再适用，给 beatReview 增加 reason（事实原因）和 replace 数组，逐项沿用原 id 并另写 kind（困难、刺激或高潮）、title、when、event。让新机会来自现状，不涉及未揭晓的格子。结合已发生的点保留三类作用。保留仍可发生的点，普通绕路、留格对话不重拟。' : '');
 }
 

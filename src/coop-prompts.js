@@ -30,15 +30,16 @@ export function firstRoundPrompt(slot, preferences, idle = false) {
   const { capsule, characterName, targetRank, totalTurns } = slot;
   return [
     '【本楼羁绊首轮 · ' + inertModelText(characterName) + ' · Rank ' + targetRank + ' · 1/' + totalTurns + '】',
-    '照常回应玩家本轮的行动，让下面的互动成为这一场景中的自然变化。借正在做的事、已有的物件或一句对话引出，别在结尾另接一段，别另起场景。不要输出标题、系统术语或轮次。',
+    '把互动融入对玩家行动的回应，借眼前物件或对白引出，别在结尾另接一段。',
+    idle && '不输出标题、系统术语或轮次。',
     '本次企划：' + inertModelText(capsule.title) + '。' + inertModelText(capsule.promptDirection),
     '互动形式：' + inertModelText(capsule.form) + '。争点：' + inertModelText(capsule.coreIssue) + '。人物变化：' + inertModelText(capsule.growthGoal),
     '只演首轮：' + inertModelText(capsule.beatPlan[0]),
     ...firstRoundSource(preferences.coopSource),
     idle && proseWithNames(preferences.focus),
-    idle && proseWithNames(preferences.continuity),
+    idle && preferences.continuity !== preferences.focus && proseWithNames(preferences.continuity),
     proseWithNames(preferences.pacing),
-    '让该人物主动做出能被玩家察觉的举动，给玩家留出回应机会。玩家这次输入发生在首轮之前，不能替玩家作答或提前写出结果。若现场确实不容这次互动，以眼前剧情为准。',
+    '让人物主动做出能察觉的举动。玩家本次输入在首轮之前，留出回应机会，不代答或预写结果。现场不允许就略过。',
   ].filter(Boolean).join('\n');
 }
 
@@ -48,7 +49,7 @@ function firstRoundSource(source) {
     proseWithNames(source.general), proseWithNames(source.agency),
     '本阶蓝图：' + inertModelText(source.blueprint),
     '事件形式素材库：' + proseWithNames(source.forms),
-    '按本阶蓝图表现人物关系的细微变化。选取与企划贴合的素材化用在动作或对白中，避免照抄分类和说明。',
+    '用契合企划的素材，把蓝图里的变化写进动作或对白。',
   ];
 }
 

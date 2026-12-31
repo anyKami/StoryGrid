@@ -294,12 +294,12 @@ export function reviewInstructions(b, { ending, settle, target, redraw, reviewRe
   const past = [...pastMap.values()].map(i => [i.id, i.name, i.reason, i.level]);
   const isPreTurn = preTurn ?? (!settle && !reviewReply);
   return [
-    '剧情成就（顶层 achievements 对象，编号以终点ID开头，.1 是核心）。目标 [id,名称,成果,进度]：' + JSON.stringify(goals),
+    '剧情成就（顶层 achievements 对象，.1 是核心，非终点无变化可写 null）。目标 [id,名称,成果,进度]：' + JSON.stringify(goals),
     '仅按已成立事实（含早先取得、刚解锁可补记）给 updates:[{id,level,reason}]，level 1部分/2完全，reason 一句点明玩家具体做法和收获。想法、伏笔不算。只写变化，不泄露终点或未来。' +
       (book.bonuses.length < 2 ? '超出预期的奇招实际扭转局势时可另授 bonus:{name,points:5或10,reason}，名字有画面感，勿重复奖同一事实。' : ''),
-    isPreTurn && '当前尚未生成本楼正文：若本次未实际踏入终点格，严禁把本轮玩家刚提交的行动意图、尝试或计划提前写入 updates 或 bonus；仅补记先前已生成正文里早已成立的事实（如隐藏终点刚解锁）时可标 retroactive:true。只有在本次裁决实际踏入终点格时，才允许核算最后行动直接取得的成果并标 finalAction:true。',
+    isPreTurn && '当前尚未生成本楼正文：若本次未实际踏入终点格，严禁把本轮玩家刚提交的行动意图、尝试或计划提前写入 updates 或 bonus。非终点只补记先前正文已有成果，须标 retroactive:true。',
     past.length && '已取得的经历 [id,名称,依据,进度]，按当前人情、物资和关系判断能否利用：' + JSON.stringify(past),
-    !coopInProgress(b.nodes[b.currentNodeId]) && '有独特优势时可在 achievements 内附一张下一步 special:{id,actionTitle,actionPrompt,edgeId?,opportunityCost?,mayReplan}，id 引用已完成或本次完成的成就。行动用第一人称，与普通卡有实际差异，借经历获得帮助、绕路或免损。edgeId 只关联新当前格已开放的出口。可能改写锚点时 mayReplan=true。不要泄露未揭晓的格子。没有机会就省略。' +
+    !target && !coopInProgress(b.nodes[b.currentNodeId]) && '非终点有独特优势时可在 achievements 内附一张下一步 special:{id,actionTitle,actionPrompt,edgeId?,opportunityCost?,mayReplan}，id 引用已完成或本次完成的成就。行动用第一人称，与普通卡有实际差异，借经历获得帮助、绕路或免损。edgeId 只关联新当前格已开放的出口。可能改写锚点时 mayReplan=true。不要泄露未揭晓的格子。没有机会就省略。' +
       (settle && book.special ? '若当前已有未过时的 special 可省略以保留；若本楼局势变化使其失效可写 special:null。' : ''),
     settle && past.length && '若本楼正文中确实因以往成就获得帮助，在 achievements 内给 effect:{id,reason} 写出实际收益，仅记一次。',
     ending && '仅踏入终点时核对该终点所有未满项，未达 level=0，最后行动直接取得的项或奖励加 finalAction:true。另在 achievements 给 core（holding 仍成立/compromised 未达或可挽回/failed 明确不可逆地失败）和 coreReason（现实依据）。这与历史得分独立。评分终点的 summary 用中性局势描述，tone 只作无评分回退，实际成色由程序决定。',

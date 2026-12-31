@@ -761,6 +761,40 @@
 .sg-settings-group .sg-button {
   margin: 4px 8px 0 0;
 }
+.sg-prompt-stats,
+.sg-prompt-record {
+  margin-top: 10px;
+  border-top: 1px solid var(--sg-line);
+  padding-top: 8px;
+}
+.sg-prompt-stats summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+.sg-prompt-stats small {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  color: var(--sg-muted);
+}
+.sg-prompt-size {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr) 4.5em;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 0;
+  font-size: .9em;
+  font-variant-numeric: tabular-nums;
+}
+.sg-prompt-size span:last-child {
+  text-align: right;
+}
+.sg-prompt-size progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--sg-accent);
+}
 .sg-api-config {
   margin: 12px 0;
   padding: 12px;

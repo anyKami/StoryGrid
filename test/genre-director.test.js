@@ -648,8 +648,10 @@ test('临近迷雾格一次补上正式标题、局势、剧本和出边，拒�
   const stored = await director.decide(b, '跟进', chosen);
   assert.match(model.prompts.at(-1), /已有远景 title 时可沿用或细化，仍须写出 title/);
   const compact = JSON.parse(model.prompts.at(-1).split('\n').find(s => s.startsWith('棋盘：')).slice(3));
-  assert.equal(Object.keys(compact.nodes).length, Object.keys(b.nodes).length);
-  assert.equal(compact.edges.length, b.edges.length);
+  // A locked choice needs its own exits, plus the ending briefs for future revisions.
+  assert.deepEqual(new Set(Object.keys(compact.nodes)),
+    new Set([b.currentNodeId, chosen.to, ...kids.map(e => e.to), ...b.endingNodeIds]));
+  assert.deepEqual(new Set(compact.edges.map(e => e.id ?? e[0])), new Set([chosen.id, ...kids.map(e => e.id)]));
   assert.doesNotMatch(JSON.stringify(compact), /局势将在临近时揭晓|我向前探看接下来的路/);
   const next = transition(b, stored);
   for (const e of kids) {

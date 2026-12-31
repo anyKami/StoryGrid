@@ -1,7 +1,16 @@
 import { detail, fixture } from './fixture.js';
 
 export function promptSkeleton(prompt, label = '开局骨架：') {
-  return JSON.parse(prompt.split('\n').find((s) => s.startsWith(label)).slice(label.length));
+  const map = JSON.parse(prompt.split('\n').find(s => s.startsWith(label)).slice(label.length));
+  if (label === '重绘候选：') {
+    map.nodes = Object.entries(map.nodes).map(([id, row]) => {
+      if (!Array.isArray(row)) return row;
+      const [layer, col, type] = row;
+      return {id, layer, col, type};
+    });
+    map.edges = map.edges.map(e => Array.isArray(e) ? {id:e[0],from:e[1],to:e[2]} : e);
+  }
+  return map;
 }
 
 export function writeSkeleton(map, opening = true) {

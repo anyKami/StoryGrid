@@ -29,7 +29,7 @@ export function echoReview(item, board, facts) {
   const joins = kind === 'branch' ? publicJoins(board) : [];
   return [
     '【核对本楼回响】仅此一条往事：' + echoSummary(item),
-    '仅当本楼正文确有知情人带来新信息、行动或意义，才返回 echo:{level,quote,change}。level 为 feeling（情感）、plot（改变解法）、fate（改变去向），quote 连续摘录本楼正文4–96字，change 写新增事实。单纯复述、忽略或尚未发生则省略。不要再把同一变化写进 memories。',
+    '仅当本楼正文确有知情人带来新信息、行动或意义，才返回 echo:{level,quote,change}。level 为 feeling（情感）、plot（改变解法）、fate（改变去向），quote 连续摘录本楼正文4–96字，change 写新增事实。单纯复述、忽略或尚未发生可写 echo:null。不要再把同一变化写进 memories。',
     (kind === 'ending' || joins.length) && '命运回响优先使用相符的原路线和原解锁条件。只有旧事直接促成本楼新行动、条件仍有效且玩家尚能选择，才可另给 echo.exit:{kind,cause,ready,canAct:true,title,situation,script,goal,foreshadowHook,actionTitle,actionPrompt}。cause 写人物动机及因果，ready 另摘本楼已具备现实条件的原句。暗示、意愿、失效机会均不算。行动只写玩家能做的事，不剧透、不预判选择或成败。',
     joins.length && 'kind 写 branch，在下一层新增一条支路。join 选能合理接回的下游格编号，另给 joinTitle、joinPrompt 写回归行动。无合适去向时不加支路。可接回格：' +
       JSON.stringify(joins.map(n => [n.id, n.type === 'mystery' && !n.revealed ? '未知' : n.title])),
