@@ -172,6 +172,41 @@ function apiConfigPicker(s, refresh, saveCurrent) {
   return box;
 }
 
+function promptStatsPanel(read) {
+  const panel = el('details', 'prompt-stats');
+  const list = el('div');
+  panel.append(el('summary', null, '提示词诊断'),
+    el('small', null, '按字符统计最近 8 次裁判请求与正文注入，未计入外部预设及宏展开。仅在本地保留统计，切换聊天即清空。可选字段未返回时，无法判断模型是否核对。'),
+    list);
+  panel.addEventListener('toggle', () => {
+    if (!panel.open) return;
+    const rows = read();
+    list.replaceChildren();
+    if (!rows.length) list.append(el('p', null, '本次聊天还没有记录。'));
+    for (const { time, label, total, sizes, skipped, fields, status } of rows) {
+      const row = el('details', 'prompt-record');
+      row.append(el('summary', null, time + ' · ' + label + ' · ' + total.toLocaleString() + ' 字符'));
+      for (const [name, size] of Object.entries(sizes).sort((a, b) => b[1] - a[1])) {
+        const line = el('div', 'prompt-size');
+        const bar = el('progress');
+        bar.max = total;
+        bar.value = size;
+        bar.setAttribute('aria-label', name);
+        line.append(el('span', null, name), bar, el('span', null, size.toLocaleString()));
+        row.append(line);
+      }
+      if (skipped.length) row.append(el('small', null, '未带入　' + skipped.join('、')));
+      if (status) row.append(el('small', null, status));
+      if (fields) for (const state of new Set(Object.values(fields))) {
+        const keys = Object.keys(fields).filter(key => fields[key] === state);
+        row.append(el('small', null, state + '　' + keys.join('、')));
+      }
+      list.append(row);
+    }
+  });
+  return panel;
+}
+
 export function renderSettings(container, s, actions, active = '常规') {
   const { save, profiles, test, loadModels, chatPresets = () => ({ current: '', names: [] }), bookStatus, refreshBook } = actions;
   container.replaceChildren();
@@ -483,6 +518,8 @@ export function renderSettings(container, s, actions, active = '常规') {
   context.append(el('small', null, '默认使用酒馆原生完整扫描并自动排除专属配置书。若遇到第三方扩展副作用，可关闭此项切换为轻量只读匹配器。仅提供扫描接口且无法加载酒馆模块的适配器仍会调用适配器扫描。'));
   add(context, 'recent', '近期消息条数', 'number', { min: 0, max: 100, required: true });
   add(context, 'chars', '每种来源字数上限', 'number', { min: 100, max: 100000, required: true });
+
+  if (actions.promptStats) context.append(promptStatsPanel(actions.promptStats));
 
   const display = group('界面显示');
   add(display, 'showFogTitles', '显示迷雾格标题', 'checkbox');

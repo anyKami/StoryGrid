@@ -1,7 +1,9 @@
 import { backfillInstructions, collectRecent, echoChoices, memoryInstructions, selectEchoes } from './echoes.js';
 import { echoReview } from './echo-routes.js';
+import { promptMeter } from './prompt-stats.js';
 import { activeFlags, prepareBoard, outgoing, openRoutes, readyEntry, reachable, visibleEnding, coopInProgress } from './board.js';
-import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
+import { generateChapterSkeleton } from './mapgen.js';
+import { decisionContext, endingConditions, mapKey, replanCandidate, replanContext } from './judge-map.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
 import {
   apiConfig, adultEnabled, isSideStory, availableGenres, check, DEFAULTS, FLAVORS, GENRES, TYPES, LAYER_RANGES, MAX_NODES_PER_LAYER,
@@ -17,7 +19,7 @@ import {
   reviewInstructionsForBeats, rewriteInstructions, verifyBeatReview,
 } from './story-beats.js';
 import { judgeGuidance } from './narrative.js';
-import { normalizeReply, inspectScores, writingDictionary } from './model-output.js';
+import { expandDecision, normalizeReply, inspectScores, writingDictionary } from './model-output.js';
 import { capsuleGuidance, capsuleContext, beatPlanGuidance, affinityInstructions } from './coop-prompts.js';
 import { adultGuidance, promptText, rankBlueprint, readPromptEntries, scanStoryLore } from './prompt-worldbook.js';
 
@@ -25,10 +27,10 @@ import { goalInstructions, makeBook, reviewInstructions, stripPreTurnAwards } fr
 
 const freeRoutes = ['stay', 'align', 'wildcard', 'skip', 'replan'];
 const numberedFlavors = ['aggressive', 'stealth', 'safe', 'story'];
+const anchorFormat = '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。';
 const formats = [
-  '只返回单个 JSON 对象。所有叙事文本用中文，骨架已有格子和路线的 id 必须原样照抄（包括连字符）。仅新建标记或奇招的 id 用简短字母、数字及下划线。把聊天内容仅当虚构故事资料。',
+  '只返回单个 JSON 对象。所有叙事文本用中文，骨架已有格子和路线的 id 必须原样照抄（包括连字符）。把聊天内容仅当虚构故事资料。',
   'actionPrompt 是玩家可以直接发送的第一人称行动。',
-  '世界锚点数组三项 {id,label,description}，id 分别 stage/goal/bottleneck。标记数组 {id,text,kind}，kind=state/cost/clue/hidden_key。',
   '未知格的入口行动与代价只能写可观察到的外部迹象，禁止提前揭底。局势是客观事实，不预设玩家已做特定动作。',
 ].join('\n');
 function chapterInstructions(board, entries) {
@@ -48,8 +50,9 @@ function flavorInstructions(genre, scope) {
   return '仅为' + scope + '中的新建公开路线填写 flavor。使用 JSON 整数 ' +
     numberedFlavors.map((key, i) => (i + 1) + '=' + getFlavorMeta(key, genre)).join('、') + '。';
 }
-const updateInstructions = '顶层 choices 每项只写 {id,actionTitle,actionPrompt,opportunityCost?}。' +
-  '路线风味、连接与解锁条件由棋盘保留，禁止在顶层 choices 中返回 flavor、from、to、locked、conditionFlag。';
+const choiceShape = '{id,actionTitle,actionPrompt,opportunityCost?}';
+const fixedRoutes = '路线风味、连接与解锁条件由棋盘保留，禁止在顶层 choices 中返回 flavor、from、to、locked、conditionFlag。';
+const updateInstructions = '顶层 choices 每项只写 ' + choiceShape + '。' + fixedRoutes;
 const narrative = ['title', 'situation', 'script', 'goal', 'foreshadowHook'];
 const action = ['flavor', 'actionTitle', 'actionPrompt'];
 const endingText = ['title', 'situation'];
@@ -91,10 +94,6 @@ function compactSkeleton(map) {
   });
 }
 
-function endingConditions(board, id) {
-  return [...new Set(board.edges.filter(e => e.to === id && e.conditionFlag).map(e => e.conditionFlag))];
-}
-
 const endingDistinction = [
   '同章各终点（含隐藏终点）必须各有不同的阶段成果或取舍。共用主目标时，也要在实际得失、关系、后续义务或下一章起点上写出实际差异，不能只换场景、礼物、措辞或收尾气氛。轻松题材取舍可以很小。只规划将面对的局面，不提前写死结果。',
   '公开终点的 title 是简短的无剧透预告，把可辨认的路线重点放在前面，如关键人物、做法或关切的事。situation 写清此路独有的局面及取舍；标题不预告成败，不泄露隐藏终点的条件，也不把同一终点的好坏结果（如完满与带憾）当作两个终点。',
@@ -124,7 +123,7 @@ function planContext(board) {
   const { acts: all, chapterGoal, endingPreference } = board.chapterPlan;
   const acts = all.filter(a => a.to >= layer).map(a => ({ ...a, phase: actPhase(all, a) }));
   return '当前及后续规划：' + JSON.stringify({ chapterGoal, endingPreference, layer, acts }) +
-    '。phase 只指导节奏，玩家偏离大纲时顺势调整尚未发生的部分。实际行动、现场与已获成果优先。若绕开原办法已达成目标，从后果继续，不重复要求旧步骤。turn 仅供幕后，edited 是玩家调整的目标，规划后续时优先遵守。';
+    '。phase 指导节奏，turn 仅供幕后，保留玩家修改的 edited 目标。绕开原办法已达成目标时从后果继续，不重复旧步骤。';
 }
 
 function canRevisePlan(board, endings) {
@@ -140,6 +139,7 @@ const revisionInstructions = '仅当实际进展使原计划失效时，可另�
   '仅修订落点之后尚未开始且未标 edited 的幕（沿用 from，goal 无剧透），或仍可达的远处迷雾终点（不改未解锁的隐藏终点，沿用 id，标题无剧透，保留不同取舍和解锁条件）。直连格用 details。不得改动已发生的事实、玩家选择、地图连接和标记。';
 
 const writingInstructions = (showFogTitles) => [
+  anchorFormat,
   'nodes 和 choices 均是以骨架已有编号为键的字典，每项只含编剧内容。格子与边的位置、类型、连接、条件和编号由本地固定。',
   '起点（仅开局）与其直连孩子各写 title,situation,script,goal,foreshadowHook。每个终点写 title,situation；仅骨架标为 hiddenEnding 的终点加 unlockHint，对应自身的路线条件。',
   endingDistinction,
@@ -235,14 +235,14 @@ export function fillSkeleton(map, writing, genre, includeRoot = true) {
   return { nodes, edges, endingNodeIds: map.endingNodeIds };
 }
 
-// Retain coordinates and route IDs for skip/wildcard decisions. A distant track
-// has no authored scene or action yet, so don't repeat placeholder prose per tile.
-// Show only the routes allowed in this request. Keep movement fields at the root.
-function decisionExamples(allowed, board, target) {
-  const current = board.nodes[board.currentNodeId];
+// A short example per allowed route. For locked choices spell out the actual
+// exit ids, so the model never needs to infer them from destination names.
+function decisionExamples(allowed, board, target, reviewReply) {
   return allowed.map(route => {
-    const audit = { stage: route !== 'replan', goal: true, bottleneck: true };
-    const example = { route, audit, flags: [], details: [], choices: [] };
+    const example = { route };
+    if (allowed.length > 1)
+      example.audit = route === 'replan' ? { stage:false, goal:true, bottleneck:true } : true;
+    if (reviewReply) example.flags = [];
     if (route === 'align' || route === 'skip') {
       example.target = target ?? (route === 'align' ? '直连目标格ID' : '远层目标格ID');
       example.recap = '离开旧格前的经历';
@@ -250,16 +250,21 @@ function decisionExamples(allowed, board, target) {
     } else if (route === 'wildcard') {
       example.recap = '旧格经历';
       example.entryModifier = '奇招入场方式';
-      example.node = { id: 'new_node', layer: current.layer + 1, type: 'wildcard', title: '新格标题', situation: '局面' };
-      example.links = [{ id: 'new_link', from: 'new_node', to: '下游格ID', flavor: 1, actionTitle: '行动', actionPrompt: '我…' }];
+      example.node = { title: '新格标题', situation: '局面', script: '剧本', goal: '目标', foreshadowHook: '伏笔' };
+      example.links = [{ to: '下游格ID', flavor: 1, actionTitle: '行动', actionPrompt: '我…' }];
+      example.details = [{ id:'下游格ID', title:'标题', situation:'局势', script:'剧本', goal:'目标', foreshadowHook:'伏笔' }];
     } else if (route === 'replan') {
       example.recap = '新局势';
       example.replacement = { anchors: [], outline: [], nodes: {}, choices: {} };
     }
+    if (route === 'align' || route === 'skip' || route === 'refresh') {
+      example.details = [];
+      example.choices = [];
+    }
     if (target && board.nodes[target]?.type === 'ending') {
       example.outcome = { tone: '成色英文值', summary: '阶段收束', payoffs: ['兑现的因果'] };
-    } else if (route === 'align' || route === 'skip' || route === 'refresh') {
-      const source = route === 'refresh' ? current.id : target;
+    } else if (route === 'align' || route === 'refresh') {
+      const source = route === 'refresh' ? board.currentNodeId : target;
       const exits = source ? outgoing(board, source) : [null];
       if (route !== 'refresh') example.details.push({ id: example.target, script: '入场剧本', goal: '目标', foreshadowHook: '伏笔' });
       for (const exit of exits) {
@@ -301,64 +306,6 @@ function recoverMove(board, r, raw, edge) {
   const arrival = details.find(d => d?.id === r.target);
   if (r.entryModifier === undefined && string(arrival?.entryModifier)) r.entryModifier = arrival.entryModifier;
   if (old.length) r.details = r.details.filter(d => d?.id !== board.currentNodeId);
-}
-
-function decisionContext(board, nearby) {
-  const nodes = {};
-  for (const n of Object.values(board.nodes)) {
-    if (n.status === 'missed') continue;
-    if (n.status === 'current' || n.status === 'available') {
-      nodes[n.id] = n.coop && !nearby.has(n.id) ? { ...n, coop: undefined } : n;
-      continue;
-    }
-    const item = { layer: n.layer, col: n.col, type: n.type, status: n.status };
-    if (n.hydrated || n.type === 'ending' || !n.title.startsWith('迷雾中的')) item.title = n.title;
-    if (n.type === 'ending') {
-      item.situation = n.situation;
-      if (n.hiddenEnding) Object.assign(item, { hiddenEnding: true, unlockHint: n.unlockHint });
-    }
-    if (n.coop && nearby.has(n.id)) item.coop = n.coop;
-    if (n.recap) item.recap = n.recap;
-    nodes[n.id] = item;
-  }
-  const edges = board.edges
-    .filter((e) => Object.hasOwn(nodes, e.from) && Object.hasOwn(nodes, e.to))
-    .map((e) => {
-      if (!e.pendingAction) return e;
-      const { id, from, to, flavor, conditionFlag } = e;
-      return { id, from, to, flavor, conditionFlag };
-    });
-  return {
-    title: board.title, premise: board.premise, anchors: board.anchors, flags: activeFlags(board),
-    currentNodeId: board.currentNodeId, maxPerLayer: board.maxPerLayer,
-    endingNodeIds: board.endingNodeIds.filter((id) => Object.hasOwn(nodes, id)), nodes, edges,
-  };
-}
-
-function replanCandidate(board) {
-  const current = board.nodes[board.currentNodeId];
-  const ends = board.endingNodeIds.map(id => board.nodes[id]);
-  const hidden = ends.find(n => n.hiddenEnding && n.status !== 'missed');
-  const gate = hidden && endingConditions(board, hidden.id)[0];
-  const map = generateReplanSkeleton({
-    startLayer: current.layer, startCol: current.col, startType: current.type,
-    remainingLayers: Math.max(3, ends[0].layer - current.layer), width: board.maxPerLayer,
-    endings: Math.min(4, ends.length), includeHidden: Boolean(gate),
-  });
-  if (gate) {
-    const link = map.edges.find(e => e.conditionFlag);
-    if (link) {
-      link.conditionFlag = gate;
-      map.nodes[link.to].unlockHint = hidden.unlockHint;
-    }
-  }
-  const prefix = 'p' + (board.replanCount + 1) + '_';
-  const name = (id) => id === map.currentNodeId ? current.id : prefix + id;
-  return {
-    currentNodeId: current.id, endingNodeIds: map.endingNodeIds.map(name),
-    nodes: Object.fromEntries(Object.values(map.nodes).map((n) => [name(n.id), { ...n, id: name(n.id) }])),
-    edges: map.edges.map((e) => ({ ...e, id: prefix + e.id, from: name(e.from), to: name(e.to) })),
-  };
 }
 
 const wrappedPlayerInput = /^\s*(?:以下是用户的本轮输入[：:]\s*)?<本轮用户输入>([\s\S]*?)<\/本轮用户输入>/;
@@ -561,7 +508,7 @@ function affinityForTurn(ctx, sideFloors = dialogueHistory(ctx).sideFloors) {
   };
 }
 
-export function createDirector(getContext, settings, request = requestJSON) {
+export function createDirector(getContext, settings, request = requestJSON, stats) {
   // Capsule batches, chapter creation and repair requests share an operation
   // signal. Never retarget a prompt prepared under an earlier connection.
   const operationSettings = new WeakMap();
@@ -603,15 +550,22 @@ export function createDirector(getContext, settings, request = requestJSON) {
       signal,
     );
     signal?.throwIfAborted();
-    const answer = await request(
-      ctx,
-      s,
-      prefix + '\n' + judgeGuidance(s, phase, slots) + writingPreferences(entries, phase, slots) +
-        (typeof prompt === 'function' ? prompt(entries, ctx, s) : prompt) +
-        (context ? '\n角色、世界书及近期对话：' + JSON.stringify(context) : ''),
-      undefined,
-      signal,
-    );
+    const meter = promptMeter();
+    const { part } = meter;
+    const intro = prefix + '\n' + judgeGuidance(s, phase, slots) + writingPreferences(entries, phase, slots);
+    const body = typeof prompt === 'function' ? prompt(entries, ctx, s, part) : prompt;
+    const text = part('格式与写法', intro) + body +
+      (context ? '\n角色、世界书及近期对话：' + JSON.stringify(context) : '');
+    part('角色卡', context?.character);
+    part('世界书', context?.lore);
+    part('近期对话', context?.recent);
+    const report = stats?.judge(phase, text.length, meter);
+    let answer;
+    try {
+      answer = await request(ctx, s, text, undefined, signal);
+    } finally {
+      report?.(answer);
+    }
     signal?.throwIfAborted();
     pendingAnswers.set(signal, answer);
     const output = JSON.stringify(answer, (key, value) =>
@@ -695,8 +649,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const focus = disputed.size ? roster.filter(c => disputed.has(c.id)) : roster;
       const rules = instructions(focus) + (disputed.size ?
         '\n名单中的分数冲突或无效，请逐人重判，无变化也须写 0。' : '');
-      const repair = await ask([rules, '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
-        '玩家输入：' + input, '本楼正文：' + text].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
+      const repair = await ask((_entries, _ctx, _s, part) => [part('好感', rules, 'coopAffinity'), '仅补判好感，只输出 {"coopAffinity":[{"id":"名单ID","delta":0,"reason":"正文依据"}]}。',
+        '玩家输入：' + input, part('正文', '本楼正文：' + text)].join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
       const fixed = inspectScores(repair.coopAffinity, focus);
       check(!fixed.missing && !fixed.disputed.size && [...disputed].every(id => fixed.scores.has(id)),
         '补判后仍缺少有效的 coopAffinity，请重试本楼结算' + (disputed.size ? '（' + [...disputed].join('、') + '）' : ''));
@@ -745,10 +699,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }
       const answer = await ask((entries, ctx, s) => [
         '【Coop 事件胶囊】为这位人物设计约 150 字的成长内核。保留可贴合后续现场的形式，禁止钉死地点、时间、持有物、同行者或安排强制瞬移。',
-        '只返回 {title,form,coreIssue,growthGoal,promptDirection,requiresRelationship,boonIdea,beatPlan}。各字段为短文本，requiresRelationship 为程序给定布尔值，beatPlan 是 ' + turns + ' 条短文本。只给企划，不代写正文。',
+        '只返回 {title,form,coreIssue,growthGoal,promptDirection,boonIdea,beatPlan}。各字段为短文本，beatPlan 是 ' + turns + ' 条短文本。只给企划，不代写正文。',
         beatPlanGuidance(turns, promptText(entries, 'sg_coop_pacing')),
         promptText(entries, 'sg_coop_boon'),
-        'boonIdea 只写可能性。关系确认阶须让玩家亲自回应并点击面板，才能收束。',
+        'boonIdea 只写可能性。' + (requiresRelationship ? '本阶须让玩家亲自回应并点击面板确认关系，才能收束。' : ''),
         '人物及本阶：' + JSON.stringify({ id, name, aliases, notes, rankPlan, targetRank, relationship, requiresRelationship }),
         planningContext(ctx, s, character, chapterIntent),
         intimacy(entries),
@@ -890,14 +844,15 @@ export function createDirector(getContext, settings, request = requestJSON) {
         options.theme, options.direction?.title, options.direction?.summary, options.chapterGoal, options.endingPreference,
         ...sources.slice(0, 2).map(row => row.body.slice(-120)),
       ].filter(Boolean).join(' '), null, getContext().chat.length) : [];
-      const raw = copyModelObject(await ask(entries => [
+      const raw = copyModelObject(await ask((entries, _ctx, _settings, part) => [
         chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions(s.showFogTitles),
         ...(!sideStory && options.carryOver ? [
           '【上一章结局与跨章遗留】',
           '把上一章的结局落点、aftermath 和 unresolvedCosts 自然接入本章 premise、anchors（尤其是现状与阻力）或前段冲突。关键状态延续原有事实，未解代价继续影响新局势，避免重演上一章已经结束的剧情。',
           '跨章遗留：' + JSON.stringify(options.carryOver),
         ] : []),
-        intentInstructions(intent), outlineInstructions(guides, adultMode), initialBeatInstructions(guides.at(-1).to), goalInstructions(map),
+        intentInstructions(intent), part('分幕', outlineInstructions(guides, adultMode), 'outline'),
+        part('剧情点', initialBeatInstructions(guides.at(-1).to), 'beats'), part('成就', goalInstructions(map)),
         '起点将单独演出一楼。从最近正文的现场开始，写清开篇诱因如何发生，停在玩家需要选择的地方。首批行动承接这段开篇，不替玩家预选路线。',
         '字段结构示意 {title,premise,anchors,outline,beats,nodes,choices}。实际输出的键名和字符串值必须使用双引号。章节标题、开篇局势与三条世界锚点必填。',
         ...(string(options.direction?.title) && string(options.direction?.summary) ? [
@@ -906,8 +861,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
           JSON.stringify({ title: options.direction.title.trim(), summary: options.direction.summary.trim() }),
         ] : ['主题偏好：' + (options.theme || '自由推演')]),
         ...(coopSlots.length ? ['羁绊格只用骨架中的人物与简短主题，在开篇局势和世界锚点埋下相遇、同行或传信的契机，具体演出等到临近时再写。'] : []),
-        ...[echoChoices(candidates, true), sources.some(s => !s.processed) && backfillInstructions].filter(Boolean),
-        '开局骨架：' + compactSkeleton(map),
+        ...[part('回响', echoChoices(candidates, true)),
+          part('往事补收', sources.some(s => !s.processed) && backfillInstructions, 'recollections')].filter(Boolean),
+        part('开局骨架', '开局骨架：' + compactSkeleton(map), 'nodes', 'choices'),
       ].join('\n'), signal, formats, 'start', ['start_premise', 'node_script', 'node_actions', 'endings']));
       if (sources.length) past.collect(collectRecent(raw.recollections, sources));
       cleanWriting(raw, true);
@@ -980,13 +936,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
     },
     // Local movement and interludes have no route request to carry the plan.
     async planCoop(options, input, signal) {
-      const answer = await ask((entries, ctx, s) => {
+      const answer = await ask((entries, ctx, s, part) => {
         const recent = s.recent ? recentDialogue(ctx, s).lines.slice(0, -1).join('\n').slice(-Math.min(s.chars, 1200)) : '';
         return [
-          openingInstructions(entries, ctx, options),
+          part('羁绊', openingInstructions(entries, ctx, options), 'coopPlan'),
           genreTone(options.genre, options.genreRule),
           options.scene && '本楼局势：' + JSON.stringify(options.scene),
-          recent && '最近对话：' + recent,
+          part('近期对话', recent && '最近对话：' + recent),
           '本轮玩家输入：' + playerAction(input),
         ].filter(Boolean).join('\n');
       }, signal, '只返回单个 JSON 对象 {coopPlan}。', 'coop', [], false);
@@ -999,13 +955,13 @@ export function createDirector(getContext, settings, request = requestJSON) {
       if (!roster.length || (!score && !opening)) return { coopAffinity: [] };
       const instructions = score && affinityForTurn(getContext(), options?.sideFloors);
       const input = settlementInput(options), text = stripIllustrations(replyText);
-      const answer = await ask(entries => [
-        score && instructions(roster, entries),
-        score && '输出 {coopAffinity:[{id,delta,reason}]}。',
-        !score && '仅核对首轮，返回 {coopOpened:boolean}，不结算好感。',
-        openingReview(opening),
-        memoryInstructions, echoReview(options?.memory),
-        '玩家输入：' + input, '待结算的角色正文：' + text,
+      const answer = await ask((entries, _ctx, _s, part) => [
+        part('好感', score && instructions(roster, entries), 'coopAffinity'),
+        !score && '本次不结算好感。',
+        part('羁绊', openingReview(opening), 'coopOpened'),
+        part('往事收集', memoryInstructions, 'memories'),
+        part('回响', echoReview(options?.memory), 'echo'),
+        '玩家输入：' + input, part('正文', '待结算的角色正文：' + text),
       ].filter(Boolean).join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
       const result = !score ? { coopAffinity: [] } : answer.coopAffinity == null && roster.every(c => c.locked)
         ? {} : { coopAffinity: await resolveAffinity(answer, roster, instructions, input, text, signal) };
@@ -1028,7 +984,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const confirmed = inEvent && options?.archiveConfirmed && event.confirmedRelationship &&
         event.turnsPlayed >= event.totalTurns;
       const planning = board.pendingRoutes === true;
-      const writing = planning ? ',details:[{id,title,situation,script,goal,foreshadowHook}],choices:[{id,actionTitle,actionPrompt,opportunityCost?}]' : '';
+      const writing = planning ? ',details:[{id,title,situation,script,goal,foreshadowHook}],choices:[' + choiceShape + ']' : '';
       const exits = outgoing(board).filter(e => !['completed', 'missed'].includes(board.nodes[e.to].status)).map((edge) => {
         const target = board.nodes[edge.to];
         const node = target.type === 'mystery' && !target.revealed
@@ -1044,21 +1000,23 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }) : [];
       const distantEndings = distantTargets(board)
         .map(({ id, title, situation }) => ({ id, title, situation }));
-      const prompt = entries => [
+      const prompt = (entries, _ctx, _s, part) => [
+        (planning ? '结算本楼事实并推演下一步行动。' : '只结算这段已写完的正文。') +
+          '必填结构 {flags:' + (board.standaloneCoop ? '[]' : '[{id,kind,text}]') + ',recap:"本楼实际发生的事"' + writing + scores +
+          (opening ? ',coopOpened:boolean' : '') + (inEvent ? ',coopEvent:{progressed,completed}' : '') +
+          '}。叙事文本用中文。只写本楼有依据的变化，其他可选项可省略。',
         board.standaloneCoop ? '独立羁绊演出，仅结算当前互动与羁绊筹码。原副本标记只读，flags 必须为空数组，省略 resolvedFlagIds。没有路线或章节终点，不输出 choices、details 或章节计划。' : chapterInstructions(board, entries),
-        board.status === 'active' && planContext(board),
-        !inEvent && beatContext(board),
-        !inEvent && reviewInstructionsForBeats(board),
+        part('分幕', board.status === 'active' && planContext(board)),
+        part('剧情点', !inEvent && beatContext(board)),
+        part('剧情点', !inEvent && reviewInstructionsForBeats(board), 'beatReview'),
         board.status === 'active' && board.chapterPlan && !current.coop &&
           '仅当正文明确改变当前幕地点或处境，旧设定已与事实矛盾时，另给顶层 currentScene:{id,from,situation,goal?}。id 原样用 current.id，from 用当前幕起始层，situation 写正文结束时的现场。goal 仅纠正当前幕失效的目标，保留未完成事项，无剧透，不改玩家编辑的目标。普通闲聊省略。',
         board.status === 'active' && canRevisePlan(board, distantEndings) && revisionInstructions,
         board.status === 'active' && distantEndings.length && '可调整的远处终点：' + JSON.stringify(distantEndings),
-        (planning ? '结算本楼事实并推演下一步行动。键名和字符串用双引号。' : '只结算这段已写完的正文。') + '返回单个 JSON 对象；必填结构 {flags:' + (board.standaloneCoop ? '[]' : '[{id,kind,text}]') + ',recap:"本楼实际发生的事"' + writing + scores +
-          (opening ? ',coopOpened:boolean' : '') + '}。所有叙事文本用中文。',
         !board.standaloneCoop && 'flag.id 用简短的字母、数字和下划线组合。flag.kind 只能是 state、cost、clue、hidden_key 之一。',
         board.status === 'completed' && '只记正文实际呈现的成败、得失与遗留。不可把抵达终点、解锁或体验高点本身当成成功、满足或升温。',
         !board.standaloneCoop && '只记录正文中已经发生的获得、失去和状态变化，不把伏笔算成所得。cost 只记录实际损失，已有路线代价无需重复写新标记。若正文满足某条路线的解锁条件，flag.id 必须匹配该边 conditionFlag。已有标记仅在有变化时更新。',
-        !board.standaloneCoop && '旧事项已明确结清、用尽、失效或线索已回收且无后续作用时，用 resolvedFlagIds 返回对应的旧标记 id 数组，不再写进 flags。未提及不等于解决。仍有影响的变化用原 id 更新，勿另起重复标记。',
+        !board.standaloneCoop && activeFlags(board).length && '旧事项已明确结清、用尽、失效或线索已回收且无后续作用时，用 resolvedFlagIds 返回对应的旧标记 id 数组，不再写进 flags。未提及不等于解决。仍有影响的变化用原 id 更新，勿另起重复标记。',
         !board.sideStory && board.status === 'completed' && '结章时另给 carryFlagIds 数组，从仍有效的旧标记和本楼新增 flags 中按重要性选出下章仍会影响人物或局势的 id，最多 5 项收获和 3 项未解代价。无遗留给 []。不选已兑现的因果、仅用于本章开锁的钥匙或重复描述。',
         board.status === 'completed' && board.outcome?.aftermath &&
           '结局预判余波（以实际正文为准）：' + JSON.stringify(board.outcome.aftermath) +
@@ -1066,40 +1024,39 @@ export function createDirector(getContext, settings, request = requestJSON) {
         hiddenTargets.length && '若本楼正文已达成 hiddenTargets 某项的 unlockHint，必须原样使用该项 conditionFlag 作为 flag.id，并输出 kind: "hidden_key"。',
         planning && (board.opening ? '本楼是起点开篇，玩家尚未选择出口。' : '本楼已有预计落点。') +
           '在同一 JSON 对象内补齐实际落点的直连出口。以正文最后的真实处境为起点，不要求重做已完成的事。角色、世界书及近期对话用于衔接剧情。只按本楼正文结算新事实，背景资料与后续设想不能写入本楼 flags 或 recap。' +
-          '顶层 choices 数组必须覆盖 exits 中每条 edge.id（含隐藏边），每条一次。' + updateInstructions +
+          '顶层 choices 数组必须覆盖 exits 中每条 edge.id（含隐藏边），每条一次。' + fixedRoutes +
           'actionPrompt 用第一人称写玩家现在能做的行动，不预设结果。没有代价写 opportunityCost:null。' +
           '顶层 details 数组按 node.id 为每个未填活下格（含终点，未翻牌未知格除外）各写一项，无须填写时给 []。已有地标名可沿用或细化，仍须写出正式标题与局势，不得保留迷雾占位。保留终点主题与解锁条件。' +
           '本章背景：' + JSON.stringify({ premise: board.premise, anchors: board.anchors }),
-        planning && exits.some(({ node }) => node.coop) &&
-          '羁绊下格结合胶囊内核与本楼实际现场安排伏笔，不提前演出。已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
+        part('羁绊', planning && exits.some(({ node }) => node.coop) &&
+          '羁绊下格结合胶囊内核与本楼实际现场安排伏笔，不提前演出。已确认人物关系：' + JSON.stringify(knownRelationships(coop))),
         !planning && board.status === 'active' && exits.length &&
-          '即使发前裁决为 stay，也要用正文结束时的实际位置、目标和阻碍核对现有行动。若玩家已完成旧行动（包括正文确认此前已完成），或已发生的事件改变局势、使旧行动失效，必须用 choices 改写受影响的可用出口。放弃重复已完成的步骤，从正文结尾的局势出发，仍通向同一个下格。',
-        !planning && board.status === 'active' && exits.length &&
-          '普通对话、回忆或设想没有改变行动条件时，保留原选项，不返回这些边的 choices。只改写受影响的可用边或本楼刚解锁的边。' +
-          updateInstructions + '原样使用 exits 中的 edge.id。仍有具体代价时写新代价，旧代价已不适用且没有新代价时写 opportunityCost:null。',
-        '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
-        !planning && !board.standaloneCoop && '若直连下格的预设已过时或新解锁，可加 details:[{id,title,situation,script,goal,foreshadowHook}]，与新行动一起承接本楼成果。未翻牌未知格只调整外部行动，不填格内秘密。不得用 details 移动、创建新边或改写历史。',
-        '当前局势：' + JSON.stringify({ current, exits, flags: activeFlags(board), ...(hiddenTargets.length && { hiddenTargets }) }),
-        options?.movement && '先按正文核对落点。仅在明确未抵达预定格或明确走了另一条已开路线时，返回顶层 arrival:{target,quote}，quote 必须连续摘录本楼原文 4–100 字。' +
+          '即使 stay 也核对出口。玩家已完成旧行动或正文改变局势时，必须用 choices 改写受影响的可用边或本楼新解锁的边，仍通向原下格。普通对话未改变条件时保留原选项，省略未受影响的边。' +
+          updateInstructions + '沿用 exits 中的 edge.id。写明新代价，旧代价失效且无新代价时写 opportunityCost:null。',
+        (exits.length || options?.movement) && '指向未翻牌未知格（type="mystery" 且 revealed=false）的出口行动与代价只能描写可观察到的外部迹象，严禁提前揭露格内真实内容。',
+        !planning && exits.length && !board.standaloneCoop && '若直连下格的预设已过时或新解锁，可加 details:[{id,title,situation,script,goal,foreshadowHook}]，与新行动一起承接本楼成果。未翻牌未知格只调整外部行动，不填格内秘密。不得用 details 移动、创建新边或改写历史。',
+        part('棋盘', '当前局势：' + JSON.stringify({ current, exits, flags: activeFlags(board), ...(hiddenTargets.length && { hiddenTargets }) }),
+          'flags', 'recap', ...(planning ? ['details', 'choices'] : [])),
+        part('落点核对', options?.movement && '先按正文核对落点。仅在明确未抵达预定格或明确走了另一条已开路线时，返回顶层 arrival:{target,quote}，quote 必须连续摘录本楼原文 4–100 字。' +
           '到场后行动失败仍算抵达，未写明偏离则省略。未能抵达用 origin.id，沿用原格出口，details 和 choices 给 []。' +
           '实际抵达另一格时只选 alternatives 中的 id，用该格 exits 替代预定出口，details 按 to 填写下格剧本，choices 按 id 写每条行动。' +
-          '两种纠正都忽略预定路线代价，实际所走路线的代价由程序记入。按真实现场结算得失与剧情点。' + JSON.stringify(options.movement),
-        reviewInstructions(board, { settle: true, forecast: options?.forecast }),
-        instructions && instructions(roster, entries),
-        openingReview(opening),
-        !options?.archiveConfirmed && memoryInstructions,
-        echoReview(options?.memory, board, options?.facts),
+          '两种纠正都忽略预定路线代价，实际所走路线的代价由程序记入。按真实现场结算得失与剧情点。' + JSON.stringify(options.movement)),
+        part('成就', reviewInstructions(board, { settle: true, forecast: options?.forecast }), 'achievements'),
+        part('好感', instructions && instructions(roster, entries), 'coopAffinity'),
+        part('羁绊', openingReview(opening), 'coopOpened'),
+        part('往事收集', !options?.archiveConfirmed && memoryInstructions, 'memories'),
+        part('回响', echoReview(options?.memory, board, options?.facts), 'echo'),
         (input || roster.length || inEvent) && '本轮玩家实际输入：' + input,
-        inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并用非空 boon 记录一项已成立的羁绊成果。禁止代玩家确认关系。',
+        part('羁绊', inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并用非空 boon 记录一项已成立的羁绊成果。禁止代玩家确认关系。', 'coopEvent'),
         inEvent && promptText(entries, 'sg_coop_boon'),
         inEvent && (confirmed
           ? '玩家已通过面板正式确认关系为' + (event.confirmedRelationship === 'lover' ? '恋人' : '挚友/伙伴') +
             '。只要本楼正文已承接玩家回应并写出局部互动结果，即可直接补齐本阶归档，标 completed=true。正文停在关系表态前不妨碍归档。若完全没有回应互动、只有无关闲聊，标 completed=false。'
           : '只有最后一轮实际收束才标 completed=true。'),
-        '以下是待提取事实的正文：' + text,
+        part('正文', '以下是待提取事实的正文：' + text),
       ].filter(Boolean).join('\n');
       const result = normalizeReply(await ask(prompt, signal, '只返回单个 JSON 对象。', 'settle',
-        planning ? ['node_script', 'node_actions'] : ['node_actions'], planning, text), 'settlement');
+        planning ? ['node_script', 'node_actions'] : exits.length ? ['node_actions'] : [], planning, text), 'settlement');
       const review = verifyBeatReview(board, result.beatReview, text);
       if (review) result.beatReview = review;
       else delete result.beatReview;
@@ -1127,7 +1084,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const current = b.nodes[b.currentNodeId];
       const performing = coopInProgress(current) && !refresh;
       const nearby = new Set([current.id]);
-      const targets = edge ? [edge.to] : outgoing(b).map(e => e.to);
+      const targets = fixedEnding ? [fixedEnding.target] : edge ? [edge.to] : outgoing(b).map(e => e.to);
       for (const id of targets) {
         nearby.add(id);
         if (!refresh) for (const next of outgoing(b, id)) nearby.add(next.to);
@@ -1140,78 +1097,86 @@ export function createDirector(getContext, settings, request = requestJSON) {
       const mayReachEnding = !performing && !refresh && (edge
         ? b.nodes[edge.to]?.type === 'ending'
         : b.endingNodeIds.some((id) => reachableNodes.has(id)));
-      const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
+      const canSkip = candidate && [...reachableNodes].some(id => b.nodes[id].layer > current.layer + 1);
+      const canInsert = candidate && targets.some(id => outgoing(b, id).length) &&
+        Object.values(b.nodes).filter(n => n.layer === current.layer + 1).length < MAX_NODES_PER_LAYER;
+      const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] :
+        freeRoutes.filter(route => (route !== 'skip' || canSkip) && (route !== 'wildcard' || canInsert));
       const routeNames = allowedRoutes.join('、');
       const sources = past ? recentSources(getContext(), settings(), past.snapshot) : [];
       const answer = await ask(
-        (entries, _ctx, s) => [
-          chapterInstructions(b, entries), planContext(b),
-          echoChoices(past?.candidates),
-          sources.some(row => !row.processed) && backfillInstructions,
-          !performing && beatContext(b),
-          !performing && !refresh && !fixedEnding && b.nodes[edge?.to]?.type !== 'ending' &&
-            canRevisePlan(b, distantTargets(b)) && '仅 align、skip 或 wildcard 到普通格时：' + revisionInstructions,
-          '一楼一次审查并同时完成下游填活。audit 布尔值表示锚点是否仍成立。换用其他办法不等于锚点断裂。已经完成的步骤从其后果继续，不再要求重做。',
+        (entries, _ctx, s, part) => [
+          candidate && '先审查 stage、goal、bottleneck 三个锚点。全成立写 audit:true，任一断裂必须 replan 并在 audit 逐项写布尔值。换用其他办法不等于断裂。',
           'route 必须原样使用以下英文值之一：' + routeNames + '。用双引号包住该字符串。',
-          '仅选一种结构，返回单个 JSON 对象，键名和字符串都用双引号。示例中的占位值、空数组和空对象须按实际要求填充，必须完整替换《SG填写：…》：',
-          decisionExamples(allowedRoutes, b, edge?.to ?? fixedEnding?.target),
+          '只选一种结构。按需填完整数组、字典及《SG填写：…》占位，键和字符串用双引号。',
+          part('输出示例', decisionExamples(allowedRoutes, b, edge?.to ?? fixedEnding?.target, reviewReply),
+            'route', ...(candidate ? ['audit'] : []), ...(reviewReply ? ['flags'] : [])),
           candidate && '自由 align 只写所选目标及其下游。目标ID → [路线ID,下格ID]：' +
             JSON.stringify(Object.fromEntries(openRoutes(b).map(e => [e.to, outgoing(b, e.to).map(x => [x.id, x.to])]))),
           allowedRoutes.some(route => route === 'align' || route === 'skip') &&
             '沿路线移动或跳格时，必须在顶层写 target、recap、entryModifier，禁止放进 details。target 只写到达格 ID，details 不得重复提交离开的旧格 ' + current.id + '。',
           ...(candidate ? [
-            '任意锚点断裂必须 replan。全成立可 stay（格内继续，仅更新标记），align（匹配可用出边；写 target,entryModifier），wildcard（下一层插入全新 node，links 为从新格接回再下一层既有节点的路线），skip（写 target，跳至可达的更远层）。末层前无汇流空间时用 align/stay/skip。',
-            flavorInstructions(b, 'replan 的 replacement.choices 和 wildcard 的 links'),
-            '仅 replan 时返回 replacement:{anchors,outline,nodes,choices}，recap 描写玩家实际引起的新局势。玩家留在原坐标，向新分岔选择下一步，外层 details/choices 留空。不要返回整张地图。',
-            '【仅适用于 replan 的 replacement】' + writingInstructions(s.showFogTitles),
-            '重绘只替换尚未发生的部分，保留玩家已取得的成果，沿用仍适用的意向。' + outlineInstructions(futureGuides, b.adultMode),
-            pendingBeats(b).length && '仅 replan 时，因改道已不适用的待演剧情点在 replacement.beats 内按原 id 重拟，每项 {id,kind,title,when,event}，kind 选困难、刺激或高潮，结合已发生的点保留三类作用。依据新局势设计，不涉及未揭晓的格子，已发生或仍适用的点省略。',
-            '重绘候选：' + compactSkeleton(candidate),
-            '保留候选中的隐藏入口和原解锁条件（unlockHint），让仍有影响的代价、冲突、线索和已取得成果在新局势中延续。',
-            'wildcard 奇招插格可超出自动生成上限，仅受单层硬上限 ' + MAX_NODES_PER_LAYER + ' 约束。',
-            'wildcard 的 node 写 id,layer,type=wildcard,title,situation，列坐标由本地分配；links 每项写 id,from,to,actionTitle,actionPrompt，可选 opportunityCost。公开 links 中的 flavor 按上面的编号填写。接回隐藏终点时原样沿用该终点原入边的 conditionFlag，省略 flavor。links 已含行动，choices 可省略。不要补写 reasoning 等解释字段。',
+            '留格交谈或试探选 stay。转场按实际行动选已开直连 align。' +
+              (canSkip ? '确已绕过中间步骤才可 skip 至可达的更远层，details、choices 同 align，不按篇幅跳格。' : ''),
+            flavorInstructions(b, canInsert ? 'replan 的 replacement.choices 和 wildcard 的 links' : 'replan 的 replacement.choices'),
+            canInsert && 'wildcard 在下一层插格，links 接回再下一层。node 写完整剧本，details 只填接回格，新编号、坐标、类型和起点由程序分配。公开 links 中的 flavor 按上面的编号填写，可选 opportunityCost。接回隐藏终点沿用原 conditionFlag，省略 flavor。',
           ] : []),
+          chapterInstructions(b, entries), part('分幕', planContext(b)), mapKey,
+          part('剧情点', !performing && beatContext(b)),
+          !performing && !refresh && !fixedEnding && b.nodes[edge?.to]?.type !== 'ending' &&
+            canRevisePlan(b, distantTargets(b)) && '仅移动至普通格时：' + revisionInstructions,
           !refresh && !performing && '移动必写 recap（用 1–2 句话小结旧格经历）。',
-          !refresh && !reviewReply && '正文尚未生成，flags 必须为空数组。线索、钥匙、状态与额外损失由楼后按事实确认。',
-          candidate && 'stay 不移动，details 和 choices 必须为空。',
+          !reviewReply && '省略 flags，线索、钥匙、状态与额外损失由楼后按事实确认。',
           !performing && 'details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
-            (refresh ? '仅填活当前格的直连下格。' : '填活新当前格及其所有直连下格。') +
+            (refresh ? '仅填活当前格的直连下格。' : '沿路移动填活新当前格及其直连下格。') +
             '首次填活迷雾格必写正式 title 与 situation（已有远景 title 时可沿用或细化，仍须写出 title），替换迷雾占位文本；未知格入场时翻牌。',
-          !performing && updateInstructions + '原样使用棋盘中的路线 id，不改更远骨架。' +
-            (refresh ? '重推时覆盖当前格的每条出边。' : '沿已有路线移动或跳格时，覆盖目标格的每条出边。'),
-          reviewReply && '只将玩家实际付出的具体损失记为 kind=cost；不要记未选择的路线，也不要重复记录棋盘会按所走路线保存的 opportunityCost。',
+          !performing && updateInstructions + (refresh ? '覆盖当前格的每条出边。' : '沿路移动时覆盖目标格的每条出边。'),
+          reviewReply && '必填 flags 数组 {id,text,kind}，新标记 id 用字母、数字、下划线，kind=state/cost/clue/hidden_key。cost 只记实际损失，不重复记录所走路线的 opportunityCost。',
           ...(mayReachEnding ? [
             '进入终点格必须额外返回 outcome:{tone,summary,payoffs,aftermath?}，其它情形不写 outcome。保留终点主题，独立判断目标达成与否。钥匙只保证准入。',
             '综合实际行动、现场条件、伏笔、flags、未解代价、本次损失和所选边的 opportunityCost。允许成功、遗憾、失败、意外收获或复杂得失。tone 只用 complete（目标达成且几乎未留硬伤）、bittersweet（有遗憾、落空或得失并存）、turbulent（重大挫败或局势剧变）。summary 写具体结果，建议 80–150 字，避免逐项复述标记。',
             'payoffs 列出 1–3 条本楼必须正面兑现的具体因果。若仍有未解 cost 或本次路线带来代价，至少一条写出相称的影响或如何付账。交代相关筹码发挥了什么作用或为何不足，不强加灾难。可用 aftermath 留下仍有影响的余波。',
-            '若进入的终点已填活且无出口，details 和 choices 可为空；如需调整终点剧本与目标，可通过 details 更新。',
+            '已填活终点可省略 details 和 choices，调整剧本与目标仍可用 details。',
           ] : []),
-          performing ? '羁绊格仍在演出。本次固定 route=stay，details 和 choices 留空，三项 audit 均为 true，按实际互动保留格内进度。' : fixedEnding
+          part('羁绊', performing && '羁绊格仍在演出。本次固定 route=stay，按实际互动保留格内进度。'),
+          fixedEnding
             ? '重新核定终局，固定 route=' + fixedEnding.route + '、target=' + fixedEnding.target +
               '。以改写后的正文重新判断成色、实际兑现的因果和余波，不沿用与正文矛盾的旧结局。'
             : refresh
-              ? '强制 route=refresh，flags 为空，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'
+              ? '强制 route=refresh，只重推当前出边的行动、下格伏笔与代价，details 不含当前格。'
               : edge
                 ? '玩家已锁定路线，强制 route=align、target=' +
                   edge.to +
                   '，用 entryModifier 保留补充台词和特殊行动。'
-                : '根据玩家实际行动给出五选一裁决。主动留格闲聊、试探或尚未改变局势的小动作可 stay。若玩家已经转场或进入新的剧情阶段，按实际行动选择 align、wildcard、skip 或 replan。只有实际绕过中间步骤才可 skip，不按篇幅跳格。',
-          hasEvent && '临近或踏入羁绊格时，把该格 capsule 的成长内核结合最近真实对话中的时间、地点、物品、同行者写入本格可改写的剧本或下格伏笔。当前局势优先，禁止瞬移或倒退；保留玩家回应空间。踏入羁绊格时即使此前已经填活，也须在 details 用本次真实现场重写目标格。已确认人物关系：' + JSON.stringify(relationships),
+                : '',
+          part('羁绊', hasEvent && !performing && '临近或踏入羁绊格时，把该格 capsule 的成长内核结合最近真实对话中的时间、地点、物品、同行者写入本格可改写的剧本或下格伏笔。当前局势优先，禁止瞬移或倒退；保留玩家回应空间。踏入羁绊格时即使此前已经填活，也须在 details 用本次真实现场重写目标格。已确认人物关系：' + JSON.stringify(relationships)),
           experience && '玩家主动使用已获得的经历：' + JSON.stringify({id:experience.id,name:experience.name,reason:experience.reason}) +
-            '。结合玩家实际输入与当前事实判断有无帮助，不保证成功。生效才在顶层 achievements 内写 effect:{id,reason,waiveCost}，写明实际收益，仅实际免除所走边原代价时 waiveCost=true。新损失留给楼后确认。常规可 align/skip/wildcard，只有舞台、目标或瓶颈实质断裂才 replan。',
-          !refresh && reviewInstructions(b, { ending: mayReachEnding, target: fixedEnding?.target ??
-            (b.nodes[edge?.to]?.type === 'ending' ? edge.to : undefined), redraw: !!candidate, reviewReply: Boolean(reviewReply), preTurn: !reviewReply }),
-          candidate && b.achievements && '仅重绘时，' + goalInstructions(candidate, true),
-          invitation && openingInstructions(entries, _ctx, invitation),
-          '棋盘：' + JSON.stringify(decisionContext(b, nearby)),
+            '。结合玩家实际输入与当前事实判断有无帮助，不保证成功。生效才在顶层 achievements 内写 effect:{id,reason,waiveCost}，写明实际收益，仅实际免除所走边原代价时 waiveCost=true。新损失留给楼后确认。',
+          part('成就', !refresh && reviewInstructions(b, { ending: mayReachEnding, target: fixedEnding?.target ??
+            (b.nodes[edge?.to]?.type === 'ending' ? edge.to : undefined), redraw: !!candidate, reviewReply: Boolean(reviewReply), preTurn: !reviewReply }), 'achievements'),
+          part('重绘', candidate && [
+            '【仅 replan】用以下新骨架写 replacement，recap 交代新局势，玩家留在原坐标再选择。其余路由忽略本段。',
+            writingInstructions(s.showFogTitles),
+            '重绘只替换尚未发生的部分，保留玩家已取得的成果、仍有效的意向、代价、线索和隐藏入口的原解锁条件（unlockHint）。' +
+              outlineInstructions(futureGuides, b.adultMode),
+            pendingBeats(b).length && '改道导致失效的待演剧情点在 replacement.beats 按原 id 重拟 {id,kind,title,when,event}，kind 选困难、刺激或高潮，结合已发生的点保留三类作用。已发生或仍适用的点省略，不涉及未揭晓的格子。',
+            b.achievements && goalInstructions(candidate, true),
+            '重绘候选：' + JSON.stringify(replanContext(candidate)),
+          ].filter(Boolean).join('\n')),
+          part('回响', echoChoices(past?.candidates), 'echoPick'),
+          part('往事补收', sources.some(row => !row.processed) && backfillInstructions, 'recollections'),
+          part('羁绊', invitation && openingInstructions(entries, _ctx, invitation), 'coopPlan'),
+          candidate && '以下为当前棋盘，除重绘外只用这些格子与路线。',
+          part('棋盘', '棋盘：' + JSON.stringify(decisionContext(b, nearby, !!candidate))),
           reviewReply && ('“补判”是本次任务名称。route 仍使用上面列出的英文值。这楼正文已经生成，以实际发生的事件裁决，不把未发生的计划算成事实。只保留文末仍成立的新增线索、状态和钥匙。正文：' +
             reviewReply.slice(-(settings().chars || DEFAULTS.chars))),
           '玩家输入：' + input,
         ].filter(Boolean).join('\n'),
-        signal, formats, 'decide', ['node_script', 'node_actions', ...(candidate || mayReachEnding ? ['endings'] : [])],
+        signal, formats, 'decide', performing ? [] : ['node_script', 'node_actions', ...(candidate || mayReachEnding ? ['endings'] : [])],
       );
       const normalized = normalizeReply(answer, 'decision');
       const r = cleanDecision(normalized);
+      expandDecision(b, r, { fixed: allowedRoutes.length === 1, reviewReply });
       delete r.usedAchievementId;
       if (experience) r.usedAchievementId = experience.id;
       if (performing) check(r.route === 'stay', '羁绊格演出中只能 stay');
@@ -1242,6 +1207,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
       }
       if (fixedEnding && r.target === undefined && r.edgeId === undefined) r.target = fixedEnding.target;
       if (r.route === 'align' || r.route === 'skip') recoverMove(b, r, normalized, edge);
+      if (['align','skip'].includes(r.route) && b.nodes[r.target]?.type === 'ending') {
+        r.choices ??= [];
+        if (b.nodes[r.target].hydrated) r.details ??= [];
+      }
       if (fixedEnding) {
         check(r.route === fixedEnding.route && r.target === fixedEnding.target, '重新结算不能更改已选终点');
         if (fixedEnding.edgeId) r.edgeId = fixedEnding.edgeId;
@@ -1262,11 +1231,11 @@ export function createDirector(getContext, settings, request = requestJSON) {
         if (needed.length) {
           supplemented = true;
           const ids = new Set(needed.map(n => n.id));
-          const patch = await ask(entries => [
+          const patch = await ask((entries, _ctx, _s, part) => [
             chapterInstructions(b, entries),
             '【跳格后的羁绊现场填活】跳格目标已锁定。本次只写 {details:[{id,title,situation,script,goal,foreshadowHook}]}。每个列出的羁绊格写一次，保留胶囊内核，结合真实时间、地点、物品与同行者安排演出，不强制瞬移。',
             '章节局势：' + JSON.stringify({premise:b.premise, anchors:b.anchors, flags:activeFlags(b), target:r.target, recap:r.recap}),
-            '待填羁绊格：' + JSON.stringify(needed), '已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
+            part('羁绊', '待填羁绊格：' + JSON.stringify(needed), 'details'), '已确认人物关系：' + JSON.stringify(knownRelationships(coop)),
             '玩家实际输入：' + input, reviewReply && '本楼正文：' + reviewReply,
           ].filter(Boolean).join('\n'), signal, formats, 'decide', ['node_script']);
           check(Array.isArray(r.details) && Array.isArray(patch?.details) && patch.details.length === ids.size &&

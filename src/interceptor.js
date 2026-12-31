@@ -3,13 +3,12 @@ import { echoPrompt, selectEchoes } from './echoes.js';
 import { findEarned, hasAchievementPayload } from './achievements.js';
 import { playerAction, samePlayerAction } from './director.js';
 import { readProsePreferences } from './prompt-worldbook.js';
-import { buildPrompt, readPromptSnapshot } from './prompt.js';
+import { proseSections, readPromptSnapshot } from './prompt.js';
 import { coopInProgress, routes } from './board.js';
 import { transition } from './transitions.js';
 import { settleText } from './settlement.js';
 import { coopTrigger, reachesCoopThreshold } from './coop-model.js';
 import { canOpenHere, openingCandidates, openingOptions, plannedEvent, scheduledEvent } from './coop-opening.js';
-import { firstRoundPrompt } from './coop-prompts.js';
 import { judgeMode, shouldVerifySave } from './types.js';
 
 const ignored = new Set(['quiet', 'impersonate', 'dryRun']);
@@ -362,7 +361,7 @@ export function createEngine({
     pending = null;
     inject('');
     async function judge() {
-      let op = null, prompt = '', opening, memory, echoStart;
+      let op = null, prompt = '', opening, memory, echoStart, sections;
       const destination = board?.nodes[edge?.to];
       const invitation = candidates.length && !['ending', 'coop'].includes(destination?.type)
         ? { ...openingOptions(snapshot, settings()), candidates } : null;
@@ -412,17 +411,19 @@ export function createEngine({
             actor && { rankPlan: actor.rankPlan, targetRank: first.targetRank });
           if (!current()) return;
           // A second message before the opening settles continues the scene, never restarts it.
-          prompt = idle ? '' : buildPrompt(next, settings(), preferences, decision.route, board.opening && !board.pendingRoutes);
           if (opening && coopTrigger(settings()) === mode && replayContext(context()).rosterRevision === snapshot.rosterRevision) {
-            prompt = [prompt, firstRoundPrompt(opening.slot, preferences, idle)].filter(Boolean).join('\n');
             if (op) op.opening = opening;
           } else opening = null;
+          sections = proseSections(next, settings(), preferences, decision?.route,
+            !idle && board.opening && !board.pendingRoutes, opening?.slot);
+          prompt = Object.values(sections).filter(Boolean).join('\n');
           memory = idle ? past[0] : echoPick === undefined
             ? selectEchoes(snapshot, playerAction(input), scene, chat.length)[0]
             : Number.isInteger(echoPick) ? past[echoPick - 1] : undefined;
           if (memory) {
             echoStart = prompt.length;
-            prompt = [prompt, echoPrompt(memory)].filter(Boolean).join('\n');
+            sections.回响 = echoPrompt(memory);
+            prompt = [prompt, sections.回响].filter(Boolean).join('\n');
             if (op) op.echoId = memory.id;
           }
           break;
@@ -439,7 +440,7 @@ export function createEngine({
         ...((invitation || scheduled) && { coopMode: mode, rosterRevision: snapshot.rosterRevision }) };
       writeMetadata(user, { receipt: entry });
       pending = { entry, user, chatId };
-      inject(prompt);
+      inject(prompt, sections);
       try {
         // A receipt is also the recovery snapshot for a failed stream. Keep
         // it in memory and retry it with the delivered reply on a write error.

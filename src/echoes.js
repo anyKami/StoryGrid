@@ -39,8 +39,8 @@ export function collectMemories(rows, player, reply) {
 }
 
 const extraction = '每项 {by:"player"或"reply",quote,fact,tone,knows:[人名],topics:[话题]}。quote 连续摘录对应发言原文4–96字，fact 简述实际经过，保留玩笑、假设或约定的语气，knows 仅列有依据的知情人，topics 可写未来相关处境。避免普通寒暄、计划当事实、重复和虚构。';
-export const memoryInstructions = '若本轮有值得日后呼应的对白、动作或细节，可另给顶层 memories 数组，最多两条，只从本轮玩家输入和已写正文摘录。' + extraction;
-export const backfillInstructions = '可另给顶层 recollections 数组，最多两条，只从近期对话里更早的已发生互动摘录，排除当前输入。仅留作回忆，不补开路线或计分。' + extraction;
+export const memoryInstructions = '若本轮有值得日后呼应的对白、动作或细节，可另给顶层 memories 数组，最多两条，只从本轮玩家输入和已写正文摘录，无合适内容可给 []。' + extraction;
+export const backfillInstructions = '可另给顶层 recollections 数组，最多两条，只从近期对话里更早的已发生互动摘录，排除当前输入。仅留作回忆，不补开路线或计分，无合适内容可给 []。' + extraction;
 
 // Only accept an unambiguous source in the actual, possibly truncated dialogue
 // window. A later collection never changes that turn's ruling or exits.
@@ -125,5 +125,5 @@ export function echoChoices(items, planning = false) {
 
 export function echoPrompt(item) {
   if (!item) return '';
-  return '【可略过的往事】' + echoSummary(item) + '\n仅知情者可提及，摘要不可冒充原话，旧事不代表现状。若能带来新信息、行动或意义，可借眼前细节自然呼应，留给玩家选择。紧急时须有助于当下行动。不合适就略过，不复述提示。';
+  return '【可略过的往事】' + echoSummary(item) + '\n仅知情者可提及，摘要不可冒充原话，旧事不代表现状。只在能为眼前的事带来新信息、行动或意义时自然呼应，可忽略，不另起事件或复述提示。';
 }

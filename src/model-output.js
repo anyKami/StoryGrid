@@ -96,3 +96,36 @@ export function inspectScores(rows, roster) {
   }
   return { scores, disputed, missing: !Array.isArray(rows) || (rows.length > 0 && !scores.size && !disputed.size) };
 }
+
+// Only the request knows which fields are fixed. Store the full, replayable
+// verdict, and leave contradictory values for the regular validators.
+export function expandDecision(board, r, { fixed, reviewReply }) {
+  if (r.audit === true || (fixed && !Object.hasOwn(r, 'audit')))
+    r.audit = { stage: true, goal: true, bottleneck: true };
+  if (!reviewReply && !Object.hasOwn(r, 'flags')) r.flags = [];
+  if (r.route !== 'wildcard' || !object(r.node) || !Array.isArray(r.links)) return;
+
+  const layer = board.nodes[board.currentNodeId].layer + 1;
+  const used = new Set([...Object.keys(board.nodes), ...board.edges.map(e => e.id), ...r.links.map(e => e?.id)]);
+  let serial = 0;
+  function allocate() {
+    let id;
+    do { id = 'wild_' + layer + '_' + ++serial; } while (used.has(id));
+    used.add(id);
+    return id;
+  }
+  const n = r.node;
+  n.id ??= allocate();
+  used.add(n.id);
+  n.layer ??= layer;
+  n.type ??= 'wildcard';
+  for (const link of r.links) if (object(link)) {
+    link.from ??= n.id;
+    link.id ??= allocate();
+  }
+  // New short form writes the scene once in node. Older replies put it in details.
+  if (Array.isArray(r.details) && !r.details.some(d => d?.id === n.id) && string(n.script)) {
+    const { id, script, goal, foreshadowHook } = n;
+    r.details.unshift({ id, script, goal, foreshadowHook });
+  }
+}

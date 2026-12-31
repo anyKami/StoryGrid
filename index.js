@@ -10,6 +10,7 @@ import { collectMemories } from './src/echoes.js';
 import { verifyEcho } from './src/echo-routes.js';
 import { settleText } from './src/settlement.js';
 import { buildPrompt } from './src/prompt.js';
+import { createPromptStats } from './src/prompt-stats.js';
 import { transition } from './src/transitions.js';
 import { awaitingCoopReply, routes } from './src/board.js';
 import { openingOptions, plannedEvent, playedOpening, scheduledEvent } from './src/coop-opening.js';
@@ -114,9 +115,12 @@ export function mount({ context, director: substitute, connectionTest, loadModel
     return replay(chat, undefined, chatMetadata);
   };
   const save = () => context().saveChat();
-  const inject = (text) =>
+  const stats = createPromptStats();
+  const inject = (text, sections) => {
     context().setExtensionPrompt('story_grid_director', text, 1, 0, false, 0);
-  const director = substitute ?? createDirector(context, settings);
+    stats.prose(text, sections);
+  };
+  const director = substitute ?? createDirector(context, settings, undefined, stats);
   // Save verification can outlive navigation. Only a new turn in the same
   // chat needs to wait for this write to commit or roll back.
   const savingChats = new Map();
@@ -1208,6 +1212,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
               !metadata(context().chat.at(-1)).turn?.op?.opening) engine.cancelSettlement();
           render();
         },
+        promptStats: stats.read,
         bookStatus: getPromptWorldbookStatus,
         refreshBook: () => coopAction({type:'refreshBook'}),
         profiles: () => hostSettings.connectionManager?.profiles ?? [],
@@ -1554,6 +1559,7 @@ export function mount({ context, director: substitute, connectionTest, loadModel
   for (const name of ['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED'])
     listen(name, index => {
       if (name === 'CHAT_CHANGED') {
+        stats.clear();
         recentSent = null;
         notifier.clear();
         const c = context(), key = owner(c);

@@ -298,8 +298,8 @@ export function genreTone(id, rule) {
   const preset = getGenre(id);
   return preset.id === 'custom' && string(rule) ? rule.trim() : preset.rule;
 }
-export function genreGuidance(id, rule) {
-  return getGenre(id).name + '：' + genreTone(id, rule) + '\n' + genrePrinciple + '\n' + chapterEnding;
+export function genreGuidance(id, rule, includeEnding = true) {
+  return getGenre(id).name + '：' + genreTone(id, rule) + '\n' + genrePrinciple + (includeEnding ? '\n' + chapterEnding : '');
 }
 export const CHECK_COLORS = {
   green: '松绿（默认）', blue: '海蓝', purple: '紫罗兰', rose: '玫红', amber: '琥珀棕', graphite: '石墨黑',
