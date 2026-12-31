@@ -27,7 +27,7 @@ export function hasEdgeCrossing({ nodes, edges }) {
   const bands = new Map();
   for (const edge of edges) {
     const from = nodes[edge.from], to = nodes[edge.to];
-    if (from.origin === 'wildcard' || to.origin === 'wildcard' || to.layer !== from.layer + 1)
+    if (from.origin === 'wildcard' || to.origin === 'wildcard' || to.origin === 'echo' || to.layer !== from.layer + 1)
       continue;
     if (!bands.has(from.layer)) bands.set(from.layer, []);
     const band = bands.get(from.layer);

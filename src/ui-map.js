@@ -868,6 +868,7 @@ export function createMap({ state, actions, settings, settingsView, settlementSt
     }
     if (n.unlockHint) box.append(el('small', null, '线索 · ' + n.unlockHint));
     if (n.type === 'ending' && n.status !== 'missed' && visibleEnding(b, n) &&
+        (n.origin !== 'echo' || b.currentNodeId === n.id) &&
         settings().achievementView === 'hints' && b.achievements?.items.some(i => i.end === n.id)) {
       const endRows = b.achievements.items.filter(i => i.end === n.id);
       const hintBox = el('section', 'ach-hint-box');

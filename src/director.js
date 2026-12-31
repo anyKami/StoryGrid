@@ -1,3 +1,5 @@
+import { backfillInstructions, collectRecent, echoChoices, memoryInstructions, selectEchoes } from './echoes.js';
+import { echoReview } from './echo-routes.js';
 import { activeFlags, prepareBoard, outgoing, openRoutes, readyEntry, reachable, visibleEnding, coopInProgress } from './board.js';
 import { generateChapterSkeleton, generateReplanSkeleton } from './mapgen.js';
 import { requestJSON, responsePreview, withDeadline } from './llm.js';
@@ -341,7 +343,7 @@ function replanCandidate(board) {
   const map = generateReplanSkeleton({
     startLayer: current.layer, startCol: current.col, startType: current.type,
     remainingLayers: Math.max(3, ends[0].layer - current.layer), width: board.maxPerLayer,
-    endings: ends.length, includeHidden: Boolean(gate),
+    endings: Math.min(4, ends.length), includeHidden: Boolean(gate),
   });
   if (gate) {
     const link = map.edges.find(e => e.conditionFlag);
@@ -383,14 +385,40 @@ function dialogueHistory({ chat, chatMetadata }) {
   return replay(chat, undefined, chatMetadata);
 }
 
-function recentDialogue(ctx, s, inChapter = false) {
-  const { sideFloors, activeSideStart } = dialogueHistory(ctx);
+function recentDialogue(ctx, s, inChapter = false, history = dialogueHistory(ctx)) {
+  const { sideFloors, activeSideStart } = history;
   const recent = ctx.chat.filter((m, i) => !m.is_system && typeof m.mes === 'string' &&
     (!sideFloors?.has(i) || (inChapter && sideFloors.get(i) === activeSideStart)))
     .slice(-Math.max(1, s.recent));
   const bodies = recent.map(m => m.is_user ? playerAction(m.mes) : m.mes);
   const lines = recent.map((m, i) => (m.name || (m.is_user ? '玩家' : '角色')) + '：' + bodies[i]);
-  return { lines, bodies, last: recent.at(-1) };
+  return { lines, bodies, recent, last: recent.at(-1) };
+}
+
+// Use exactly the same selection and truncation as storyContext. Never send
+// another copy of the lines or recover text outside the user's context budget.
+export function recentSources(ctx, s, snapshot, start = false) {
+  if (!s.recent) return [];
+  const { lines, bodies, recent } = recentDialogue(ctx, s, !start, snapshot);
+  const sources = [];
+  let remaining = s.chars, end = ctx.chat.length - 1;
+  for (let j = recent.length - 1; j >= 0 && remaining > 0; j--) {
+    const msg = recent[j], index = ctx.chat.lastIndexOf(msg, end);
+    end = index - 1;
+    const body = bodies[j].slice(-remaining);
+    remaining -= lines[j].length + 1;
+    if (snapshot.sideFloors.get(index) !== (start ? undefined : snapshot.activeSideStart ?? undefined)) continue;
+    const paired = msg.is_user && ctx.chat[index + 1];
+    if (msg.is_user && (!paired || paired.is_user || paired.is_system || paired !== recent[j + 1])) continue;
+    const replyIndex = msg.is_user ? index + 1 : index;
+    const reply = metadata(ctx.chat[replyIndex]);
+    const active = snapshot.echoes.processed.has(replyIndex);
+    const discarded = !active && (reply.ops?.some(o => ['turn','settle','coopIdle'].includes(o.kind)) ||
+      metadata(ctx.chat[replyIndex-1]).receipt?.op);
+    sources.push({msg, paired, by:msg.is_user ? 'player' : 'reply', body,
+      processed:discarded || snapshot.echoes.processed.get(index)});
+  }
+  return sources;
 }
 
 function planningContext(ctx, s, character, chapterIntent) {
@@ -828,7 +856,7 @@ export function createDirector(getContext, settings, request = requestJSON) {
         return { genre, title, summary: summary.trim(), continued: !reroll && index === 0 };
       });
     },
-    async start(options = {}, signal = new AbortController().signal) {
+    async start(options = {}, signal = new AbortController().signal, past) {
       useChapterLength(signal, options.targetLength);
       const s = operationSettings.get(signal) ?? settings();
       const name = options.mapApiConfig ?? s.mapApiConfig;
@@ -857,6 +885,11 @@ export function createDirector(getContext, settings, request = requestJSON) {
       });
       const guides = actGuides(actRanges(1, map.nodes[map.endingNodeIds[0]].layer + 1), genre, adultMode);
       const intent = chapterIntent(options);
+      const sources = !sideStory && past ? recentSources(getContext(), s, past.snapshot, true) : [];
+      const candidates = !sideStory && past ? selectEchoes(past.snapshot, [
+        options.theme, options.direction?.title, options.direction?.summary, options.chapterGoal, options.endingPreference,
+        ...sources.slice(0, 2).map(row => row.body.slice(-120)),
+      ].filter(Boolean).join(' '), null, getContext().chat.length) : [];
       const raw = copyModelObject(await ask(entries => [
         chapterInstructions({ genre, genreRule, adultMode, sideStory }, entries), flavorInstructions(genre, '开局骨架 choices'), writingInstructions(s.showFogTitles),
         ...(!sideStory && options.carryOver ? [
@@ -873,8 +906,10 @@ export function createDirector(getContext, settings, request = requestJSON) {
           JSON.stringify({ title: options.direction.title.trim(), summary: options.direction.summary.trim() }),
         ] : ['主题偏好：' + (options.theme || '自由推演')]),
         ...(coopSlots.length ? ['羁绊格只用骨架中的人物与简短主题，在开篇局势和世界锚点埋下相遇、同行或传信的契机，具体演出等到临近时再写。'] : []),
+        ...[echoChoices(candidates, true), sources.some(s => !s.processed) && backfillInstructions].filter(Boolean),
         '开局骨架：' + compactSkeleton(map),
       ].join('\n'), signal, formats, 'start', ['start_premise', 'node_script', 'node_actions', 'endings']));
+      if (sources.length) past.collect(collectRecent(raw.recollections, sources));
       cleanWriting(raw, true);
       check(object(raw.nodes), '开局 nodes 应为按编号填写的格子字典');
       const acts = writeActs(guides, raw.outline);
@@ -969,11 +1004,14 @@ export function createDirector(getContext, settings, request = requestJSON) {
         score && '输出 {coopAffinity:[{id,delta,reason}]}。',
         !score && '仅核对首轮，返回 {coopOpened:boolean}，不结算好感。',
         openingReview(opening),
+        memoryInstructions, echoReview(options?.memory),
         '玩家输入：' + input, '待结算的角色正文：' + text,
       ].filter(Boolean).join('\n'), signal, '只返回单个 JSON 对象。', 'settle', [], false);
       const result = !score ? { coopAffinity: [] } : answer.coopAffinity == null && roster.every(c => c.locked)
         ? {} : { coopAffinity: await resolveAffinity(answer, roster, instructions, input, text, signal) };
       if (opening) result.coopOpened = answer.coopOpened === true;
+      if (answer.memories) result.memories = answer.memories;
+      if (answer.echo) result.echo = answer.echo;
       return result;
     },
     async settleReply(board, replyText, signal = new AbortController().signal, coop, options) {
@@ -1049,6 +1087,8 @@ export function createDirector(getContext, settings, request = requestJSON) {
         reviewInstructions(board, { settle: true, forecast: options?.forecast }),
         instructions && instructions(roster, entries),
         openingReview(opening),
+        !options?.archiveConfirmed && memoryInstructions,
+        echoReview(options?.memory, board, options?.facts),
         (input || roster.length || inEvent) && '本轮玩家实际输入：' + input,
         inEvent && '在同一对象内附 coopEvent:{progressed:boolean,completed:boolean,summary?:{choice,result,change,openHooks:string[],resolvedHooks:string[]},boon?:string}。按当前轮计划核对已写正文。原地闲聊未演本拍则 progressed=false。完成归档时写出玩家选择、局部结果、人物变化、未解决与已回收的伏笔，并用非空 boon 记录一项已成立的羁绊成果。禁止代玩家确认关系。',
         inEvent && promptText(entries, 'sg_coop_boon'),
@@ -1076,9 +1116,11 @@ export function createDirector(getContext, settings, request = requestJSON) {
         cleaned.coopAffinity = await resolveAffinity(result, roster, instructions, input, text, signal,
           cleaned.arrival ? undefined : () => settleBoard(board, cleaned));
       if (opening) cleaned.coopOpened = coopOpened === true;
+      if (result.memories) cleaned.memories = result.memories;
+      if (result.echo) cleaned.echo = result.echo;
       return cleaned;
     },
-    async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop, experience, invitation) {
+    async decide(b, input, edge, refresh = false, signal = new AbortController().signal, reviewReply, fixedEnding, coop, experience, invitation, past) {
       useChapterLength(signal, b.targetLength);
       if (b.standaloneCoop || isFastRoute(b, edge)) return localDecision(b, input, edge, getContext().chat);
       input = playerAction(input);
@@ -1100,9 +1142,12 @@ export function createDirector(getContext, settings, request = requestJSON) {
         : b.endingNodeIds.some((id) => reachableNodes.has(id)));
       const allowedRoutes = performing ? ['stay'] : fixedEnding ? [fixedEnding.route] : refresh ? ['refresh'] : edge ? ['align'] : freeRoutes;
       const routeNames = allowedRoutes.join('、');
+      const sources = past ? recentSources(getContext(), settings(), past.snapshot) : [];
       const answer = await ask(
         (entries, _ctx, s) => [
           chapterInstructions(b, entries), planContext(b),
+          echoChoices(past?.candidates),
+          sources.some(row => !row.processed) && backfillInstructions,
           !performing && beatContext(b),
           !performing && !refresh && !fixedEnding && b.nodes[edge?.to]?.type !== 'ending' &&
             canRevisePlan(b, distantTargets(b)) && '仅 align、skip 或 wildcard 到普通格时：' + revisionInstructions,
@@ -1258,6 +1303,9 @@ export function createDirector(getContext, settings, request = requestJSON) {
           '裁判遗漏直连格子伏笔：' + children.filter(e => !r.details.some(d => d.id === e.to)).map(e => e.to).join('、'),
         );
       }
+      if (past?.candidates.length) r.echoPick = normalized.echoPick ?? null;
+      const earlier = collectRecent(normalized.recollections, sources);
+      if (earlier.length) r.recollections = earlier;
       return invitation ? { ...r, coopPlan: normalized.coopPlan ?? null } : r;
     },
   };

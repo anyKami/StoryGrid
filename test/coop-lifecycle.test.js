@@ -2814,3 +2814,55 @@ for(const mode of ['auto','always']) test('发前已有计划但正文中断，�
   assert.deepEqual(h.state().board,before);
   assert.deepEqual(h.state().coop.pendingQueue,[id]);
 });
+
+for (const score of [true,false]) test('章间回响只复用已启用的好感结算，忽略机会不计进展 · '+score,async t=>{
+  const calls=[];
+  const director=createDirector(()=>h.ctx,()=>h.ctx.extensionSettings.storyGrid,async (_c,_s,p)=>{
+    calls.push(p);
+    return {coopAffinity:[],memories:[{by:'player',quote:'把蓝围巾留给你',fact:'把蓝围巾给菲碧保管',tone:'托付',knows:['菲碧'],topics:['围巾']}]};
+  });
+  const h=setup(t,director);
+  await h.add('菲碧',2);
+  h.ctx.extensionSettings.storyGrid.coopIdleSettlement=true;
+  await deliverTurn(h,'菲碧，把蓝围巾留给你。','她把围巾放进柜子。');
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/memories/);
+  assert.equal(h.state().echoes.records.size,1);
+  h.ctx.extensionSettings.storyGrid.coopIdleSettlement=score;
+  let prompt;
+  h.ctx.setExtensionPrompt=(_,text)=>{if(text)prompt=text;};
+  await deliverTurn(h,'菲碧，围巾呢？','她转身看向窗外。');
+  assert.match(prompt,/把蓝围巾留给你/);
+  assert.equal(calls.length,score?2:1);
+  if(score) assert.match(calls[1],/核对本楼回响/);
+  const items=[...h.state().echoes.records.values()];
+  assert.equal(items.length,1);
+  assert.equal(items[0].last,undefined);
+});
+
+test('旧版 Coop 历阶摘要与结算小结合并，不把胶囊设想当原话，修正后只用新摘要', async t=>{
+  const h=setup(t,{prepareCoopCapsule:async()=>capsule(),settleIdle:async()=>({coopOpened:true}),
+    decide:async()=>verdict('stay'),settleReply:async()=>result});
+  const id=await h.add('菲碧');
+  h.ctx.extensionSettings.storyGrid.coopTrigger='manual';
+  await triggerEvent(h,id);
+  await deliverTurn(h,'走吧。',opening);
+  const msg=await deliverTurn(h,'我来修灯芯。','灯亮了。');
+  const ops=structuredClone(metadata(msg).ops);
+  const saved=ops.find(op=>op.kind==='settle');
+  delete saved.result.memories;
+  writeMetadata(msg,{ops});
+  const records=()=>[...h.state().echoes.records.values()];
+  assert.equal(records().length,1);
+  const first=records()[0];
+  assert.deepEqual(first.knows,['菲碧']);
+  assert.match(first.fact,/重新通航/);
+  assert.match(first.fact,/共同打捞/);
+  assert.doesNotMatch(first.fact,/询问安排|完成交接|同行凭据/);
+  assert.equal(first.quote,undefined);
+  await h.app.manual('coop',{type:'correct',id,rank:1,summary:{summary:'港口恢复照明',choice:'修灯',
+    result:'灯亮了',change:'更加信任',openThreads:[],resolvedThreads:[]}});
+  assert.equal(records().length,1);
+  assert.match(records()[0].fact,/港口恢复照明/);
+  assert.doesNotMatch(records()[0].fact,/重新通航/);
+});

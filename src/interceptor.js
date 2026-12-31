@@ -1,4 +1,5 @@
 import { append, beforeTurn, cacheSettlement, metadata, replySource, operationId, replay, rollbackOperation, sameSettlementText, selectReplyBody, usableReply, unsettledTurn, settlementBase, tailAllowsSettlement, writeMetadata } from './state.js';
+import { echoPrompt, selectEchoes } from './echoes.js';
 import { findEarned, hasAchievementPayload } from './achievements.js';
 import { playerAction, samePlayerAction } from './director.js';
 import { readProsePreferences } from './prompt-worldbook.js';
@@ -219,18 +220,24 @@ export function createEngine({
     selection.locked = relatedDraft(selection.actionPrompt, text, selection.destination);
     return selection.locked !== wasLocked;
   }
+  function restoredPrompt(entry, snapshot) {
+    const prompt = readPromptSnapshot(entry);
+    if (entry?.echoStart == null) return prompt;
+    const item = snapshot.echoes.records.get(entry.op?.echoId ?? entry.echoId);
+    return [prompt.slice(0, entry.echoStart), echoPrompt(item)].filter(Boolean).join('\n');
+  }
   function restore(chat, ctx) {
     const i = lastUser(chat),
       user = chat[i],
       tail = chat.at(-1);
     const receipt = metadata(user).receipt;
     const selected = tail && !tail.is_user && metadata(tail).turn;
-    const base = replayContext(ctx, i).revision;
+    const snapshot = replayContext(ctx, i), base = snapshot.revision;
     const entry =
       (selected?.base === base && samePlayerAction(selected.input, user?.mes) ? selected : null) ||
       (receipt?.base === base && samePlayerAction(receipt.input, user?.mes) ? receipt : null);
     pending = entry ? { entry, user, chatId: chatKey(ctx) } : null;
-    inject(readPromptSnapshot(entry));
+    inject(restoredPrompt(entry, snapshot));
   }
   function captureContinuation(ctx) {
     const index = ctx.chat.length - 1, reply = ctx.chat[index];
@@ -318,7 +325,11 @@ export function createEngine({
     const mode = coopTrigger(settings());
     const scheduled = scheduledEvent(snapshot, settings());
     const candidates = openingCandidates(snapshot, settings());
-    if (idle && !scheduled && !candidates.length) {
+    const lastMain = idle && snapshot.echoes.records.size && chat.findLast((m,i) =>
+      !m.is_system && !m.is_user && !snapshot.sideFloors.has(i));
+    const currentScene = idle ? { recap:lastMain?.mes?.slice(-180) } : board.nodes[board.currentNodeId];
+    const past = selectEchoes(snapshot, playerAction(user.mes), currentScene, chat.length);
+    if (idle && !scheduled && !candidates.length && !past.length) {
       pending = null;
       inject('');
       return;
@@ -329,7 +340,7 @@ export function createEngine({
     if (existing?.base === revision && samePlayerAction(existing.input, input) &&
         (!existing.coopMode || (existing.coopMode === mode && existing.rosterRevision === snapshot.rosterRevision))) {
       pending = { entry: existing, user, chatId };
-      inject(readPromptSnapshot(existing));
+      inject(restoredPrompt(existing, snapshot));
       return;
     }
     if (inflight?.user === user && inflight.base === revision && samePlayerAction(inflight.input, input))
@@ -351,28 +362,29 @@ export function createEngine({
     pending = null;
     inject('');
     async function judge() {
-      let op = null, prompt = '', opening;
+      let op = null, prompt = '', opening, memory, echoStart;
       const destination = board?.nodes[edge?.to];
       const invitation = candidates.length && !['ending', 'coop'].includes(destination?.type)
         ? { ...openingOptions(snapshot, settings()), candidates } : null;
       while (current()) {
         try {
-          let next, decision, coopPlan;
+          let next, decision, coopPlan, echoPick, recollections;
           if (!idle) {
             const local = board.opening ? { decision: {
               route: 'stay', audit: { stage: true, goal: true, bottleneck: true },
               flags: [], details: [], choices: [],
             } } : !experience && judgeMode(settings()) === 'smart' && director.settleReply && director.localTurn?.(board, input, edge);
             const judged = local?.decision ?? await director.decide(board, input, edge, false, signal,
-              undefined, undefined, snapshot.coop, experience, invitation);
-            ({ coopPlan, ...decision } = judged);
+              undefined, undefined, snapshot.coop, experience, invitation, {snapshot, candidates:past});
+            ({ coopPlan, echoPick, recollections, ...decision } = judged);
             if (experience) decision.usedAchievementId = experience.id;
             const deferExits = local?.deferExits === true;
             next = transition(board, decision, { deferExits });
             if (!current()) return;
             if (decision.route === 'replan' && !await confirmReplan(decision.recap, signal))
               return { cancelled: true, user, input };
-            op = { kind: 'turn', id: uid(), base: revision, decision, ...(deferExits && { deferExits }) };
+            op = { kind: 'turn', id: uid(), base: revision, decision, ...(deferExits && { deferExits }),
+              ...(recollections?.length && {recollections}) };
           }
           if (!current()) return;
           const scene = next?.nodes[next.currentNodeId];
@@ -405,6 +417,14 @@ export function createEngine({
             prompt = [prompt, firstRoundPrompt(opening.slot, preferences, idle)].filter(Boolean).join('\n');
             if (op) op.opening = opening;
           } else opening = null;
+          memory = idle ? past[0] : echoPick === undefined
+            ? selectEchoes(snapshot, playerAction(input), scene, chat.length)[0]
+            : Number.isInteger(echoPick) ? past[echoPick - 1] : undefined;
+          if (memory) {
+            echoStart = prompt.length;
+            prompt = [prompt, echoPrompt(memory)].filter(Boolean).join('\n');
+            if (op) op.echoId = memory.id;
+          }
           break;
         } catch (error) {
           op = null;
@@ -414,7 +434,8 @@ export function createEngine({
       }
       if (!current()) return;
       const entry = { base: revision, input, prompt, op, promptFieldsClean: true,
-        ...(idle && { idle: true, ...(opening && { opening }) }),
+        ...(memory && {echoStart}),
+        ...(idle && { idle: true, ...(opening && { opening }), ...(memory && {echoId:memory.id}) }),
         ...((invitation || scheduled) && { coopMode: mode, rosterRevision: snapshot.rosterRevision }) };
       writeMetadata(user, { receipt: entry });
       pending = { entry, user, chatId };
@@ -486,7 +507,7 @@ export function createEngine({
         if (!resolved || !current()) return;
         const { archived, record } = resolved;
         const op = { kind: 'settle', id: uid(), base, text, ...record };
-        const critical = !!op.event || reachesCoopThreshold(coop, op.result.coopAffinity) ||
+        const critical = !!op.event || !!op.result.echo?.exit || reachesCoopThreshold(coop, op.result.coopAffinity) ||
           archived || op.revisedDecision?.outcome || (board.outcome?.score?.pending && Boolean(op.result.achievements?.core));
         const verify = shouldVerifySave(settings().saveVerification, critical,
           mandatory || op.result.flags?.length || op.result.resolvedFlagIds?.length ||

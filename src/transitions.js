@@ -1,3 +1,4 @@
+import { offerEchoExit } from './echo-routes.js';
 import { reviseBeats, settleBeats } from './story-beats.js';
 import {
   MAX_NODES_PER_LAYER,
@@ -536,7 +537,7 @@ export function eventFacts(result) {
   const { resolvedFlagIds, ...facts } = result;
   return { ...facts, flags: [] };
 }
-export function settleBoard(before, result, floor = 0, { corePatch = false, fromHistory = false } = {}) {
+export function settleBoard(before, result, floor = 0, { corePatch = false, fromHistory = false, echo, facts } = {}) {
   check(['active', 'completed'].includes(before?.status), '没有可结算的副本');
   const r = cleanSettlement(before.standaloneCoop ? eventFacts(result) : result);
   const b = structuredClone(before);
@@ -581,6 +582,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false, from
   current.recap = r.recap;
   settleCoop(b, current, r);
   applyAchievements(b, r.achievements, floor, { settlement: true, eligible: new Set(visibleItems(before).map(i => i.id)) });
+  if (echo?.exit) offerEchoExit(b, echo, facts, floor);
   return b;
 }
 export function transition(before, decision, { fromHistory = false, deferExits = false, floor = 0, preTurn = false } = {}) {

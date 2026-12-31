@@ -1,9 +1,11 @@
+import { collectMemories } from './echoes.js';
+import { verifyEcho } from './echo-routes.js';
 import { canOpenHere, playedOpening } from './coop-opening.js';
 import { earned, hasCoreRuling } from './achievements.js';
 import { outgoing, readyEntry, routes } from './board.js';
 import { applyAffinity } from './coop-model.js';
 import { check, OUTCOMES, string } from './types.js';
-import { previousAffinityContext, samePlayerAction } from './director.js';
+import { playerAction, previousAffinityContext, samePlayerAction } from './director.js';
 import { beforeTurn, metadata, replay, stripIllustrations } from './state.js';
 import { eventFacts, settleBoard, transition } from './transitions.js';
 
@@ -105,7 +107,8 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   // previous swipe's verdict may mention retired IDs, or omit a new role.
   const opening = !effectiveSkipAffinity && turn?.opening;
   const oldKey = settlementKey(snapshot, board, chat);
-  const key = opening ? JSON.stringify([oldKey, opening.slot.capsuleId]) : oldKey;
+  const memory = !corePatch && snapshot.echoes.records.get(turn?.echoId);
+  const key = opening || memory ? JSON.stringify([oldKey, opening?.slot.capsuleId, memory?.id]) : oldKey;
   if (cache && ((cache.settlementKey ?? null) !== key ||
       cache.result?.coopAffinity?.some(row => !Object.hasOwn(snapshot.coop.characters, row.id)))) cache = null;
   const reviewed = turn && (turn.reviewed || (receipt?.op === null && receipt.base === turn.base &&
@@ -154,22 +157,29 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   const player = expected === undefined || samePlayerAction(expected, user?.mes) ? user : null;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
     playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, ...(opening && { opening: opening.slot }),
+    ...(memory && { memory, facts:snapshot.echoes.facts }),
     ...(movement && { movement }), ...(forecast && { forecast }),
     ...(effectiveSkipAffinity && { skipAffinity: true }),
     ...(snapshot.cooldownIds && { cooldownIds: snapshot.cooldownIds }), ...(archiveConfirmed && { archiveConfirmed }),
   });
-  const { coopOpened, arrival, endingReview, ...facts } = raw;
+  const { coopOpened, arrival, endingReview, echo:proposed, memories, ...facts } = raw;
   if (movement) revisedDecision = correctArrival(movement, arrival, text, facts);
   if (forecast) revisedDecision = correctEnding(turn.decision, endingReview, facts);
   if (original && revisedDecision) {
     board = transition(original, revisedDecision, { floor: index + 1, deferExits: revisedDecision.deferExits === true });
   }
   if (effectiveSkipAffinity) delete facts.coopAffinity;
+  if (!corePatch) {
+    facts.memories = collectMemories(memories, playerAction(player?.mes ?? ''), stripIllustrations(text));
+    const echo = cache ? proposed : verifyEcho(proposed, memory, board, snapshot.echoes.facts, stripIllustrations(text));
+    if (echo && memory && echo.id === memory.id) facts.echo = { ...echo };
+  }
   const result = corePatch
     ? { recap: facts.recap, flags: [], ...(facts.achievements && { achievements: facts.achievements }) }
     : withPlayerResponse(facts, board, player, revisedDecision ? {decision:revisedDecision} : turn);
   const ready = effectiveSkipAffinity ? snapshot.coop : applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
-  const settled = settleBoard(board, result, index + 1, { corePatch });
+  const settled = settleBoard(board, result, index + 1, { corePatch, echo:result.echo, facts:snapshot.echoes.facts });
+  if (result.echo?.exit && settled.edges.length === board.edges.length) delete result.echo.exit;
   const archived = !corePatch && board.nodes[board.currentNodeId].coop?.status === 'active' &&
     settled.nodes[settled.currentNodeId].coop?.status === 'completed';
   const record = { result, settlementKey: key, ...(revisedDecision && { revisedDecision }) };

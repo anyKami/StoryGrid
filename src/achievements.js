@@ -159,6 +159,23 @@ function awardUpdates(book, items, updates, stamp, endingId, allowFinalAction) {
   return { finalPoints, finalCore, updatedEnding };
 }
 
+// Only the new ending can receive catch-up credit. Keep the original floor
+// and node so an earlier rescue cannot become the final action of the trip.
+export function addEndingGoals(book, items, goals, facts, current) {
+  book.items.push(...items);
+  const credited = [];
+  for (const [i, goal] of goals.entries()) {
+    const source = goal.source === 'now' ? current : facts.get(goal.source);
+    if (!i || !source || !goal.quote) continue;
+    const proof = factKey(goal.quote);
+    if (!proof || credited.some(key => key.includes(proof) || proof.includes(key))) continue;
+    if (goal.source !== 'now' && !source.recap.includes(goal.quote) && !source.text?.includes(goal.quote)) continue;
+    const {floor,layer,node} = source;
+    awardUpdates(book, items, [{id:items[i].id, level:goal.level, reason:goal.quote}], {floor,layer,node});
+    credited.push(proof);
+  }
+}
+
 // Update a freshly cloned board. Replay supplies the one-based message number.
 export function applyAchievements(board, raw, floor, { settlement = false, eligible, route, usedAchievementId, preTurn = false } = {}) {
   const book = board.achievements;

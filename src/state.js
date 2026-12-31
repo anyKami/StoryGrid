@@ -1,3 +1,4 @@
+import { echoHistory } from './echo-history.js';
 import { editAct } from './chapter-plan.js';
 import { reviseBeats } from './story-beats.js';
 import { prepareBoard } from './board.js';
@@ -437,6 +438,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   // Classify the message before applying its operations. The opening anchor
   // belongs to the preceding scene, the closing reply to the side story.
   const sideFloors = new Map();
+  const history = echoHistory(chat, sideFloors, settlementBody);
   let chapterStart = null;
   const appliedRoster = new Set(), skippedIdle = new Set();
   const changedIdleAffinity = new Set(), releasedInvitations = new Set();
@@ -482,6 +484,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
   const end = !chat.length && roster.size ? 0 : Math.min(chat.length - 1, until);
   for (let i = 0; i <= end; i++) {
     if (board?.sideStory && board.status === 'active') sideFloors.set(i, chapterStart);
+    history.select(sideFloors.get(i));
     const msg = chat[i] ?? {};
     const stored = metadata(msg).ops ?? [];
     // Count only usable replies on this branch, never player inputs or placeholders.
@@ -558,6 +561,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         // Older saves may contain multiple chained settlements for the same
         // normalized body. Keep their revision chain, count the activity once.
         if (!matchedIdle && !op.triggerOnly) coop = historyAffinity(op.affinity, i + 1);
+        if (!matchedIdle) history.remember(op, i, null, op, history.data.records.has(op.echo?.id) && op.echo);
         matchedIdle = true;
         idleStale = null;
       } else if (op.kind === 'coopStart') {
@@ -569,6 +573,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (!releasedInvitations.has(op.control.nodeId)) {
             const next = applyCoopControl(board, op.control, { fromHistory: true });
             coop = archiveCoop(coop, board, next, i + 1, op.control.reason);
+            history.archive(coop, board.nodes[board.currentNodeId].coop?.characterId, i + 1);
             board = next;
           }
         } else {
@@ -579,6 +584,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           rosterRevision = op.id;
           if (suspended) suspended.board = updateRoster(suspended.board, coop, op).board;
           ({ board, coop } = updateRoster(board, coop, op));
+          history.edited(op.action, coop);
           if (suspended && !board.nodes[board.currentNodeId].coop) {
             ({ board, lastReview, completedAt } = suspended);
             suspended = null;
@@ -599,7 +605,9 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         const snapshot = op.board;
         board = prepareBoard(object(snapshot) && !Object.hasOwn(snapshot, 'genre')
           ? { ...snapshot, genre: 'adventure' } : snapshot);
+        history.enter(board.sideStory ? chapterStart : undefined);
         if (!board.sideStory) {
+          history.earlier(op, i);
           const { genre, genreRule, adultMode, sideStory } = board;
           lastMainGenre = { genre, genreRule, adultMode, sideStory };
         }
@@ -628,7 +636,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
         if (op.kind === 'undo') {
           if (!moves.length) continue;
           const previous = moves.pop();
-          redos.push({ previous, boardRevision, board, lastReview, completedAt, coop, affinityHistory });
+          const removed = board.endedEarly ? [] : history.undo(previous.echoMark);
+          redos.push({ previous, boardRevision, board, lastReview, completedAt, coop, affinityHistory, removed });
           // Undoing a manual close keeps affinity earned during the interlude.
           if (!board.endedEarly) ({ coop, affinityHistory } = previous);
           ({ board, lastReview, completedAt } = previous);
@@ -636,6 +645,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
           if (!redos.length) continue;
           const restored = redos.pop();
           moves.push(restored.previous);
+          history.redo(restored.removed);
           ({ boardRevision, board, lastReview, completedAt, coop, affinityHistory } = restored);
         } else if (op.kind === 'outline') {
           // Rejudging an edited reply may have passed or replaced this act.
@@ -647,7 +657,7 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
               board.chapterPlan?.acts.some(a => a.from === op.from)) board = editAct(board, op.from, op.goal);
         } else if (op.kind === 'finish') {
           if (board.status !== 'active') continue;
-          moves.push({ board, lastReview, completedAt, coop, affinityHistory });
+          moves.push({ board, lastReview, completedAt, coop, affinityHistory, echoMark:history.mark });
           board = finishChapter(board);
           completedAt = i;
         } else if (op.kind === 'turn') {
@@ -657,11 +667,17 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             (s.revisedDecision || op.reviewText !== undefined) && matchesText(s));
           if (settlement?.revisedDecision) revisedBase = op.id;
           const decision = settlement?.revisedDecision ?? op.decision;
+          // A source edit can retract the very exit used by this later move.
+          if (decision.target?.startsWith('echo_') && !board.nodes[decision.target]) {
+            staleSettlement = { index:i, base:revision };
+            continue;
+          }
           const next = transition(board, decision, {
             fromHistory: true, floor: i + 1, deferExits: settlement?.revisedDecision ? decision.deferExits === true : op.deferExits === true,
           });
           if (board.currentNodeId !== next.currentNodeId || decision.route === 'replan')
-            moves.push({ board, lastReview, completedAt, coop, affinityHistory });
+            moves.push({ board, lastReview, completedAt, coop, affinityHistory, echoMark:history.mark });
+          history.turn(op, i);
           if (board.status !== 'completed' && next.status === 'completed') completedAt = i;
           if (decision.route !== 'refresh') {
             if (!board.sideStory) trackAffinity(i + 1, op.id, undefined, undefined, op.postDisabled);
@@ -697,10 +713,13 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
             }
             continue;
           }
-          const next = settleBoard(board, op.result, i + 1, { fromHistory: true });
+          const echo = history.data.records.has(op.result.echo?.id) && op.result.echo;
+          const next = settleBoard(board, op.result, i + 1, { fromHistory:true, echo, facts:history.data.facts });
+          history.remember(op, i, board, op.result, echo);
           if (!board.sideStory) {
             coop = historyAffinity(op.result.coopAffinity, i + 1, op.base);
             coop = archiveCoop(coop, board, next, i + 1);
+            history.archive(coop, board.nodes[board.currentNodeId].coop?.characterId, i + 1, op);
           }
           board = next;
           staleSettlement = null;
@@ -741,7 +760,8 @@ export function replay(chat, until = chat.length - 1, chatMetadata, selectedBase
     }
   }
   const activeSideStart = board?.sideStory && board.status === 'active' ? chapterStart : null;
-  return { board, revision, rosterRevision, replayWarning, lastReview, completedAt, staleSettlement, canUndo: !suspended && !!moves.length,
+  history.select(activeSideStart ?? undefined);
+  return { board, revision, rosterRevision, replayWarning, echoes:history.data, lastReview, completedAt, staleSettlement, canUndo: !suspended && !!moves.length,
     canRedo: !!redos.length, redoFinish: !!redos.at(-1)?.board.endedEarly,
     sideFloors, activeSideStart,
     ...(invitation?.event && invitation.base === revision && { scheduledCoop: invitation.event }),

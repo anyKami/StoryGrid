@@ -6,6 +6,8 @@ import { createDirector, playerAction, samePlayerAction } from './src/director.j
 import { createEngine, hasCompletedReply, sameRoute } from './src/interceptor.js';
 import { watchReplyEdits } from './src/reply-edit.js';
 import { append, settlementBase, settlementBody, replySource, selectReplyBody, tailAllowsSettlement, cacheSettlement, metadata, operationId, replay, resettlementReply, unsettledReply, unsettledTurn, rollbackOperation, sameSettlementText, usableReply, writeMetadata } from './src/state.js';
+import { collectMemories } from './src/echoes.js';
+import { verifyEcho } from './src/echo-routes.js';
 import { settleText } from './src/settlement.js';
 import { buildPrompt } from './src/prompt.js';
 import { transition } from './src/transitions.js';
@@ -912,17 +914,26 @@ export function mount({ context, director: substitute, connectionTest, loadModel
         if (capsuleController === controller) { capsuleController = null; render(); }
         options?.progress?.('正在生成本章棋盘…');
         const startOptions = mode === 'map' ? options : { ...options, coopIds: [], coopSlots: [] };
-        op.board = await director.start(coopSlots.length ? {...startOptions,coopSlots} : startOptions, controller.signal);
+        op.board = await director.start(coopSlots.length ? {...startOptions,coopSlots} : startOptions, controller.signal, {
+          snapshot, collect(rows) { if (rows.length) op.recollections = rows; },
+        });
       }
       if (idle) {
         check(board?.status !== 'active' && Object.keys(snapshot.coop.characters).length, '没有可结算的章间正文');
         op.text = replySource(anchor);
+        const receipt = metadata(user).receipt;
+        const memory = receipt?.idle && receipt.base === revision && samePlayerAction(receipt.input, userText) &&
+          snapshot.echoes.records.get(receipt.echoId);
         const result = skipAffinity && !opening ? { coopAffinity: [] } :
           await director.settleIdle(snapshot.coop, op.text, controller.signal, {
             playerInput: userText ?? '', sideFloors: snapshot.sideFloors, skipAffinity,
+            ...(memory && {memory}),
             ...(opening && { opening: opening.slot }),
           });
         confirmCurrent();
+        op.memories = collectMemories(result.memories, playerAction(userText ?? ''), op.text);
+        const echo = verifyEcho(result.echo, memory, null, null, op.text);
+        if (echo) op.echo = echo;
         op.affinity = skipAffinity ? [] : result.coopAffinity;
         check(Array.isArray(op.affinity) || (op.affinity === undefined &&
           Object.values(snapshot.coop.characters).every(c => c.locked)), '缺少好感结算');

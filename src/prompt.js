@@ -87,6 +87,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route, opening =
     .map((e) => b.nodes[e.to])
     .filter((n) => n.hydrated && visibleEnding(b, n));
   const hooks = [...new Map(next.map((n) => [n.id, n])).values()].map((n) =>
+    n.origin === 'echo' ? '出现了新的机会，保留玩家的选择，不预告结果。' :
     n.type === 'mystery' && !n.revealed
       ? '未知方向：仅暗示附近有异样，保留悬念。'
       : inertModelText(n.title) + '：' + inertModelText(n.foreshadowHook),
@@ -153,7 +154,7 @@ export function buildPrompt(b, settings = {}, preferences = {}, route, opening =
     !b.pendingRoutes && !coopInProgress(n) && !hooks.length && '本楼收束，无需铺新路线。',
     ...(b.status === 'active' && !b.standaloneCoop ? [
       '【本章可能的结局】',
-      ends.map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
+      ends.filter(n => n.origin !== 'echo').map((n) => inertModelText(n.title)).join(' / ') || '本章结局仍未揭晓。',
     ] : []),
   ]
     .filter(Boolean)

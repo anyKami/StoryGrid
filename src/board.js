@@ -85,7 +85,7 @@ export function nodeSchema(n) {
   else check(!('coop' in n), '只有羁绊格可以包含羁绊元数据');
   if (n.hiddenEnding) check(n.type === 'ending', '只有终点可以隐藏');
   if ('origin' in n)
-    check(['planned', 'wildcard', 'replanned'].includes(n.origin), '无效的格子来源');
+    check(['planned', 'wildcard', 'replanned'].includes(n.origin) || (n.origin === 'echo' && n.type === 'ending'), '无效的格子来源');
 }
 export function edgeSchema(e) {
   fields(e, ['id', 'from', 'to', 'flavor', 'actionTitle', 'actionPrompt'], edgeOptional);
@@ -171,7 +171,7 @@ function structure(b) {
       starts[0].type === 'story' &&
       starts[0].col === Math.floor((b.maxPerLayer - 1) / 2) &&
       ends.length >= 2 &&
-      ends.length <= 4,
+      (ends.length <= 4 || (ends.length === 5 && ends.some(n => n.origin === 'echo'))),
     '起点或终点数量无效',
   );
   check(ends.some(n => !n.hiddenEnding), '棋盘需要至少一个公开终点');
@@ -288,6 +288,7 @@ export function prepareBoard(input) {
   flags(raw.flags);
   const b = raw;
   validateBoardGraph(b);
+  check(b.endingNodeIds.length <= 4 && !Object.values(b.nodes).some(n => n.origin === 'echo'), '开局起点或终点数量无效');
   const layers = Math.max(...Object.values(b.nodes).map(n => n.layer)) + 1;
   check(layers >= 4 && layers <= 20, '开局层数必须为 4–20');
   if (b.chapterPlan !== undefined) {
