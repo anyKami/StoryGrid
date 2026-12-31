@@ -30,7 +30,7 @@ export function firstRoundPrompt(slot, preferences, idle = false) {
   const { capsule, characterName, targetRank, totalTurns } = slot;
   return [
     '【本楼羁绊首轮 · ' + inertModelText(characterName) + ' · Rank ' + targetRank + ' · 1/' + totalTurns + '】',
-    '把互动融入对玩家行动的回应，借眼前物件或对白引出，别在结尾另接一段。',
+    '优先回应玩家行动和紧迫局势，能同场发生才借眼前物件或对白引出互动，别在结尾另接一段。',
     idle && '不输出标题、系统术语或轮次。',
     '本次企划：' + inertModelText(capsule.title) + '。' + inertModelText(capsule.promptDirection),
     '互动形式：' + inertModelText(capsule.form) + '。争点：' + inertModelText(capsule.coreIssue) + '。人物变化：' + inertModelText(capsule.growthGoal),

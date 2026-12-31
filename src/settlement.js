@@ -155,9 +155,11 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   }
   const expected = info.turn?.input ?? receipt?.input;
   const player = expected === undefined || samePlayerAction(expected, user?.mes) ? user : null;
+  // Only this request's in-memory diagnostics receive the local ruling.
+  const review = memory && !cache ? {} : undefined;
   const raw = cache ? cache.result : await director.settleReply(board, text, signal, snapshot.coop, {
     playerInput: player?.mes ?? '', sideFloors: snapshot.sideFloors, ...(opening && { opening: opening.slot }),
-    ...(memory && { memory, facts:snapshot.echoes.facts }),
+    ...(memory && { memory, facts:snapshot.echoes.facts, review }),
     ...(movement && { movement }), ...(forecast && { forecast }),
     ...(effectiveSkipAffinity && { skipAffinity: true }),
     ...(snapshot.cooldownIds && { cooldownIds: snapshot.cooldownIds }), ...(archiveConfirmed && { archiveConfirmed }),
@@ -171,14 +173,14 @@ export async function settleText({ chat, chatMetadata, index, user, board, base,
   if (effectiveSkipAffinity) delete facts.coopAffinity;
   if (!corePatch) {
     facts.memories = collectMemories(memories, playerAction(player?.mes ?? ''), stripIllustrations(text));
-    const echo = cache ? proposed : verifyEcho(proposed, memory, board, snapshot.echoes.facts, stripIllustrations(text));
+    const echo = cache ? proposed : verifyEcho(proposed, memory, board, snapshot.echoes.facts, stripIllustrations(text), review);
     if (echo && memory && echo.id === memory.id) facts.echo = { ...echo };
   }
   const result = corePatch
     ? { recap: facts.recap, flags: [], ...(facts.achievements && { achievements: facts.achievements }) }
     : withPlayerResponse(facts, board, player, revisedDecision ? {decision:revisedDecision} : turn);
   const ready = effectiveSkipAffinity ? snapshot.coop : applyAffinity(snapshot.coop, result.coopAffinity, index + 1);
-  const settled = settleBoard(board, result, index + 1, { corePatch, echo:result.echo, facts:snapshot.echoes.facts });
+  const settled = settleBoard(board, result, index + 1, { corePatch, echo:result.echo, facts:snapshot.echoes.facts, review });
   if (result.echo?.exit && settled.edges.length === board.edges.length) delete result.echo.exit;
   const archived = !corePatch && board.nodes[board.currentNodeId].coop?.status === 'active' &&
     settled.nodes[settled.currentNodeId].coop?.status === 'completed';

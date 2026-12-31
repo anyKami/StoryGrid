@@ -54,8 +54,9 @@ export function createPromptStats() {
       for (const [key, value] of Object.entries(sections)) part(key, value);
       add('prose', '正文注入', text.length, sizes);
     },
-    judge(phase, total, { sizes, fields }) {
-      const row = add(phase, names[phase], total, sizes);
+    judge(phase, total, { sizes, fields }, label, review) {
+      const row = add(label ? 'repair' : phase, label ?? names[phase], total, sizes);
+      if (review) row.review = review;
       row.status = '等待返回';
       return answer => {
         const raw = answer?.decision ?? answer?.settlement ?? answer;

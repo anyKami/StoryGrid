@@ -183,7 +183,7 @@ function promptStatsPanel(read) {
     const rows = read();
     list.replaceChildren();
     if (!rows.length) list.append(el('p', null, '本次聊天还没有记录。'));
-    for (const { time, label, total, sizes, skipped, fields, status } of rows) {
+    for (const { time, label, total, sizes, skipped, fields, status, review } of rows) {
       const row = el('details', 'prompt-record');
       row.append(el('summary', null, time + ' · ' + label + ' · ' + total.toLocaleString() + ' 字符'));
       for (const [name, size] of Object.entries(sizes).sort((a, b) => b[1] - a[1])) {
@@ -201,6 +201,7 @@ function promptStatsPanel(read) {
         const keys = Object.keys(fields).filter(key => fields[key] === state);
         row.append(el('small', null, state + '　' + keys.join('、')));
       }
+      if (review?.exit) row.append(el('small', null, '回响出口未采纳　' + review.exit));
       list.append(row);
     }
   });

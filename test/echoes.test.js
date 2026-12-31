@@ -4,6 +4,9 @@ import { createDirector, recentSources } from '../src/director.js';
 import { createEngine } from '../src/interceptor.js';
 import { append, metadata, replay, selectReplyBody } from '../src/state.js';
 import { collectMemories, collectRecent, echoChoices, echoPrompt, echoSummary, selectEchoes } from '../src/echoes.js';
+import { installDOM } from './dom-fixture.js';
+import { renderSettings } from '../src/ui-settings.js';
+import { createPromptStats } from '../src/prompt-stats.js';
 import { verifyEcho } from '../src/echo-routes.js';
 import { makeBook } from '../src/achievements.js';
 import { DEFAULTS } from '../src/types.js';
@@ -307,14 +310,14 @@ test('中段可选支路只接回现有普通下游，不穿过隐藏锁，不�
   assert.equal(verifyEcho(q,{...promise,id:'p'},board,new Map(),ship).exit,undefined);
 });
 
-function game(chat, mode='smart', reply) {
+function game(chat, mode='smart', reply, stats, config={}) {
   const ctx={chat,chatId:'echo-tests'};
-  const settings=()=>({...DEFAULTS,judgeMode:mode});
+  const settings=()=>({...DEFAULTS,judgeMode:mode,...config});
   const calls=[], errors=[];
   let prompt='';
   const director=createDirector(()=>ctx,settings,async (_ctx,_settings,p)=>{
     calls.push(p); return reply(p,calls.length);
-  });
+  },stats);
   const engine=createEngine({context:()=>ctx,settings,director,inject:p=>{prompt=p;},
     save:async()=>true,changed(){},onError:e=>{throw e;},onSettlementError:e=>errors.push(e.message)});
   async function send(input) {
@@ -589,4 +592,151 @@ test('新增可选出口与现有行动重复时保留原图；新成就不可�
   assert.equal(b.endingNodeIds[4],'echo_0_6_4');
   assert.deepEqual(scores(b),[0,30,30]);
   assert.equal(b.achievements.items.find(i=>i.id==='end2.1').level,1);
+});
+
+test('同一个灯号不能兼作回响与现实条件，标点、截短和交叉摘录都不能开路', async () => {
+  const text = '码头上菲碧让灯闪了三下。';
+  for (const ready of ['菲碧让灯闪了三下。','让灯闪了三下','码头上菲碧让灯闪了']) {
+    const chat=chapter(), p=offer();
+    p.exit.ready=ready;
+    const msg=await settleOpportunity(chat,p,text);
+    const echo=metadata(msg).ops.at(-1).result.echo;
+    assert.equal(echo.quote,'菲碧让灯闪了三下');
+    assert.equal(echo.exit,undefined,ready);
+    assert.equal(replay(chat).board.endingNodeIds.length,4);
+  }
+});
+
+test('第五终点不为加了标点的接应和旧约计分，仍保留可选出口', async () => {
+  const chat=chapter(), p=offer();
+  Object.assign(p.exit.goals[1],{floor:0,quote:'接应船已经靠岸。'});
+  Object.assign(p.exit.goals[2],{floor:0,quote:'港时我们一起走。'});
+  await settleOpportunity(chat,p,ship+'封港时我们一起走。');
+  assert.deepEqual(scores(replay(chat).board),[0,0,0]);
+});
+
+test('同次营救交叉摘录只算一份，独立成果仍能同楼计分', async () => {
+  for (const [proof,want] of [['救起受伤的领航员',0],['从水中捞回海图',30]]) {
+    const chat=chapter(), p=offer();
+    Object.assign(p.exit.goals[1],{floor:0,quote:'从水中救起受伤的'});
+    Object.assign(p.exit.goals[2],{floor:0,quote:proof});
+    await settleOpportunity(chat,p,ship+'我从水中救起受伤的领航员，又从水中捞回海图。');
+    assert.deepEqual(scores(replay(chat).board),[0,30,want]);
+  }
+});
+
+test('诊断区分未采纳出口的原因，保留叙事，不写入存档且不额外请求',async()=>{
+  for (const [change,reason] of [
+    [e=>{e.ready='让灯闪了三下';},/引文/],
+    [e=>{e.goals[2].name=e.goals[1].name;},/目标/],
+    [e=>{e.title='场景end0';},/重复/],
+    [()=>{},null],
+  ]) {
+    const chat=chapter(), p=offer(), stats=createPromptStats();
+    change(p.exit);
+    const g=game(chat,'precise',(_,i)=>i===1?{...verdict('stay'),echoPick:1}:{...fact('见到接应船'),echo:p},stats);
+    await g.send('菲碧，封港以后怎么走？');
+    const msg=await g.receive(ship);
+    const row=stats.read()[0], op=metadata(msg).ops.at(-1);
+    assert.equal(g.calls.length,2);
+    assert.equal(row.fields.echo,'已返回');
+    if (reason) assert.match(row.review?.exit ?? '',reason);
+    else assert.equal(row.review?.exit,undefined);
+    assert.equal(Boolean(op.result.echo.exit),!reason);
+    assert.ok(!Object.hasOwn(op.result,'review'));
+    assert.doesNotMatch(JSON.stringify(stats.read()),/菲碧|接应船|旧终点/);
+  }
+});
+
+test('明确的信物能在省略人名时唤起旧约，普通物件、同名、失效剧本不能单独触发',()=>{
+  const item={...promise,id:'key',floor:1,fact:'林澈托我保管铜制星形钥匙',quote:'下次带上铜制星形钥匙',knows:['林澈'],topics:['钥匙']};
+  const s=replay(start());
+  s.echoes.records.set('key',item);
+  const pick=(line,scene)=>selectEchoes(s,line,scene,100);
+  assert.deepEqual(pick('我把铜制星形钥匙还给她。'),[item]);
+  assert.deepEqual(pick('我把钥匙还给她。'),[]);
+  assert.deepEqual(pick('我把钥匙还给她。',{script:'林澈坐在窗前。'}),[item]);
+  assert.deepEqual(pick('我把钥匙还给她。',{script:'林澈坐在窗前。',sceneCorrected:true}),[]);
+  assert.deepEqual(pick('我把钥匙还给她。',{script:'林澈坐在窗前。',type:'mystery'}),[]);
+  assert.deepEqual(pick('林澈。'),[]);
+  s.echoes.records.set('friend',{...item,id:'friend',knows:['小安']});
+  assert.equal(pick('小安，铜制星形钥匙还你。')[0].id,'friend');
+});
+
+test('旧档话题支持跨题材联想，没点名的弱关联不推给陌生人',()=>{
+  for (const [fact,input] of [
+    ['许诺陪我熬过高考','我明早就要进考场了。'],
+    ['答应帮我调查命案','现场找到了新的物证。'],
+    ['还欠我一次道歉','你愿意和解吗？'],
+  ]) {
+    const s=replay(start());
+    const item={id:'old',floor:1,legacy:true,fact,knows:['林澈'],topics:[]};
+    s.echoes.records.set('old',item);
+    assert.deepEqual(selectEchoes(s,'林澈，'+input,null,500),[item]);
+    assert.deepEqual(selectEchoes(s,'路过的行人说，'+input,null,500),[]);
+  }
+});
+
+test('近期可见对话只辅助辨认知情人，关掉近期、无当前线索或番外不能带出旧事',async()=>{
+  for(const [recent,input,side,expected] of [[8,'说起烘焙。',false,true],[0,'说起烘焙。',false,false],
+    [8,'请喝水。',false,false],[8,'说起烘焙。',true,false]]) {
+    const chat=bakery();
+    if(side) {
+      chat.push({mes:'天亮了。'},{mes:'钟声响了。'});
+      control(chat,'finish');
+      control(chat,'start',{board:{...fixture(),genre:'reverie',adultMode:'focus',sideStory:true}});
+    }
+    chat.push({mes:'菲碧推门走了进来。'});
+    if(side) {
+      control(chat,'finish');
+      control(chat,'start',{board:fixture()});
+    }
+    const g=game(chat,'precise',()=>({...verdict('stay'),echoPick:1}),undefined,{recent});
+    await g.send(input);
+    assert.equal(g.calls.length,1);
+    assert.equal(g.calls[0].includes('【往事候选'),expected);
+    assert.equal(g.prompt().includes('店名就叫明天再说'),expected);
+  }
+});
+
+test('前句结尾与后句开头复用同一人名，独立原句仍能开路与分别计分',async()=>{
+  const chat=chapter(), p=offer();
+  p.quote='菲碧叫老船长';
+  p.exit.ready='老船长把船靠岸';
+  Object.assign(p.exit.goals[1],{floor:0,quote:'找到领航员'});
+  Object.assign(p.exit.goals[2],{floor:0,quote:'领航员递来海图'});
+  await settleOpportunity(chat,p,'菲碧叫老船长，老船长把船靠岸。我找到领航员，领航员递来海图。');
+  assert.deepEqual(scores(replay(chat).board),[0,30,30]);
+});
+
+test('好感补判不抢占同楼主结算的回响拒绝原因',async t=>{
+  const chat=chapter(), stats=createPromptStats(), p=offer();
+  p.exit.goals[1].goal=p.exit.goals[2].goal;
+  control(chat,'coop',{action:{type:'add',id:'watcher',name:'守卫',notes:'',rankPlan:4,initialAffinity:1,createdAt:'2026-01-01'}});
+  const g=game(chat,'precise',(_,i)=>i===1?{...verdict('stay'),echoPick:1}:i===2?
+    {...fact('接应'),echo:p}:{coopAffinity:[]},stats);
+  await g.send('菲碧，封港以后怎么走？');
+  await g.receive(ship);
+  const [repair,original]=stats.read();
+  assert.equal(g.calls.length,3);
+  assert.equal(repair.label,'结算 · 好感补判');
+  assert.equal(repair.review,undefined);
+  assert.match(original.review.exit,/目标/);
+  const {body,find}=installDOM(t);
+  renderSettings(body,{...DEFAULTS},{save:assert.fail,promptStats:stats.read},'上下文');
+  const panel=find(n=>n.className==='sg-prompt-stats');
+  panel.open=true;
+  panel.dispatchEvent(new Event('toggle'));
+  assert.ok(find(n=>n.textContent?.includes('回响出口未采纳') && n.textContent.includes(original.review.exit)));
+});
+
+test('重复短句另有独立出处时不受先后顺序影响，整句复述仍只算一个依据',async()=>{
+  const joined='海灯亮起时渡船靠岸。', other='对岸的另一盏海灯亮起。';
+  for(const [body,count] of [[joined,4],[joined+other,5],[other+joined,5],[joined+joined,4]]){
+    const chat=chapter(), p=offer();
+    p.quote='海灯亮起';
+    p.exit.ready='灯亮起时渡船靠岸';
+    await settleOpportunity(chat,p,body);
+    assert.equal(replay(chat).board.endingNodeIds.length,count,body);
+  }
 });

@@ -537,7 +537,7 @@ export function eventFacts(result) {
   const { resolvedFlagIds, ...facts } = result;
   return { ...facts, flags: [] };
 }
-export function settleBoard(before, result, floor = 0, { corePatch = false, fromHistory = false, echo, facts } = {}) {
+export function settleBoard(before, result, floor = 0, { corePatch = false, fromHistory = false, echo, facts, review } = {}) {
   check(['active', 'completed'].includes(before?.status), '没有可结算的副本');
   const r = cleanSettlement(before.standaloneCoop ? eventFacts(result) : result);
   const b = structuredClone(before);
@@ -582,7 +582,7 @@ export function settleBoard(before, result, floor = 0, { corePatch = false, from
   current.recap = r.recap;
   settleCoop(b, current, r);
   applyAchievements(b, r.achievements, floor, { settlement: true, eligible: new Set(visibleItems(before).map(i => i.id)) });
-  if (echo?.exit) offerEchoExit(b, echo, facts, floor);
+  if (echo?.exit) offerEchoExit(b, echo, facts, floor, review);
   return b;
 }
 export function transition(before, decision, { fromHistory = false, deferExits = false, floor = 0, preTurn = false } = {}) {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createPromptStats } from '../src/prompt-stats.js';
 import { createDirector, isFastRoute } from '../src/director.js';
 import { outgoing, prepareBoard } from '../src/board.js';
 import { transition } from '../src/transitions.js';
@@ -14,13 +15,13 @@ const character = { id: 'phoebe', name: '菲碧', aliases: ['小菲'], notes: '�
 const slot = { characterId: character.id, characterName: character.name, targetRank: 3, capsuleId: 'cap1', totalTurns: 3,
   capsule: { ...capsule, requiresRelationship: true } };
 const enabled = (key, content) => ({comment:'[' + key + ']', disable: false, content});
-function model(entries = []) {
+function model(entries = [], stats) {
   const ctx = { chat: [{ mes: '现在的位置是东侧木栅栏。' }, { is_user: true, mes: '我愿意接过这盏灯。' }],
     name1: '旅行者', loadWorldInfo: async () => ({ entries }) };
   const mock = { ctx, calls: [], reply: () => ({}) };
   mock.director = createDirector(() => ctx, () => DEFAULTS, async (_ctx, _settings, prompt, _fetch, signal) => {
     mock.calls.push(prompt); return mock.reply(prompt, signal);
-  });
+  }, stats);
   return mock;
 }
 
@@ -152,7 +153,7 @@ test('开局携带人物及标题的轻摘要，附近判路读取完整胶囊�
 });
 
 test('自由输入远跳羁绊格，锁定目标之后才读取远处胶囊并填活现场', async () => {
-  const m = model();
+  const stats = createPromptStats(), m = model([], stats);
   m.reply = chapterAnswer;
   let board, target;
   for (let seed = 0; seed < 12; seed++) {
@@ -174,6 +175,7 @@ test('自由输入远跳羁绊格，锁定目标之后才读取远处胶囊并�
   assert.equal(result.target, target.id);
   assert.match(result.details.find(n => n.id === target.id).script, /东侧栅栏/);
   assert.equal(m.calls.length, 2);
+  assert.match(stats.read()[0].label, /跳格.*羁绊/);
   assert.ok(!m.calls[0].includes(capsule.coreIssue));
   assert.ok(m.calls[1].includes(capsule.coreIssue) && m.calls[1].includes('东侧木栅栏'));
 });
@@ -232,7 +234,7 @@ test('已确认的关系路线按本楼回应与局部结果补档，无关闲�
 });
 
 test('主线与章间共用好感标尺、短设定、门槛和上一楼脉络，缺字段时只补判好感', async () => {
-  const m = model(), board = prepareBoard(fixture());
+  const stats = createPromptStats(), m = model([], stats), board = prepareBoard(fixture());
   const coop = { characters: { phoebe: { ...character, notes:'冷傲' + '灯'.repeat(78) + '截断内容', rank:1, affinity:31, locked:false } } };
   const row = { id:'phoebe', delta:2, reason:'愿意托付航灯' };
   m.reply = () => m.calls.length === 1 ? { flags:[], recap:'接过航灯' } : { coopAffinity:[row] };
@@ -240,6 +242,7 @@ test('主线与章间共用好感标尺、短设定、门槛和上一楼脉络�
   assert.equal(result.recap, '接过航灯');
   assert.deepEqual(result.coopAffinity, [row]);
   assert.equal(m.calls.length, 2);
+  assert.deepEqual(stats.read().map(r => r.label), ['结算 · 好感补判','楼后结算']);
   assert.match(m.calls[0], /必填结构.*coopAffinity/);
   assert.doesNotMatch(m.calls[1], /当前局势/);
   await m.director.settleIdle(coop, '她说谢谢。');

@@ -1,5 +1,5 @@
 import { awaitingCoopReply } from './board.js';
-import { scheduledEvent } from './coop-opening.js';
+import { retainedEvent, scheduledEvent } from './coop-opening.js';
 import { COOP_THRESHOLDS, COOP_TRIGGERS, coopTrigger } from './coop-model.js';
 import { el, button, notice } from './dom.js';
 import { roleImporter } from './ui-role-import.js';
@@ -148,7 +148,7 @@ export function coopNodeStatus(node) {
 
 const triggerHelp = {
   map: '互动达到门槛后，在新副本表单勾选角色，再前往地图上的 💎 羁绊格。',
-  manual: '新副本不生成羁绊格。选择就绪人物后，下次发送时由主对话 AI 把首轮融入正常回复。',
+  manual: '选择就绪人物后，下次发送时尝试演出首轮。现场不合适时保留企划，可手动沿用或取消。',
   auto: '新副本不生成羁绊格。章间有就绪人物时，生成前根据玩家输入和现场判断时机，主对话 AI 自然写出首轮。',
   always: '新副本不生成羁绊格。副本中和章间都在生成前选人并企划，首轮随正常剧情一起写出。只有实际演出后才暂停路线。',
 };
@@ -207,7 +207,7 @@ function eventPage(body, coop, nodes, current, snapshot, queue, actions, dispatc
   if (scheduled) {
     const { characterName, characterId, capsule } = scheduled.slot;
     const box = card(characterName + ' · ' + capsule.title);
-    box.append(el('p', null, '已安排。下一次发送时，主对话 AI 会把首轮融入正常回复。'),
+    box.append(el('p', null, '已安排。下一次发送时尝试演出首轮，若未演出可再沿用企划。'),
       actionButton('暂不演出', () => dispatch({ type: 'dismiss', id: characterId }), '已取消安排，角色仍在就绪队列。'),
       actionButton('重新生成未演部分', () => dispatch({ type: 'regenerate', id: characterId }), '已更新计划'));
     body.append(box);
@@ -473,10 +473,17 @@ export function renderCoop(body, { snapshot, settings, actions, view, refresh, l
   const mode = coopTrigger(settings);
   function trigger(parent, character) {
     if (mode !== 'manual') return;
-    const start = actionButton('手动触发 · ' + character.name, () => dispatch({ type: 'trigger', id: character.id }));
+    const saved = retainedEvent(snapshot, settings, character.id);
+    const start = actionButton((saved ? '沿用企划 · ' : '手动触发 · ') + character.name,
+      () => dispatch({ type: 'trigger', id: character.id }));
     start.disabled = Boolean(scheduledEvent(snapshot, settings) || settings.enabled === false || snapshot.staleSettlement || actions.coopBusy?.() ||
       actions.missingSettlement?.(snapshot) || current?.coop.status === 'active' || (board?.status === 'active' && board.sideStory));
     parent.append(start);
+    if (saved) {
+      const cancel = actionButton('取消保留', () => dispatch({ type:'dismiss', id:character.id }), '已取消保留，角色仍然就绪。');
+      cancel.disabled = start.disabled;
+      parent.append(cancel, el('small', 'coop-muted', '已保留「' + saved.slot.capsule.title + '」，沿用无需重新企划。'));
+    }
   }
   const nav = el('nav', 'coop-tabs');
   nav.setAttribute('aria-label', 'Coop 羁绊');
