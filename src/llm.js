@@ -93,6 +93,20 @@ function containers(text) {
   }
   return found;
 }
+
+// Some judges close the decision after details and continue with sibling
+// choices. Only remove that outer brace, then validate the entire response.
+function repairEarlyClose(text, first) {
+  if (first.length === text.length || !first.endsWith('}') || !text.startsWith(first)) return;
+  const rest = text.slice(first.length);
+  if (!/^\s*[,，]\s*"choices"/.test(rest)) return;
+  check(/^\s*[,，]\s*"choices"\s*[:：]\s*\[/.test(rest), '裁判未返回单个合法 JSON 对象');
+  const head = decode(modelSyntax(first));
+  if (typeof head.route === 'string' && Array.isArray(head.details) &&
+      Object.keys(head).at(-1) === 'details' && !Object.hasOwn(head, 'choices'))
+    return first.slice(0, -1) + rest;
+}
+
 export function parseJSON(raw) {
   check(typeof raw === 'string' && raw.length <= 1000000, '裁判返回为空或过长');
   check(raw.trim().length > 0, '裁判返回为空（可能触发接口风控或思考额度不足）');
@@ -121,11 +135,13 @@ export function parseJSON(raw) {
     check(typeof unwrapped === 'string', '裁判必须返回 JSON 对象');
     payload = unwrapped.trim();
   }
-  const candidates = containers(payload ?? text);
+  const source = payload ?? text;
+  const candidates = containers(source);
   check(candidates.length > 0, '裁判未返回 JSON 对象' + preview);
-  check(candidates.length === 1, multiple);
+  const repaired = repairEarlyClose(source, candidates[0]);
+  check(candidates.length === 1 || repaired, multiple);
   // A fenced response must still decode as a whole; don't salvage nested prose.
-  payload = modelSyntax(payload ?? candidates[0]);
+  payload = modelSyntax(repaired ?? payload ?? candidates[0]);
   const value = decode(payload);
   check(object(value), '裁判必须返回 JSON 对象');
   checkDuplicates(payload);

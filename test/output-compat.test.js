@@ -5,7 +5,7 @@ import { prepareBoard, routes, visibleEnding } from '../src/board.js';
 import { createDirector } from '../src/director.js';
 import { DEFAULTS } from '../src/types.js';
 import { settleBoard, transition } from '../src/transitions.js';
-import { afterOpening, advance, audit, detail, fixture, verdict } from './fixture.js';
+import { afterOpening, advance, audit, detail, fixture, mainConnection, verdict } from './fixture.js';
 import { chapterAnswer, promptSkeleton, writeSkeleton } from './writing-fixture.js';
 import { renderSettings } from '../src/ui-settings.js';
 import { judgeError } from '../src/dom.js';
@@ -36,6 +36,56 @@ test('只修正 JSON 结构标点、文本内换行和尾逗号，保持叙事�
   for (const bad of [raw + '{}', raw + '[1,2,]', '[{},]', '{"x":[,]}', '{"x":[1,,]}',
     '{"x":1', JSON.stringify('{}{}'), JSON.stringify('[{}]'), '{"__proto__":{},}'])
     assert.throws(() => parseJSON(bad), bad);
+});
+
+// Android judge output closed the root object after details, then continued with choices.
+function earlyClose(id = 'watch_gate') {
+  const raw = {
+    route: 'align', audit: true, target: 'watch', recap: '收到密信。',
+    entryModifier: '绕过守卫', details: [{...detail('gate'), script: '保留字面量 ]}, "choices": [ 和引号'}],
+    choices: [action(id)], flags: [],
+  };
+  const broken = JSON.stringify(raw).replace('],"choices":', ']}\n\n,"choices":');
+  return {raw, broken};
+}
+
+test('裁判在 details 后提前闭合，保留完整 choices、后续字段和字符串原文', () => {
+  const {raw, broken} = earlyClose();
+  for (const source of [broken, JSON.stringify(broken), '```json\n' + broken + '\n```',
+    '<think>核对</think>' + broken.replace('}\n\n,', '} , ')])
+    assert.deepEqual(parseJSON(source), raw);
+  const trailing = { ...raw, achievements:{updates:[]}, echoPick:null, coopPlan:{hints:[]} };
+  const expanded = JSON.stringify(trailing).replace('],"choices":', ']}\n\n,"choices":');
+  assert.deepEqual(parseJSON(expanded), trailing);
+  const nested = '{"wrapped":' + broken;
+  assert.deepEqual(parseJSON(nested), JSON.parse(nested));
+  assert.throws(() => parseCustomParams(broken));
+});
+
+test('修复仅限同一裁决的顶层 details 与 choices 之间，仍拦截缺损、多对象与字段冲突', () => {
+  const {broken} = earlyClose();
+  const split = broken.indexOf('\n\n,');
+  for (const bad of [
+    broken.slice(0, split) + ',"choices":', broken.slice(0, split) + ',"choices":[',
+    broken.slice(0, -1), broken + '{}', broken + '\n[{}]', '{}\n' + broken,
+    broken.replace(',"choices":', ',{"choices":'), broken.replace('"details":','"flags":'),
+    broken.replace('"route":','"other":'), broken.replace('"details":','"choices":[],"details":'),
+    broken.replace('"flags":[]','"constructor":{}'), broken.replace('"flags":[]','"route":"skip"'),
+    broken.slice(0, split) + '\n{"choices":[]}',
+  ]) assert.throws(() => parseJSON(bad), bad);
+});
+
+test('主连接一次返回即可修复并推进，非法下游编号仍由判路校验拒绝', async () => {
+  let calls = 0;
+  const ctx = {chat:[], ...mainConnection(() => earlyClose(++calls === 1 ? 'watch_gate' : 'invented').broken)};
+  const director = createDirector(() => ctx, () => ({ ...DEFAULTS, mode:'main', chatPreset:'' }));
+  const decision = await director.decide(board, '叩响钟楼');
+  const after = transition(board, decision);
+  assert.equal(after.currentNodeId, 'watch');
+  assert.equal(routes(after)[0].actionTitle, '踏上石阶');
+  assert.equal(calls, 1);
+  await assert.rejects(director.decide(board, '叩响钟楼'), /路线|出口|行动|编号/);
+  assert.equal(calls, 2);
 });
 
 test('重复 JSON 键在对象各层独立核对，拒绝转义同名键冲突', () => {
@@ -72,6 +122,7 @@ test('裁决按编号还原字典，排除旧出口回显，去重相同行动�
   assert.equal(transition(board, result).currentNodeId, 'watch');
   assert.deepEqual(raw, original);
   assert.match(calls[0], /自由 align.*ferry_gate.*ferry_inn/);
+  assert.match(calls[0], /details 和 choices.*并列数组/);
   for (const patch of [{ details: { gate: detail('inn') } }, { choices: [action('watch_gate'), { ...action('watch_gate'), actionTitle: '换路' }] },
     { choices: [action('invented')] }, { target: 'ferry' }]) {
     const m = judge([{ ...raw, ...patch }], { repairWriting: true });

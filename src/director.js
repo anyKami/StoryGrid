@@ -1133,7 +1133,7 @@ export function createDirector(getContext, settings, request = requestJSON, stat
             canRevisePlan(b, distantTargets(b)) && '仅移动至普通格时：' + revisionInstructions,
           !refresh && !performing && '移动必写 recap（用 1–2 句话小结旧格经历）。',
           !reviewReply && '省略 flags，线索、钥匙、状态与额外损失由楼后按事实确认。',
-          !performing && 'details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
+          !performing && '同时输出 details 和 choices 时，两者是同一对象的并列数组，用逗号连接。details 每项 {id,script,goal,foreshadowHook,title?,situation?}，' +
             (refresh ? '仅填活当前格的直连下格。' : '沿路移动填活新当前格及其直连下格。') +
             '首次填活迷雾格必写正式 title 与 situation（已有远景 title 时可沿用或细化，仍须写出 title），替换迷雾占位文本；未知格入场时翻牌。',
           !performing && updateInstructions + (refresh ? '覆盖当前格的每条出边。' : '沿路移动时覆盖目标格的每条出边。'),
